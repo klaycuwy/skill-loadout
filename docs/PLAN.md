@@ -119,3 +119,13 @@
 | T3 | 插件侧边栏面板（TSX） | 低到中 | T2 接口 | |
 | T4 | 端到端验收：四个智能体新对话能看到 skill，其他工作区看不到 | 中 | T1–T3 | 需用户在本地客户端配合 |
 | T5 | 安装说明与安装脚本（服务器 CLI、本地插件） | 低 | T1–T3 | |
+
+## T4 验收结果（2026-12-14）
+
+- 在 `main` 工作区开启测试 skill `osk-demo` 后，新开对话询问 skill 中的暗号：
+  Claude Code ✅、CodeBuddy ✅、Antigravity ✅（改用硬链接镜像后）；另一工作区 `t1-cli` 的 Antigravity 答不出 ✅（隔离）。
+  Codex 未登录，仅核验 `.agents/skills/` 下为真实目录 + 硬链接。
+- 关闭后三个目录清空、`.orca-skills.json` 记录清空、库中原件保留、`git status` 干净 ✅。
+- 发现：Antigravity 不跟随软链接（目录软链接、`SKILL.md` 软链接都不认），认真实文件和硬链接。
+  因此 `.agents/skills` 采用「真实目录 + 硬链接」镜像模式（标记文件 `.orca-skill-managed.json`），`.claude/skills`、`.codebuddy/skills` 仍用软链接。
+- 另：Antigravity 也读旧目录 `.agent/skills`（Codex 不读），可用于「只给 Antigravity」；「只给 Codex」待 Codex 登录后实测。
