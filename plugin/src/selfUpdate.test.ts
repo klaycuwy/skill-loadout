@@ -1,0 +1,267 @@
+import { assert, test } from 'orca/testing'
+import type { CliRunner } from './orcaCli'
+import {
+  checkUpdate,
+  findPluginRepoRoot,
+  resolveGitExecutable,
+  runUpdate
+} from './selfUpdate'
+
+function makeFs(repos: string[], extra: Record<string, string> = {}) {
+  const files = new Map<string, string>()
+  for (const repo of repos) {
+    const sep = repo.includes('\\') ? '\\' : '/'
+    files.set(`${repo}${sep}.git`, '')
+    files.set(
+      `${repo}${sep}plugin${sep}orca-plugin.json`,
+      JSON.stringify({ id: 'skill-sync' })
+    )
+  }
+  for (const [k, v] of Object.entries(extra)) files.set(k, v)
+  return {
+    exists: (p: string) => files.has(p),
+    readFile: (p: string) => files.get(p) ?? ''
+  }
+}
+
+function makeFakeGit(handlers: Record<string, { stdout?: string; stderr?: string; exitCode?: number }>) {
+  const calls: string[][] = []
+  const runner: CliRunner = async (args) => {
+    calls.push([...args])
+    // Strip `-C <root>` prefix
+    const cmd = args[0] === '-C' ? args.slice(2) : [...args]
+    const key = cmd.join(' ')
+    for (const [pattern, reply] of Object.entries(handlers)) {
+      if (key === pattern || key.startsWith(pattern)) {
+        return {
+          stdout: reply.stdout ?? '',
+          stderr: reply.stderr ?? '',
+          exitCode: reply.exitCode ?? 0
+        }
+      }
+    }
+    return { stdout: '', stderr: '', exitCode: 0 }
+  }
+  return { calls, runner }
+}
+
+test('findPluginRepoRoot respects discovery order: setting > moduleDir > cwd > USERPROFILE/HOME', () => {
+  const fs = makeFs([
+    'C:\\custom\\repo',
+    'C:\\from-module',
+    'C:\\from-cwd',
+    'C:\\Users\\lenovo\\orca-skill-sync'
+  ])
+  const env = { USERPROFILE: 'C:\\Users\\lenovo' }
+
+  assert.equal(
+    findPluginRepoRoot({
+      ...fs,
+      platform: 'win32',
+      env,
+      pluginRepoPath: '"C:\\custom\\repo"',
+      moduleDir: 'C:\\from-module\\plugin\\src',
+      cwd: 'C:\\from-cwd\\plugin'
+    }),
+    'C:\\custom\\repo'
+  )
+
+  assert.equal(
+    findPluginRepoRoot({
+      ...fs,
+      platform: 'win32',
+      env,
+      moduleDir: 'C:\\from-module\\plugin\\src',
+      cwd: 'C:\\from-cwd\\plugin'
+    }),
+    'C:\\from-module'
+  )
+
+  assert.equal(
+    findPluginRepoRoot({
+      ...fs,
+      platform: 'win32',
+      env,
+      moduleDir: null,
+      cwd: 'C:\\from-cwd\\plugin'
+    }),
+    'C:\\from-cwd'
+  )
+
+  assert.equal(
+    findPluginRepoRoot({
+      ...fs,
+      platform: 'win32',
+      env,
+      moduleDir: null,
+      cwd: 'C:\\other'
+    }),
+    'C:\\Users\\lenovo\\orca-skill-sync'
+  )
+
+  assert.throws(
+    () =>
+      findPluginRepoRoot({
+        exists: () => false,
+        readFile: () => '',
+        platform: 'win32',
+        env,
+        moduleDir: null,
+        cwd: 'C:\\other'
+      }),
+    (err: Error & { code?: string }) => err.code === 'plugin_repo_not_found'
+  )
+})
+
+test('resolveGitExecutable falls back to ProgramFiles\\Git\\cmd\\git.exe on Windows', () => {
+  const winGit = 'C:\\Program Files\\Git\\cmd\\git.exe'
+  assert.equal(
+    resolveGitExecutable({
+      platform: 'win32',
+      env: { PATH: 'C:\\Windows\\System32', ProgramFiles: 'C:\\Program Files' },
+      isExecutable: (p) => p === winGit
+    }),
+    winGit
+  )
+
+  assert.throws(
+    () =>
+      resolveGitExecutable({
+        platform: 'win32',
+        env: { PATH: 'C:\\Windows\\System32', ProgramFiles: 'C:\\Program Files' },
+        isExecutable: () => false
+      }),
+    (err: Error & { code?: string }) => err.code === 'git_not_found'
+  )
+})
+
+test('checkUpdate rejects mismatched origin remote', async () => {
+  const fs = makeFs(['/srv/repo'])
+  const { runner } = makeFakeGit({
+    'remote get-url origin': { stdout: 'https://github.com/other/project.git\n' }
+  })
+  await assert.rejects(
+    () =>
+      checkUpdate({
+        ...fs,
+        platform: 'linux',
+        env: { PATH: '/usr/bin' },
+        isExecutable: (p) => p === '/usr/bin/git',
+        pluginRepoPath: '/srv/repo',
+        createRunner: () => runner
+      }),
+    (err: Error & { code?: string }) => err.code === 'plugin_repo_mismatch'
+  )
+})
+
+test('runUpdate refuses dirty repo with changed files and never pulls', async () => {
+  const fs = makeFs(['/srv/repo'])
+  const { calls, runner } = makeFakeGit({
+    'remote get-url origin': { stdout: 'https://github.com/klaycuwy/ORCA-SKILL-SYNC.git\n' },
+    'rev-parse --abbrev-ref HEAD': { stdout: 'main\n' },
+    'rev-parse --short HEAD': { stdout: 'abc1234\n' },
+    'rev-parse --abbrev-ref @{u}': { stdout: 'origin/main\n' },
+    'rev-list --left-right --count HEAD...@{u}': { stdout: '0\t2\n' },
+    'status --porcelain': { stdout: ' M plugin/src/panel.tsx\n?? notes.txt\n' }
+  })
+
+  await assert.rejects(
+    () =>
+      runUpdate({
+        ...fs,
+        platform: 'linux',
+        env: { PATH: '/usr/bin' },
+        isExecutable: (p) => p === '/usr/bin/git',
+        pluginRepoPath: '/srv/repo',
+        createRunner: () => runner
+      }),
+    (err: Error & { code?: string; output?: string }) =>
+      err.code === 'plugin_repo_dirty' &&
+      (err.output ?? '').includes('plugin/src/panel.tsx') &&
+      (err.output ?? '').includes('notes.txt')
+  )
+  assert.equal(calls.some((c) => c.includes('pull')), false)
+})
+
+test('runUpdate refuses diverged repo and never pulls', async () => {
+  const fs = makeFs(['/srv/repo'])
+  const { calls, runner } = makeFakeGit({
+    'remote get-url origin': { stdout: 'https://github.com/klaycuwy/orca-skill-sync\n' },
+    'rev-parse --abbrev-ref HEAD': { stdout: 'main\n' },
+    'rev-parse --short HEAD': { stdout: 'abc1234\n' },
+    'rev-parse --abbrev-ref @{u}': { stdout: 'origin/main\n' },
+    'rev-list --left-right --count HEAD...@{u}': { stdout: '1\t1\n' },
+    'status --porcelain': { stdout: '' }
+  })
+
+  await assert.rejects(
+    () =>
+      runUpdate({
+        ...fs,
+        platform: 'linux',
+        env: { PATH: '/usr/bin' },
+        isExecutable: (p) => p === '/usr/bin/git',
+        pluginRepoPath: '/srv/repo',
+        createRunner: () => runner
+      }),
+    (err: Error & { code?: string }) => err.code === 'plugin_repo_diverged'
+  )
+  assert.equal(calls.some((c) => c.includes('pull')), false)
+})
+
+test('runUpdate returns updated: false when up to date, and pulls --ff-only with commits when behind', async () => {
+  const fs = makeFs(['/srv/repo'])
+  const upToDate = makeFakeGit({
+    'remote get-url origin': { stdout: 'https://github.com/klaycuwy/orca-skill-sync.git\n' },
+    'rev-parse --abbrev-ref HEAD': { stdout: 'main\n' },
+    'rev-parse --short HEAD': { stdout: 'abc1234\n' },
+    'rev-parse --abbrev-ref @{u}': { stdout: 'origin/main\n' },
+    'rev-list --left-right --count HEAD...@{u}': { stdout: '0\t0\n' },
+    'status --porcelain': { stdout: '' }
+  })
+  const res1 = await runUpdate({
+    ...fs,
+    platform: 'linux',
+    env: { PATH: '/usr/bin' },
+    isExecutable: (p) => p === '/usr/bin/git',
+    pluginRepoPath: '/srv/repo',
+    createRunner: () => upToDate.runner
+  })
+  assert.deepEqual(res1, { updated: false, head: 'abc1234' })
+  assert.equal(upToDate.calls.some((c) => c.includes('pull')), false)
+
+  let headCalls = 0
+  const behindCalls: string[][] = []
+  const behindRunner: CliRunner = async (args) => {
+    behindCalls.push([...args])
+    const cmd = args.slice(2).join(' ')
+    if (cmd === 'remote get-url origin') return { stdout: 'https://github.com/klaycuwy/orca-skill-sync.git\n', stderr: '', exitCode: 0 }
+    if (cmd === 'rev-parse --abbrev-ref HEAD') return { stdout: 'main\n', stderr: '', exitCode: 0 }
+    if (cmd === 'rev-parse --short HEAD') {
+      headCalls += 1
+      return { stdout: headCalls === 1 ? 'abc1234\n' : 'def5678\n', stderr: '', exitCode: 0 }
+    }
+    if (cmd === 'rev-parse --abbrev-ref @{u}') return { stdout: 'origin/main\n', stderr: '', exitCode: 0 }
+    if (cmd === 'rev-list --left-right --count HEAD...@{u}') return { stdout: '0\t2\n', stderr: '', exitCode: 0 }
+    if (cmd.startsWith('log ')) return { stdout: 'def5678\tfeat: second\nccc1111\tfix: first\n', stderr: '', exitCode: 0 }
+    return { stdout: '', stderr: '', exitCode: 0 }
+  }
+  const res2 = await runUpdate({
+    ...fs,
+    platform: 'linux',
+    env: { PATH: '/usr/bin' },
+    isExecutable: (p) => p === '/usr/bin/git',
+    pluginRepoPath: '/srv/repo',
+    createRunner: () => behindRunner
+  })
+  assert.deepEqual(res2, {
+    updated: true,
+    from: 'abc1234',
+    to: 'def5678',
+    commits: [
+      { hash: 'def5678', subject: 'feat: second' },
+      { hash: 'ccc1111', subject: 'fix: first' }
+    ]
+  })
+  assert.ok(behindCalls.some((c) => c.includes('pull') && c.includes('--ff-only')))
+})

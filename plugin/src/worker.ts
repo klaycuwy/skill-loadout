@@ -9,8 +9,16 @@ import {
   resolveOrcaExecutable,
   type CliRunner
 } from './orcaCli'
-import type { SkillError, SkillsResponse, TargetInfo } from './protocol'
+import type {
+  CheckUpdateResult,
+  PluginActionResponse,
+  SkillError,
+  SkillsResponse,
+  TargetInfo,
+  UpdateResult
+} from './protocol'
 import { createSerialQueue } from './remote'
+import { checkUpdate, runUpdate, type SelfUpdateOptions } from './selfUpdate'
 import {
   runSkillCommand,
   validateSkillName,
@@ -23,6 +31,8 @@ import { resolveTarget } from './target'
 export type WorkerDeps = {
   /** Returns the runner for the `orcaCliPath` setting; tests pass a fake. */
   createRunner?: (orcaCliPath: string) => CliRunner
+  createGitRunner?: (executable: string) => CliRunner
+  selfUpdateOptions?: Partial<SelfUpdateOptions>
   timeoutMs?: number
   pollIntervalMs?: number
 }
@@ -145,6 +155,31 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           dryRun: raw.dryRun === true
         }
       }, signal)
+    )
+
+    async function handlePluginAction<T>(
+      action: (options: SelfUpdateOptions) => Promise<T>,
+      signal: AbortSignal
+    ): Promise<PluginActionResponse<T>> {
+      try {
+        const { settings } = await orca.host.call('settings.get', {}, { signal })
+        const result = await action({
+          pluginRepoPath: stringSetting(settings, 'pluginRepoPath'),
+          createRunner: deps.createGitRunner,
+          signal,
+          ...deps.selfUpdateOptions
+        })
+        return { ok: true, result }
+      } catch (err) {
+        return { ok: false, error: toSkillError(err) }
+      }
+    }
+
+    orca.panels.handle('plugin.checkUpdate', (_input, { signal }) =>
+      handlePluginAction<CheckUpdateResult>(checkUpdate, signal)
+    )
+    orca.panels.handle('plugin.update', (_input, { signal }) =>
+      handlePluginAction<UpdateResult>(runUpdate, signal)
     )
   }
 }

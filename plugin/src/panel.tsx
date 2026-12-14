@@ -4,6 +4,7 @@ import {
   Box,
   Button,
   Callout,
+  Code,
   CodeView,
   Collapsible,
   EmptyState,
@@ -25,13 +26,17 @@ import {
   type PanelContext
 } from 'orca'
 import type {
+  CheckUpdateResult,
   DoctorResult,
   ListResult,
   OrcaSkillResult,
+  PluginActionResponse,
   RemoveResult,
   SkillError,
   SkillsResponse,
-  TargetInfo
+  TargetInfo,
+  UpdateCommit,
+  UpdateResult
 } from './protocol'
 import {
   collectTagCounts,
@@ -63,6 +68,21 @@ const previewPendingDeleteAtom = atom<{ name: string; preview: RemoveResult } | 
   null,
   { persist: 'plugin' }
 )
+
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+const updateCheckAtom = atom<{ checkedAt: number; result: CheckUpdateResult } | null>(
+  'skill-sync.updateCheck',
+  null,
+  { persist: 'storage' }
+)
+const updateBusyAtom = atom<boolean>(false)
+type PluginUpdateUiState =
+  | { kind: 'idle' }
+  | { kind: 'upToDate'; head: string }
+  | { kind: 'updated'; from: string; to: string; commits: UpdateCommit[] }
+  | { kind: 'reloading' }
+  | { kind: 'error'; error: SkillError }
+const updateStateAtom = atom<PluginUpdateUiState>({ kind: 'idle' })
 
 let panelSignal: AbortSignal | undefined
 let knownWorkspaceId: string | null | undefined
@@ -397,6 +417,83 @@ async function confirmDelete(name: string): Promise<void> {
   }
 }
 
+async function checkPluginUpdate(): Promise<void> {
+  const signal = panelSignal
+  try {
+    const response = await plugin.request('plugin.checkUpdate', undefined, {
+      signal,
+      timeoutMs: 65_000
+    })
+    if (signal?.aborted) return
+    if (response.ok && response.result) {
+      set(updateCheckAtom, { checkedAt: Date.now(), result: response.result })
+    }
+  } catch {
+    // Background check on open stays silent if unavailable.
+  }
+}
+
+async function updatePlugin(): Promise<void> {
+  if (read(updateBusyAtom)) return
+  const signal = panelSignal
+  set(updateBusyAtom, true)
+  set(updateStateAtom, { kind: 'idle' })
+
+  let response: PluginActionResponse<UpdateResult>
+  try {
+    response = await plugin.request('plugin.update', undefined, { signal, timeoutMs: 65_000 })
+  } catch (err) {
+    if (signal?.aborted) return
+    const code = (err as Partial<HostError>)?.code
+    if (code === 'unavailable' || code === 'timeout') {
+      set(updateStateAtom, { kind: 'reloading' })
+      set(updateBusyAtom, false)
+      return
+    }
+    set(updateStateAtom, {
+      kind: 'error',
+      error: {
+        code: typeof code === 'string' ? code : 'request_failed',
+        message: err instanceof Error ? err.message : String(err)
+      }
+    })
+    set(updateBusyAtom, false)
+    return
+  }
+  if (signal?.aborted) return
+
+  if (response.ok && response.result) {
+    const res = response.result
+    const prev = read(updateCheckAtom)
+    if (res.updated) {
+      set(updateStateAtom, {
+        kind: 'updated',
+        from: res.from,
+        to: res.to,
+        commits: res.commits
+      })
+      if (prev) {
+        set(updateCheckAtom, {
+          checkedAt: Date.now(),
+          result: { ...prev.result, head: res.to, behind: 0 }
+        })
+      }
+    } else {
+      set(updateStateAtom, { kind: 'upToDate', head: res.head })
+      if (prev) {
+        set(updateCheckAtom, {
+          checkedAt: Date.now(),
+          result: { ...prev.result, head: res.head, behind: 0 }
+        })
+      }
+    }
+  } else if (response.error) {
+    set(updateStateAtom, { kind: 'error', error: response.error })
+  }
+
+  set(updateBusyAtom, false)
+}
+
 export function setup(ctx: PanelContext): () => void {
   panelSignal = ctx.signal
   knownWorkspaceId = undefined
@@ -416,6 +513,11 @@ export function setup(ctx: PanelContext): () => void {
   ctx.subscriptions.push(sub)
 
   void refreshList()
+
+  const cachedUpdate = read(updateCheckAtom)
+  if (!cachedUpdate || Date.now() - cachedUpdate.checkedAt >= UPDATE_CHECK_INTERVAL_MS) {
+    void checkPluginUpdate()
+  }
 
   return () => {
     panelSignal = undefined
@@ -504,6 +606,9 @@ export default function Panel() {
   const selectedTag = read(selectedTagAtom)
   const editingTags = read(editingTagsAtom)
   const pendingDelete = read(pendingDeleteAtom) ?? read(previewPendingDeleteAtom)
+  const updateCheck = read(updateCheckAtom)
+  const updateBusy = read(updateBusyAtom)
+  const updateState = read(updateStateAtom)
   const targets = list?.targets ?? []
   const tagCounts = list ? collectTagCounts(list.skills) : []
   const filteredSkills = list
@@ -779,6 +884,80 @@ export default function Panel() {
       <Text size="xs" muted>
         开关后，新开的对话才会生效。
       </Text>
+
+      <Stack gap="xs">
+        <Row justify="between" align="center" gap="sm" wrap>
+          <Row gap="xs" align="center" wrap>
+            <Text size="xs" weight="medium">
+              插件版本
+            </Text>
+            {updateCheck ? (
+              <Row gap="xs" align="center">
+                <Code>{updateCheck.result.head}</Code>
+                <Badge tone={updateCheck.result.behind > 0 ? 'accent' : 'success'}>
+                  {updateCheck.result.behind > 0
+                    ? `有新版本（${updateCheck.result.behind} 个更新）`
+                    : '已是最新'}
+                </Badge>
+              </Row>
+            ) : null}
+          </Row>
+          <Row gap="xs" align="center">
+            {updateBusy ? <Spinner label="正在更新插件" /> : null}
+            <Button
+              size="xs"
+              variant="outline"
+              icon="download"
+              onPress={() => void updatePlugin()}
+            >
+              更新插件
+            </Button>
+          </Row>
+        </Row>
+
+        {updateState.kind === 'upToDate' ? (
+          <Text size="xs" tone="success">
+            {`已是最新（${updateState.head}）`}
+          </Text>
+        ) : null}
+
+        {updateState.kind === 'reloading' ? (
+          <Callout tone="accent" title="插件正在重新加载">
+            <Text size="xs">插件正在重新加载，请稍候再打开面板查看</Text>
+          </Callout>
+        ) : null}
+
+        {updateState.kind === 'updated' ? (
+          <Callout tone="success" title={`已更新：${updateState.from} → ${updateState.to}`}>
+            <Stack gap="xs">
+              {updateState.commits.map((c) => (
+                <Text key={c.hash} size="xs">
+                  {`• ${c.hash} ${c.subject}`}
+                </Text>
+              ))}
+              <Text size="xs" muted>
+                插件会自动重新加载；如果几秒后界面没有变化，请关闭再打开这个面板。
+              </Text>
+            </Stack>
+          </Callout>
+        ) : null}
+
+        {updateState.kind === 'error'
+          ? (() => {
+              const formatted = formatSkillError(updateState.error)
+              return (
+                <Callout tone="danger" title={formatted.title}>
+                  <Stack gap="xs">
+                    <Text size="xs">{formatted.message}</Text>
+                    {formatted.showDetails && formatted.detailsText ? (
+                      <CodeView code={formatted.detailsText} wrap maxHeight="sm" />
+                    ) : null}
+                  </Stack>
+                </Callout>
+              )
+            })()
+          : null}
+      </Stack>
     </Stack>
   )
 }
