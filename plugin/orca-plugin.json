@@ -1,0 +1,38 @@
+{
+  "manifestVersion": 2,
+  "id": "skill-sync",
+  "name": "Skill Sync",
+  "version": "0.1.0",
+  "description": "Proof of concept for running commands in a focused Orca workspace via terminal APIs.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "skill-sync",
+        "title": "Skill Sync",
+        "icon": "terminal",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}
