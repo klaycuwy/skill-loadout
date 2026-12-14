@@ -1,0 +1,107 @@
+# Orca Skill 同步插件：方案
+
+状态：方案已确认（2026-12-14），尚未开始实现。
+
+## 目标
+
+在 Orca 中，同一个工作区里的 Claude Code、Codex、Antigravity、CodeBuddy 使用同一套 skill；
+在侧边栏面板里开关某个 skill，四个智能体同步生效；只作用于该工作区，不影响其他工作区/项目，
+也不影响用户本地电脑。
+
+## 环境事实（已核实）
+
+- 用户在本地电脑开 Orca 客户端，与服务器 `klaycuwy-QiTianM520-D198`（Linux，Orca 1.4.308）配对。
+  项目文件、智能体都在服务器上；本地客户端只负责显示。
+- Orca 文档（`docs/reference/plugin-authoring.md`）：插件 worker **总是运行在桌面客户端那台机器上**，
+  即使工作区在配对的 `runtime:<environment>` 主机上。→ 插件必须装在用户本地客户端，
+  且 worker **不能直接读写服务器文件**。
+- worker 可通过 `terminal.create({ workspaceId, command })` 在拥有该工作区的主机上开终端执行命令，
+  用 `terminal.read` 读输出（最多 2000 行纯文本），`terminal.close` 关闭自己开的终端。
+- 各智能体的项目级 skill 目录：
+
+  | 智能体 | 项目级目录 |
+  |---|---|
+  | Claude Code | `.claude/skills/` |
+  | Codex | `.agents/skills/`（官方文档） |
+  | Antigravity | `.agents/skills/`（新默认；旧 `.agent/skills` 兼容） |
+  | CodeBuddy | `.codebuddy/skills/`（第三方资料，实现时实测） |
+
+- 用户级目录（`~/.claude/skills`、`~/.agents/skills`、`~/.codebuddy/skills`、`~/.codex/skills`）对所有项目生效，
+  插件无法按项目关闭其中的 skill。保留现有全局 skill：Orca 的 `orca-cli`、`orca-computer-use`、
+  `orchestration`，`~/.claude/skills/synced/`（Claude 桌面同步），Codex 的 `.system`。
+
+## 架构：服务器端 CLI + 本地界面插件
+
+```
+本地电脑 (Orca 客户端)                        服务器
+┌────────────────────────┐               ┌──────────────────────────────────┐
+│ 插件「Skill 同步」        │               │ ~/.orca-skill-library/            │
+│  ├ 侧边栏面板：开关列表   │  terminal.create│   ├ skills/<名字>/SKILL.md (仓库) │
+│  └ worker              ─┼──────────────→│   └ bin/orca-skill  (CLI)         │
+│     只传话，不碰文件       │ ←─terminal.read─┼─                                 │
+└────────────────────────┘               │ <工作区>/.orca-skills.json  开关记录 │
+                                         │ <工作区>/.claude/skills/X    → 链接 │
+                                         │ <工作区>/.agents/skills/X    → 链接 │
+                                         │ <工作区>/.codebuddy/skills/X → 链接 │
+                                         └──────────────────────────────────┘
+```
+
+### 1. 服务器端 CLI `orca-skill`（Node，零依赖，服务器有 Node v24）
+
+| 命令 | 作用 |
+|---|---|
+| `list` | 列出仓库全部 skill 及在当前工作区的开关状态 |
+| `enable <名字>` | 在 3 个项目级目录建指向仓库的软链接，更新 `.orca-skills.json` |
+| `disable <名字>` | 删除这些链接（仓库本体不动） |
+| `import <路径>` | 把下载好的 skill 放进仓库 |
+| `doctor` | 检查坏链接、同名冲突、记录与实际链接不一致 |
+
+规则：
+- 作用范围 = 当前工作区目录（cwd 或 `--workspace <path>`）。**每个工作区单独记录**。
+- 只删除指向仓库的链接；同名真实文件夹只报冲突，不覆盖、不删除。
+- 不改 `.gitignore`；需要忽略时写 `.git/info/exclude`（仅本机）。
+- 机器可读输出：短行 + 起止标记（含随机 nonce），避免终端换行截断；面向插件的模式下每行限长或 base64 分块。
+- 智能体也可直接调用（"帮我开启 X skill"）。
+
+### 2. 本地插件（Orca `worker-panel` 模板，`trusted-worker`）
+
+- 面板（components TSX）：当前工作区的 skill 列表 + 开关 + 刷新 + 错误提示。
+- worker：`workspace.readContext` → `workspace.list` 取 `path`/`hostId` → `terminal.create` 执行 `orca-skill …`
+  → 轮询 `terminal.read` 直到结束标记 → 解析 → `terminal.close` → 返回面板。超时与失败处理。
+- 权限：`workspace:read`、`terminal:send`、`terminal:read`、`storage:own`。
+- `engines.orca` ≥ 1.4.259（按实际用到的 API 定）。
+
+### 生效与边界
+
+- 同一工作区内四个智能体读同一份链接 → 同步。
+- 记录与链接都在工作区目录内 → 工作区之间、项目之间、本地电脑互不影响。
+- 开关后新对话一定生效；已开着的对话大多要重开。
+
+## 风险与退路
+
+最大风险：本地插件经 `terminal.create` 在配对服务器工作区执行命令并读回输出，文档支持但未在本环境实测。
+→ T0 先验证。走不通时退路：(1) 智能体/终端直接用 `orca-skill`；(2) 面板只显示要执行的命令供复制。
+
+## 交付方式
+
+代码在本仓库；推到用户 GitHub；本地用 `orca plugin install <owner/repo>` 安装，或 clone 后 `orca plugin dev load`。
+服务器端 CLI 用安装脚本装到 `~/.orca-skill-library/bin/`。
+
+## 已拍板的决定（2026-12-14）
+
+- 开关记录按**工作区**单独保存（每个工作区一个 `.orca-skills.json`）。
+- 代码推到用户 GitHub 私有仓库 `klaycuwy/orca-skill-sync`；本地 clone 后 `orca plugin dev load` 或 `orca plugin install`。
+- 服务器上 Codex 未登录：T4 中 Codex 只做 `.agents/skills/` 链接静态核验（与 Antigravity 共用目录），不做新对话实测。
+- 任务分配按「分拣大师」方案：T0-a、T1 → antigravity / gemini-4-neon / high；T2 → claude / claude-sonnet-5-5 / high；
+  T3 → antigravity / gemini-4-hydrogen / medium；T5 → codebuddy（默认 workbuddy 模型）；T0-b、T4 由协调者与用户完成。
+
+## 任务清单
+
+| # | 任务 | 难度 | 依赖 | 备注 |
+|---|---|---|---|---|
+| T0 | 技术验证：本地插件在服务器工作区开终端→执行→读输出→关终端 | 中，风险最高 | — | 需用户在本地客户端加载插件、批准权限 |
+| T1 | 服务器端 `orca-skill` CLI + 单元测试 | 中 | — | 可与 T0 并行 |
+| T2 | 插件 worker：识别工作区、远程执行、输出解析、超时/错误处理 | 中偏高 | T0、T1 | |
+| T3 | 插件侧边栏面板（TSX） | 低到中 | T2 接口 | |
+| T4 | 端到端验收：四个智能体新对话能看到 skill，其他工作区看不到 | 中 | T1–T3 | 需用户在本地客户端配合 |
+| T5 | 安装说明与安装脚本（服务器 CLI、本地插件） | 低 | T1–T3 | |
