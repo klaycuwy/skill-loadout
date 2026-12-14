@@ -6,7 +6,7 @@
 
 ```sh
 git clone https://github.com/klaycuwy/orca-skill-sync.git
-cd orca-skill-sync && git checkout t0-poc
+cd orca-skill-sync
 orca plugin dev load ./plugin --json
 ```
 
