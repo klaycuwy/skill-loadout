@@ -1,6 +1,6 @@
 # `orca-skill` CLI & Plugin Protocol Specification
 
-Version: `0.3.0`  
+Version: `0.4.0`  
 Runtime: Node.js 24+ (ESM, zero third-party dependencies)  
 Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/orca-skill`)
 
@@ -25,6 +25,7 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
 ```json
 {
   "version": 1,
+  "globalCategories": ["00 通用辅助"],
   "skills": {
     "alpha": {
       "tags": ["dev", "前端"]
@@ -33,7 +34,8 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
 }
 ```
 - Written atomically via temp file + rename.
-- Missing file means no tags (`[]` for every skill).
+- Missing file means no tags (`[]` for every skill) and no global categories (`[]`).
+- Missing `globalCategories` field defaults to `[]`. A skill is **global** iff any of its tags is in `globalCategories`.
 - Unknown top-level keys and unknown per-skill keys are preserved on rewrite.
 
 ### Workspace Registry (`<lib>/workspaces.json`)
@@ -52,25 +54,54 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
 
 ### Workspace & Record File
 - Flag: `--workspace <path>` (default: `process.cwd()`), resolved with `fs.realpathSync`.
-- Per-workspace record: `<workspace>/.orca-skills.json`:
+- Per-workspace record (v2): `<workspace>/.orca-skills.json`:
   ```json
   {
-    "version": 1,
-    "enabled": ["alpha", "beta"]
+    "version": 2,
+    "enabled": {
+      "alpha": ["claude", "antigravity", "codebuddy", "codex"],
+      "beta": ["antigravity"]
+    }
   }
   ```
-  - `enabled` is deduplicated and sorted in ASCII/code-point order.
+  - Skill keys are sorted in ASCII/code-point order; each value is a normalized, deduplicated agent-id array in canonical order (`claude`, `antigravity`, `codebuddy`, `codex`). Skills with an empty agent set are omitted.
+  - **v1 backwards compatibility**: reading a v1 record `{ "version": 1, "enabled": ["alpha", "beta"] }` treats every listed skill as enabled for all four agents (`["claude", "antigravity", "codebuddy", "codex"]`), which matches existing v1 links (`.claude/skills`, `.agents/skills`, `.codebuddy/skills`) with zero link churn. Read-only commands (`list`, `doctor`) leave v1 files untouched on disk; the next mutating command (`enable`, `disable`, `remove`, `global sync` workspace cleanup) writes back v2 atomically.
   - Written atomically via a temporary sibling file + `rename`.
+
+### Agent IDs & Directory Resolution (`dirsForAgents`)
+
+Canonical agent order: `claude`, `antigravity`, `codebuddy`, `codex` (panel labels: `Claude`, `Antigravity`, `CodeBuddy`, `Codex`).
+
+- **Normalization**: if `codex` is in the set, `antigravity` is automatically included (Antigravity reads `.agents/skills`, so it cannot be hidden from Antigravity when Codex is enabled). Deduplicated and sorted in canonical order.
+- **Project dir mapping**:
+  - `claude` → `.claude/skills`
+  - `codebuddy` → `.codebuddy/skills`
+  - `codex` → `.agents/skills`
+  - `antigravity` → `.agents/skills` if `codex` is also in the set, otherwise `.agent/skills` (Antigravity-only)
+- Exactly one of `.agents/skills` / `.agent/skills` holds a skill at any time so Antigravity never sees duplicates.
 
 ### Target Skill Directories
 
-Defined in one table (`TARGETS` in `cli/orca-skill.mjs`):
+#### Project-Level Targets (`TARGETS` in `cli/orca-skill.mjs`)
 
 | `id` | `dir` | `mode` | Agents |
 |---|---|---|---|
 | `claude` | `.claude/skills` | `symlink` | Claude Code |
 | `agents` | `.agents/skills` | `mirror` | Codex, Antigravity |
+| `agent` | `.agent/skills` | `mirror` | Antigravity |
 | `codebuddy` | `.codebuddy/skills` | `symlink` | CodeBuddy |
+
+#### Global (User-Level) Targets (`GLOBAL_TARGETS`)
+
+Base home directory: `process.env.ORCA_SKILL_HOME || os.homedir()` (tests MUST set `ORCA_SKILL_HOME` to a temp dir).
+
+| `id` | Key | Path | `mode` | Agents |
+|---|---|---|---|---|
+| `claude` | `~/.claude/skills` | `<home>/.claude/skills` | `symlink` | Claude Code |
+| `codebuddy` | `~/.codebuddy/skills` | `<home>/.codebuddy/skills` | `symlink` | CodeBuddy |
+| `agents` | `~/.agents/skills` | `<home>/.agents/skills` | `mirror` | Codex, Antigravity |
+
+> Safety: global directories may already contain entries managed by Orca (`orca-cli`, `orca-computer-use`, `orchestration`) or user-installed skills. `orca-skill` **never** modifies or deletes any entry it does not own (ownership = symlink resolving into `<lib>/skills/`, or mirror directory carrying our valid `.orca-skill-managed.json` marker pointing into `<lib>/skills/`).
 
 #### Link Modes: `symlink` vs `mirror`
 - **`symlink`** (`.claude/skills`, `.codebuddy/skills`): creates a directory symlink `<workspace>/<dir>/<name>` whose absolute target is `<lib>/skills/<name>`.
@@ -101,6 +132,7 @@ When `<workspace>` is inside a git work tree (`git rev-parse --is-inside-work-tr
 ```gitignore
 # >>> orca-skill (managed)
 /.orca-skills.json
+/.agent/skills/beta
 /.agents/skills/alpha
 /.claude/skills/alpha
 /.codebuddy/skills/alpha
@@ -142,24 +174,36 @@ orca-skill list [--workspace <path>] [--json | --frame <nonce>]
 ```
 Lists every valid skill in `<lib>/skills/<name>/` (containing `SKILL.md`) with parsed YAML frontmatter `name`/`description` (missing or malformed frontmatter is tolerated), `tags` from `<lib>/meta.json` (`[]` if none), `fileCount` (recursive regular file count inside the library skill dir without following symlinks), enabled state per `.orca-skills.json`, and per-target link status. Also lists enabled record entries whose skill is no longer present in the library (`missingFromLibrary`). If `<workspace>/.orca-skills.json` already exists, registers `<workspace>` in `<lib>/workspaces.json`.
 
-#### `enable <name...>`
+#### `enable <name...> [--agents <a,b,...>]`
 ```sh
-orca-skill enable <name...> [--workspace <path>] [--json | --frame <nonce>]
+orca-skill enable <name...> [--agents claude,antigravity,codebuddy,codex] [--workspace <path>] [--json | --frame <nonce>]
 ```
-Validates each `<name>` and checks `<lib>/skills/<name>/SKILL.md` exists. For each target folder:
-- Creates parent directories (`mkdir -p`) as needed.
-- Absent → creates symlink (`symlink` mode, **absolute** target `<lib>/skills/<name>`) or hard-linked mirror (`mirror` mode).
-- Already linked and up-to-date → no-op (`action: "unchanged"`).
-- Mirror target is `broken` and owned (out of date, missing files, or legacy symlink) → atomically re-syncs/migrates to an up-to-date mirror (`action: "created"`), even if already enabled in `.orca-skills.json`.
-- Existing unmanaged file/dir, user-modified mirror, or foreign symlink → reports `conflict` (`LINK_CONFLICT`), never modifies it.
+Sets the **exact** agent set for each `<name>` (default: all four agents for backwards compatibility). Validates `--agents` (must be a non-empty comma-separated list of valid agent IDs; use `disable` to remove all agents) and normalizes it (adding `antigravity` whenever `codex` is included).
+- If `<name>` belongs to a global category (`meta.globalCategories`), reports per-skill error `SKILL_IS_GLOBAL` (exit code `2`) without modifying links/record for that skill; other skills in the same invocation still proceed.
+- Reconciles links across all 4 project target directories:
+  - Desired directories (per `dirsForAgents`): creates missing symlinks/mirrors, leaves up-to-date ones `unchanged`, re-syncs broken owned mirrors / migrates legacy symlinks, and reports `LINK_CONFLICT` without touching foreign/unmanaged entries or user-modified mirrors.
+  - Non-desired directories: removes **our** owned symlinks/unmodified mirrors (e.g. moving `.agent/skills/<name>` → `.agents/skills/<name>` when adding `codex`), refuses to delete user-modified mirrors (`LINK_CONFLICT` / `skipped_conflict`), and ignores unmanaged foreign entries (`action: "unchanged"`).
 
-Adds `<name>` to `.orca-skills.json` and updates git `info/exclude`. Idempotent.
+Updates `.orca-skills.json` (written as v2), registers the workspace in `<lib>/workspaces.json`, and updates git `info/exclude`. Idempotent.
 
 #### `disable <name...>`
 ```sh
 orca-skill disable <name...> [--workspace <path>] [--json | --frame <nonce>]
 ```
-Removes **only** symlinks whose target resolves to `<lib>/skills/<name>` (including legacy/dangling library symlinks) and **unmodified** managed mirror directories carrying our ownership marker. Leaves unmanaged real directories, regular files, user-modified mirrors (`detail: "mirror modified by user"`), and foreign symlinks untouched and reports them as `skipped_conflict` (`LINK_CONFLICT`). Removes `<name>` from `.orca-skills.json` and updates git `info/exclude`. Never deletes anything inside `<lib>`. Idempotent.
+Sets the agent set to `[]`: removes **only** symlinks whose target resolves to `<lib>/skills/<name>` (including legacy/dangling library symlinks) and **unmodified** managed mirror directories across all 4 project directories (`.claude/skills`, `.agents/skills`, `.agent/skills`, `.codebuddy/skills`). Leaves unmanaged real directories, regular files, user-modified mirrors (`detail: "mirror modified by user"`), and foreign symlinks untouched and reports them as `skipped_conflict` (`LINK_CONFLICT`). Drops `<name>` from `.orca-skills.json` and updates git `info/exclude`. Never deletes anything inside `<lib>`. Idempotent.
+
+#### `global` / `global set <category> on|off` / `global sync`
+```sh
+orca-skill global [--json | --frame <nonce>]
+orca-skill global set <category> on|off [--json | --frame <nonce>]
+orca-skill global sync [--json | --frame <nonce>]
+```
+- `global` — inspects global categories and global link status for every global skill across `~/.claude/skills`, `~/.codebuddy/skills`, and `~/.agents/skills`, plus any foreign same-name `conflicts`.
+- `global set <category> on|off` — validates `<category>` with the same rules as `tags` (non-empty, 1–32 Unicode code points, no commas or control chars; else `INVALID_TAG`), updates `meta.json`'s `globalCategories` (preserving `skills` and unknown keys), and immediately runs `global sync`.
+- `global sync` — reconciles global directories against the desired global skills (all valid library skills with at least one tag in `globalCategories`):
+  1. Ensures links/mirrors in `~/.claude/skills` (symlink), `~/.codebuddy/skills` (symlink), and `~/.agents/skills` (mirror). Skips and reports `conflicts` (`LINK_CONFLICT`, exit `2`) if an unmanaged same-name entry exists.
+  2. Removes **only our own** global entries (symlinks into `<lib>/skills/` or unmodified mirror dirs with our marker) that are no longer desired; never touches foreign entries (including Orca's `orca-cli`, `orca-computer-use`, `orchestration`).
+  3. For every existing workspace in `<lib>/workspaces.json`, removes project-level enablement (owned links/mirrors in all 4 project dirs + `.orca-skills.json` entry + git `info/exclude` refresh) for now-global skills and reports them in `workspacesCleaned`.
 
 #### `import <path> [--name <name>] [--replace]`
 ```sh
@@ -177,20 +221,21 @@ Copies a skill folder (must contain `SKILL.md`) into `<lib>/skills/<name>` (defa
 ```sh
 orca-skill doctor [--fix] [--workspace <path>] [--json | --frame <nonce>]
 ```
-Checks workspace integrity:
-- Missing links/mirrors for enabled skills (`missing_link`)
+Checks both workspace integrity (per-agent v2 record across all 4 project dirs) and global integrity (across all 3 global dirs):
+- Missing links/mirrors for enabled project skills or desired global skills (`missing_link`)
 - Broken library symlinks, outdated/incomplete mirrors, or legacy symlinks on mirror targets (`broken_link`)
-- Conflicts on enabled skills or unrecorded user-modified mirrors (`conflict`)
-- Managed library symlinks/mirrors present on disk but not listed in `.orca-skills.json` (`unrecorded_link`)
+- Conflicts on enabled project skills, desired global skills, or unrecorded user-modified mirrors (`conflict`)
+- Managed library symlinks/mirrors present on disk but not enabled for that target or no longer in any global category (`unrecorded_link`)
 - Record entries missing from the library (`missing_from_library`)
+- Global issues carry `"scope": "global"` and `"target": "~/.claude/skills" | "~/.codebuddy/skills" | "~/.agents/skills"`. Foreign global entries (e.g. Orca built-ins) are never flagged or touched.
 
-With `--fix`, only creates missing links/mirrors, re-syncs outdated mirrors / migrates legacy symlinks for valid enabled skills, and removes unmodified unrecorded/broken library symlinks or mirrors; **never** modifies conflicts (real dirs/files, user-modified mirrors, or foreign symlinks) and never deletes user project-local skills. Regenerates git `info/exclude` and registers `<workspace>` in `<lib>/workspaces.json`.
+With `--fix`, runs `global sync` first, then creates missing project links/mirrors, re-syncs outdated mirrors / migrates legacy symlinks for valid enabled skills, and removes unmodified unrecorded/broken library symlinks or mirrors; **never** modifies conflicts (real dirs/files, user-modified mirrors, or foreign symlinks) and never deletes user project-local skills. Regenerates git `info/exclude` and registers `<workspace>` in `<lib>/workspaces.json`.
 
 #### `tags <name> [--] [tag...]`
 ```sh
 orca-skill tags <name> [--] [tag...] [--json | --frame <nonce>]
 ```
-Sets `<name>`'s tags in `<lib>/meta.json` to exactly the given list (passing no tags clears them). `<name>` must exist in the library (`SKILL_NOT_FOUND` otherwise).
+Sets `<name>`'s tags in `<lib>/meta.json` to exactly the given list (passing no tags clears them), then automatically runs `global sync` so skills entering or leaving a global category are synced immediately. `<name>` must exist in the library (`SKILL_NOT_FOUND` otherwise).
 - Tag normalization & validation rules:
   - Reject any tag containing control characters (`U+0000`–`U+001F`, `U+007F`–`U+009F`, including `\n`, `\r`, `\t`) or `,` (comma).
   - Trim leading/trailing spaces and drop empty entries.
@@ -203,12 +248,12 @@ Sets `<name>`'s tags in `<lib>/meta.json` to exactly the given list (passing no 
 ```sh
 orca-skill remove <name> [--dry-run] [--workspace <path>] [--json | --frame <nonce>]
 ```
-Safely removes a skill from all known workspaces and moves its library directory to `<lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ>` (rename; never `rm`), deleting its entry from `<lib>/meta.json`.
+Safely removes a skill from all known workspaces and global directories, moves its library directory to `<lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ>` (rename; never `rm`), deletes its entry from `<lib>/meta.json`, and runs `global sync` afterwards.
 - **Affected workspaces**: `<lib>/workspaces.json` ∪ current `--workspace` (deduplicated, sorted).
 - A skill is `present: true` in an existing workspace if `.orca-skills.json` lists `<name>` OR any target directory contains an entry we own for `<name>` (a symlink pointing to `<lib>/skills/<name>` or a mirror directory with our `.orca-skill-managed.json` marker).
-- **`--dry-run`**: makes no filesystem changes and reports per-workspace actions (`would_disable`, `not_present`, `missing`, or `error` if a blocker such as `mirror modified by user` is detected).
-- **Real run**: runs `disable <name>` logic in each present workspace (removing owned symlinks/mirrors, updating `.orca-skills.json`, refreshing git `info/exclude`).
-  - If any workspace encounters a blocking problem that leaves our managed entry behind (e.g. `mirror modified by user`, I/O error, corrupt record), `remove` **stops before touching the library** and returns `ok: false`, `trashedTo: null`, `errors: [{ code: "REMOVE_BLOCKED", ... }]` (exit code `4`); workspaces already cleaned remain cleaned and are reported in `workspaces[]`.
+- **`--dry-run`**: makes no filesystem changes and reports per-workspace actions (`would_disable`, `not_present`, `missing`, or `error` if a blocker such as `mirror modified by user` is detected in a workspace or global dir).
+- **Real run**: runs `disable <name>` logic in each present workspace, then deletes `<name>`'s owned global links/mirror across the 3 global directories **before** trashing `<lib>/skills/<name>`.
+  - If any workspace or global directory encounters a blocking problem that leaves our managed entry behind (e.g. `mirror modified by user`, I/O error, corrupt record), `remove` **stops before touching the library** and returns `ok: false`, `trashedTo: null`, `errors: [{ code: "REMOVE_BLOCKED", ... }]` (exit code `4`); workspaces already cleaned remain cleaned and are reported in `workspaces[]`.
   - Unmanaged conflicts that are **not** ours (e.g. a user's real directory with the same name and no marker) do **not** block removal and are left untouched.
 
 ---
@@ -299,9 +344,17 @@ List skills in `/home/klaycuwy/orca/workspaces/orca skill/my project`:
 "$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'f83a91c04d2e7b11a09c5e21' list
 ```
 
-Enable a skill:
+Enable a skill (all agents, or specific agent subset):
 ```sh
 "$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'b20944ef8a117c3305e12d88' enable -- 'my-skill'
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'b20944ef8a117c3305e12d89' enable --agents 'antigravity' -- 'my-skill'
+```
+
+Manage global categories:
+```sh
+"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a1b2c3d4e5f60718293a4b5c' global
+"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a1b2c3d4e5f60718293a4b5d' global set -- '00 通用辅助' 'on'
+"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a1b2c3d4e5f60718293a4b5e' global sync
 ```
 
 Disable a skill:
@@ -337,7 +390,7 @@ Every JSON output (both `--json` and `--frame`) contains:
 ```ts
 interface BaseResult {
   ok: boolean;
-  command: 'list' | 'enable' | 'disable' | 'import' | 'doctor' | 'tags' | 'remove' | string | null;
+  command: 'list' | 'enable' | 'disable' | 'global' | 'import' | 'doctor' | 'tags' | 'remove' | string | null;
   workspace: string;
   library: string;
   errors: CliError[];
@@ -380,13 +433,23 @@ interface LinkInfo {
   "targets": [
     { "id": "claude", "dir": ".claude/skills", "mode": "symlink", "agents": ["Claude Code"] },
     { "id": "agents", "dir": ".agents/skills", "mode": "mirror", "agents": ["Codex", "Antigravity"] },
+    { "id": "agent", "dir": ".agent/skills", "mode": "mirror", "agents": ["Antigravity"] },
     { "id": "codebuddy", "dir": ".codebuddy/skills", "mode": "symlink", "agents": ["CodeBuddy"] }
   ],
+  "agents": [
+    { "id": "claude", "label": "Claude", "dirs": [".claude/skills"] },
+    { "id": "antigravity", "label": "Antigravity", "dirs": [".agent/skills", ".agents/skills"] },
+    { "id": "codebuddy", "label": "CodeBuddy", "dirs": [".codebuddy/skills"] },
+    { "id": "codex", "label": "Codex", "dirs": [".agents/skills"] }
+  ],
+  "globalCategories": ["00 通用辅助"],
   "record": {
     "path": "/abs/workspace/.orca-skills.json",
     "exists": true,
-    "version": 1,
-    "enabled": ["alpha"]
+    "version": 2,
+    "enabled": {
+      "alpha": ["claude", "antigravity", "codebuddy", "codex"]
+    }
   },
   "skills": [
     {
@@ -397,10 +460,18 @@ interface LinkInfo {
       "tags": ["dev", "前端"],
       "fileCount": 3,
       "enabled": true,
+      "agents": ["claude", "antigravity", "codebuddy", "codex"],
+      "global": false,
       "links": {
         ".claude/skills": { "status": "linked", "mode": "symlink", "path": "/abs/workspace/.claude/skills/alpha", "target": "/abs/library/skills/alpha" },
         ".agents/skills": { "status": "linked", "mode": "mirror", "hardlinked": true, "path": "/abs/workspace/.agents/skills/alpha", "target": "/abs/library/skills/alpha" },
+        ".agent/skills": { "status": "missing", "mode": "mirror", "path": "/abs/workspace/.agent/skills/alpha" },
         ".codebuddy/skills": { "status": "linked", "mode": "symlink", "path": "/abs/workspace/.codebuddy/skills/alpha", "target": "/abs/library/skills/alpha" }
+      },
+      "globalLinks": {
+        "~/.claude/skills": { "status": "missing", "mode": "symlink", "path": "/home/user/.claude/skills/alpha" },
+        "~/.codebuddy/skills": { "status": "missing", "mode": "symlink", "path": "/home/user/.codebuddy/skills/alpha" },
+        "~/.agents/skills": { "status": "missing", "mode": "mirror", "path": "/home/user/.agents/skills/alpha" }
       }
     }
   ],
@@ -408,9 +479,11 @@ interface LinkInfo {
     {
       "name": "removed-skill",
       "enabled": true,
+      "agents": ["claude", "antigravity", "codebuddy", "codex"],
       "links": {
         ".claude/skills": { "status": "broken", "mode": "symlink", "path": "/abs/workspace/.claude/skills/removed-skill", "target": "/abs/library/skills/removed-skill", "detail": "dangling symlink to library skill" },
         ".agents/skills": { "status": "broken", "mode": "mirror", "hardlinked": true, "path": "/abs/workspace/.agents/skills/removed-skill", "target": "/abs/library/skills/removed-skill", "detail": "library skill missing" },
+        ".agent/skills": { "status": "missing", "mode": "mirror", "path": "/abs/workspace/.agent/skills/removed-skill" },
         ".codebuddy/skills": { "status": "missing", "mode": "symlink", "path": "/abs/workspace/.codebuddy/skills/removed-skill" }
       }
     }
@@ -432,15 +505,17 @@ interface LinkInfo {
       "name": "alpha",
       "ok": true,
       "enabled": true,
+      "agents": ["claude", "antigravity"],
       "links": {
-        ".claude/skills": { "status": "linked", "action": "created", "path": "/abs/workspace/.claude/skills/alpha", "target": "/abs/library/skills/alpha" },
-        ".agents/skills": { "status": "linked", "action": "unchanged", "path": "/abs/workspace/.agents/skills/alpha", "target": "/abs/library/skills/alpha" },
-        ".codebuddy/skills": { "status": "conflict", "action": "conflict", "path": "/abs/workspace/.codebuddy/skills/alpha", "detail": "existing directory" }
+        ".claude/skills": { "status": "linked", "mode": "symlink", "action": "created", "path": "/abs/workspace/.claude/skills/alpha", "target": "/abs/library/skills/alpha" },
+        ".agents/skills": { "status": "missing", "mode": "mirror", "action": "removed", "path": "/abs/workspace/.agents/skills/alpha" },
+        ".agent/skills": { "status": "linked", "mode": "mirror", "hardlinked": true, "action": "created", "path": "/abs/workspace/.agent/skills/alpha", "target": "/abs/library/skills/alpha" },
+        ".codebuddy/skills": { "status": "missing", "mode": "symlink", "action": "absent", "path": "/abs/workspace/.codebuddy/skills/alpha" }
       }
     }
   ],
-  "record": { "path": "/abs/workspace/.orca-skills.json", "exists": true, "version": 1, "enabled": ["alpha"] },
-  "gitExclude": { "updated": true, "path": "/abs/repo/.git/info/exclude", "entries": ["/.orca-skills.json", "/.agents/skills/alpha", "/.claude/skills/alpha"] },
+  "record": { "path": "/abs/workspace/.orca-skills.json", "exists": true, "version": 2, "enabled": { "alpha": ["claude", "antigravity"] } },
+  "gitExclude": { "updated": true, "path": "/abs/repo/.git/info/exclude", "entries": ["/.orca-skills.json", "/.agent/skills/alpha", "/.claude/skills/alpha"] },
   "errors": []
 }
 ```
@@ -459,15 +534,69 @@ interface LinkInfo {
       "ok": true,
       "wasEnabled": true,
       "enabled": false,
+      "agents": [],
       "links": {
-        ".claude/skills": { "status": "missing", "action": "removed", "path": "/abs/workspace/.claude/skills/alpha" },
-        ".agents/skills": { "status": "missing", "action": "absent", "path": "/abs/workspace/.agents/skills/alpha" },
-        ".codebuddy/skills": { "status": "conflict", "action": "skipped_conflict", "path": "/abs/workspace/.codebuddy/skills/alpha", "detail": "existing directory" }
+        ".claude/skills": { "status": "missing", "mode": "symlink", "action": "removed", "path": "/abs/workspace/.claude/skills/alpha" },
+        ".agents/skills": { "status": "missing", "mode": "mirror", "action": "absent", "path": "/abs/workspace/.agents/skills/alpha" },
+        ".agent/skills": { "status": "missing", "mode": "mirror", "action": "absent", "path": "/abs/workspace/.agent/skills/alpha" },
+        ".codebuddy/skills": { "status": "conflict", "mode": "symlink", "action": "skipped_conflict", "path": "/abs/workspace/.codebuddy/skills/alpha", "detail": "existing directory" }
       }
     }
   ],
-  "record": { "path": "/abs/workspace/.orca-skills.json", "exists": true, "version": 1, "enabled": [] },
+  "record": { "path": "/abs/workspace/.orca-skills.json", "exists": true, "version": 2, "enabled": {} },
   "gitExclude": { "updated": true, "path": "/abs/repo/.git/info/exclude", "entries": ["/.orca-skills.json"] },
+  "errors": []
+}
+```
+
+### `global` (status)
+```json
+{
+  "ok": true,
+  "command": "global",
+  "action": "status",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "home": "/home/user",
+  "globalCategories": ["00 通用辅助"],
+  "skills": [
+    {
+      "name": "common-a",
+      "tags": ["00 通用辅助"],
+      "links": {
+        "~/.claude/skills": { "status": "linked", "mode": "symlink", "path": "/home/user/.claude/skills/common-a", "target": "/abs/library/skills/common-a" },
+        "~/.codebuddy/skills": { "status": "linked", "mode": "symlink", "path": "/home/user/.codebuddy/skills/common-a", "target": "/abs/library/skills/common-a" },
+        "~/.agents/skills": { "status": "linked", "mode": "mirror", "hardlinked": true, "path": "/home/user/.agents/skills/common-a", "target": "/abs/library/skills/common-a" }
+      }
+    }
+  ],
+  "conflicts": [
+    { "name": "clash-global", "dir": "~/.claude/skills", "path": "/home/user/.claude/skills/clash-global", "detail": "existing directory" }
+  ],
+  "errors": []
+}
+```
+
+### `global set` / `global sync`
+```json
+{
+  "ok": true,
+  "command": "global",
+  "action": "set",
+  "category": "00 通用辅助",
+  "enabled": true,
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "home": "/home/user",
+  "globalCategories": ["00 通用辅助"],
+  "linked": [
+    { "name": "common-a", "dir": "~/.claude/skills", "mode": "symlink", "path": "/home/user/.claude/skills/common-a" }
+  ],
+  "removed": [],
+  "conflicts": [],
+  "workspacesCleaned": [
+    { "workspace": "/abs/workspace-a", "skills": ["common-a"] }
+  ],
   "errors": []
 }
 ```
@@ -500,7 +629,7 @@ interface LinkInfo {
   "fix": false,
   "healthy": true,
   "targets": [],
-  "record": { "path": "/abs/workspace/.orca-skills.json", "exists": true, "version": 1, "enabled": ["alpha"] },
+  "record": { "path": "/abs/workspace/.orca-skills.json", "exists": true, "version": 2, "enabled": { "alpha": ["claude", "antigravity", "codebuddy", "codex"] } },
   "issues": [
     {
       "type": "broken_link",
@@ -606,7 +735,8 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `INVALID_TAG` | `1` | Tag exceeds 32 Unicode code points, contains comma or control char/newline, or exceeds 20 tags |
 | `WORKSPACE_NOT_DIRECTORY` | `1` | `--workspace` points to a non-directory |
 | `INVALID_SOURCE` | `1` | `import` source path is not a directory |
-| `LINK_CONFLICT` | `2` | Real file/dir or foreign symlink at target path (left untouched) |
+| `LINK_CONFLICT` | `2` | Real file/dir, user-modified mirror, or foreign symlink at target/global path (left untouched) |
+| `SKILL_IS_GLOBAL` | `2` | (`enable`) Skill belongs to a global category and cannot be enabled per-workspace (other skills still proceed) |
 | `MISSING_LINK` | `2` | (`doctor`) Skill enabled in record, symlink missing on disk |
 | `BROKEN_LINK` | `2` | (`doctor`) Dangling/broken library symlink |
 | `UNRECORDED_LINK` | `2` | (`doctor`) Library symlink exists on disk but not in `.orca-skills.json` |
