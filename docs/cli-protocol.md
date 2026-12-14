@@ -1,6 +1,6 @@
 # `orca-skill` CLI & Plugin Protocol Specification
 
-Version: `0.2.0`  
+Version: `0.3.0`  
 Runtime: Node.js 24+ (ESM, zero third-party dependencies)  
 Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/orca-skill`)
 
@@ -16,8 +16,39 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
 - Default: `~/.orca-skill-library`
 - Layout:
   - `<lib>/skills/<name>/SKILL.md` — canonical skill directories (never scanned directly by agents)
-  - `<lib>/.trash/<name>-<timestamp>` — backups moved here by `import --replace`
+  - `<lib>/meta.json` — library-wide skill metadata (tags; see below)
+  - `<lib>/workspaces.json` — registry of known workspace realpaths (see below)
+  - `<lib>/.trash/<name>-<timestamp>` — backups moved here by `import --replace` and `remove`
   - `<lib>/bin/orca-skill` — installed executable (installed separately by T5)
+
+### Library Metadata (`<lib>/meta.json`)
+```json
+{
+  "version": 1,
+  "skills": {
+    "alpha": {
+      "tags": ["dev", "前端"]
+    }
+  }
+}
+```
+- Written atomically via temp file + rename.
+- Missing file means no tags (`[]` for every skill).
+- Unknown top-level keys and unknown per-skill keys are preserved on rewrite.
+
+### Workspace Registry (`<lib>/workspaces.json`)
+```json
+{
+  "version": 1,
+  "workspaces": [
+    "/abs/path/to/workspace-a",
+    "/abs/path/to/workspace-b"
+  ]
+}
+```
+- Sorted, deduplicated absolute `realpath` entries, written atomically.
+- Automatically updated by `enable`, `disable`, `doctor --fix`, and by `list` whenever `<workspace>/.orca-skills.json` already exists.
+- Paths that no longer exist on disk are skipped and pruned on read (never modified during `remove --dry-run`).
 
 ### Workspace & Record File
 - Flag: `--workspace <path>` (default: `process.cwd()`), resolved with `fs.realpathSync`.
@@ -109,7 +140,7 @@ Every `<name>` must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`, be at most 255 charact
 ```sh
 orca-skill list [--workspace <path>] [--json | --frame <nonce>]
 ```
-Lists every valid skill in `<lib>/skills/<name>/` (containing `SKILL.md`) with parsed YAML frontmatter `name`/`description` (missing or malformed frontmatter is tolerated), enabled state per `.orca-skills.json`, and per-target link status. Also lists enabled record entries whose skill is no longer present in the library (`missingFromLibrary`).
+Lists every valid skill in `<lib>/skills/<name>/` (containing `SKILL.md`) with parsed YAML frontmatter `name`/`description` (missing or malformed frontmatter is tolerated), `tags` from `<lib>/meta.json` (`[]` if none), `fileCount` (recursive regular file count inside the library skill dir without following symlinks), enabled state per `.orca-skills.json`, and per-target link status. Also lists enabled record entries whose skill is no longer present in the library (`missingFromLibrary`). If `<workspace>/.orca-skills.json` already exists, registers `<workspace>` in `<lib>/workspaces.json`.
 
 #### `enable <name...>`
 ```sh
@@ -153,7 +184,32 @@ Checks workspace integrity:
 - Managed library symlinks/mirrors present on disk but not listed in `.orca-skills.json` (`unrecorded_link`)
 - Record entries missing from the library (`missing_from_library`)
 
-With `--fix`, only creates missing links/mirrors, re-syncs outdated mirrors / migrates legacy symlinks for valid enabled skills, and removes unmodified unrecorded/broken library symlinks or mirrors; **never** modifies conflicts (real dirs/files, user-modified mirrors, or foreign symlinks) and never deletes user project-local skills. Regenerates git `info/exclude`.
+With `--fix`, only creates missing links/mirrors, re-syncs outdated mirrors / migrates legacy symlinks for valid enabled skills, and removes unmodified unrecorded/broken library symlinks or mirrors; **never** modifies conflicts (real dirs/files, user-modified mirrors, or foreign symlinks) and never deletes user project-local skills. Regenerates git `info/exclude` and registers `<workspace>` in `<lib>/workspaces.json`.
+
+#### `tags <name> [--] [tag...]`
+```sh
+orca-skill tags <name> [--] [tag...] [--json | --frame <nonce>]
+```
+Sets `<name>`'s tags in `<lib>/meta.json` to exactly the given list (passing no tags clears them). `<name>` must exist in the library (`SKILL_NOT_FOUND` otherwise).
+- Tag normalization & validation rules:
+  - Reject any tag containing control characters (`U+0000`–`U+001F`, `U+007F`–`U+009F`, including `\n`, `\r`, `\t`) or `,` (comma).
+  - Trim leading/trailing spaces and drop empty entries.
+  - Deduplicate case-sensitively, preserving first-occurrence order.
+  - Each tag must be `1–32` Unicode code points (`Array.from(tag).length`, Chinese/Unicode allowed).
+  - At most `20` tags per skill.
+  - Any violation returns `INVALID_TAG` (exit code `1`) and writes nothing to `meta.json`.
+
+#### `remove <name> [--dry-run]`
+```sh
+orca-skill remove <name> [--dry-run] [--workspace <path>] [--json | --frame <nonce>]
+```
+Safely removes a skill from all known workspaces and moves its library directory to `<lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ>` (rename; never `rm`), deleting its entry from `<lib>/meta.json`.
+- **Affected workspaces**: `<lib>/workspaces.json` ∪ current `--workspace` (deduplicated, sorted).
+- A skill is `present: true` in an existing workspace if `.orca-skills.json` lists `<name>` OR any target directory contains an entry we own for `<name>` (a symlink pointing to `<lib>/skills/<name>` or a mirror directory with our `.orca-skill-managed.json` marker).
+- **`--dry-run`**: makes no filesystem changes and reports per-workspace actions (`would_disable`, `not_present`, `missing`, or `error` if a blocker such as `mirror modified by user` is detected).
+- **Real run**: runs `disable <name>` logic in each present workspace (removing owned symlinks/mirrors, updating `.orca-skills.json`, refreshing git `info/exclude`).
+  - If any workspace encounters a blocking problem that leaves our managed entry behind (e.g. `mirror modified by user`, I/O error, corrupt record), `remove` **stops before touching the library** and returns `ok: false`, `trashedTo: null`, `errors: [{ code: "REMOVE_BLOCKED", ... }]` (exit code `4`); workspaces already cleaned remain cleaned and are reported in `workspaces[]`.
+  - Unmanaged conflicts that are **not** ours (e.g. a user's real directory with the same name and no marker) do **not** block removal and are left untouched.
 
 ---
 
@@ -258,6 +314,17 @@ Run doctor with fix:
 "$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame '91df042bc8771a60e3310a9f' doctor --fix
 ```
 
+Set tags for a skill (always use `--` before tags so dash-prefixed tags are never parsed as flags):
+```sh
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame '4a7b91e02f33c8d112ab5509' tags 'my-skill' -- 'frontend' '中文标签'
+```
+
+Preview or remove a skill from the library:
+```sh
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'c19022ef88a4501d9a7b3c44' remove --dry-run -- 'my-skill'
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'd28133fa99b5612e0b8c4d55' remove -- 'my-skill'
+```
+
 > Note: Always pass `--workspace` and `--frame` **before** `--`, and pass skill names after `--` so even malformed names starting with `-` are never misinterpreted as flags.
 
 ---
@@ -270,7 +337,7 @@ Every JSON output (both `--json` and `--frame`) contains:
 ```ts
 interface BaseResult {
   ok: boolean;
-  command: 'list' | 'enable' | 'disable' | 'import' | 'doctor' | string | null;
+  command: 'list' | 'enable' | 'disable' | 'import' | 'doctor' | 'tags' | 'remove' | string | null;
   workspace: string;
   library: string;
   errors: CliError[];
@@ -327,6 +394,8 @@ interface LinkInfo {
       "displayName": "Alpha Skill",
       "description": "Summary from SKILL.md frontmatter",
       "path": "/abs/library/skills/alpha",
+      "tags": ["dev", "前端"],
+      "fileCount": 3,
       "enabled": true,
       "links": {
         ".claude/skills": { "status": "linked", "mode": "symlink", "path": "/abs/workspace/.claude/skills/alpha", "target": "/abs/library/skills/alpha" },
@@ -460,6 +529,44 @@ interface LinkInfo {
 }
 ```
 
+### `tags`
+```json
+{
+  "ok": true,
+  "command": "tags",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "name": "alpha",
+  "tags": ["dev", "前端"],
+  "errors": []
+}
+```
+
+### `remove`
+```json
+{
+  "ok": true,
+  "command": "remove",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "name": "alpha",
+  "dryRun": false,
+  "workspaces": [
+    { "path": "/abs/workspace-a", "present": true, "action": "disabled" },
+    { "path": "/abs/workspace-b", "present": false, "action": "not_present" }
+  ],
+  "trashedTo": "/abs/library/.trash/alpha-20261214T141500Z",
+  "errors": []
+}
+```
+
+Per-workspace `action` values in `remove`:
+- `"disabled"` — owned links/mirrors removed, record updated, git exclude refreshed (real run)
+- `"would_disable"` — skill is present and would be disabled (`--dry-run`)
+- `"not_present"` — skill is not listed in record and has no owned entries in this workspace
+- `"missing"` — workspace directory no longer exists
+- `"error"` — workspace blocked removal (includes `errors: CliError[]` explaining why)
+
 ---
 
 ## 6. Link Statuses
@@ -496,6 +603,7 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `UNKNOWN_FLAG` | `1` | Unrecognized CLI option |
 | `CONFLICTING_FLAGS` | `1` | `--json` and `--frame` passed together |
 | `INVALID_NAME` | `1` | Skill name fails `^[A-Za-z0-9][A-Za-z0-9._-]*$` or contains `/`, `\`, or `..` |
+| `INVALID_TAG` | `1` | Tag exceeds 32 Unicode code points, contains comma or control char/newline, or exceeds 20 tags |
 | `WORKSPACE_NOT_DIRECTORY` | `1` | `--workspace` points to a non-directory |
 | `INVALID_SOURCE` | `1` | `import` source path is not a directory |
 | `LINK_CONFLICT` | `2` | Real file/dir or foreign symlink at target path (left untouched) |
@@ -514,6 +622,9 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `IMPORT_TOO_LARGE` | `4` | `import` source exceeds 50 MiB total file size |
 | `UNSUPPORTED_FILE_TYPE` | `4` | `import` source contains special files (FIFO/socket/device) |
 | `INVALID_RECORD` | `4` | `.orca-skills.json` contains malformed JSON or wrong schema |
+| `INVALID_META` | `4` | `<lib>/meta.json` contains malformed JSON or wrong schema |
+| `INVALID_REGISTRY` | `4` | `<lib>/workspaces.json` contains malformed JSON or wrong schema |
+| `REMOVE_BLOCKED` | `4` | `remove` stopped before touching the library because cleanup failed in one or more workspaces (e.g. `mirror modified by user`) |
 | `RECORD_READ_ERROR` | `4` | Failed reading `.orca-skills.json` |
 | `WORKSPACE_ACCESS_ERROR` | `4` | Cannot access/resolve workspace directory |
 | `GIT_EXCLUDE_ERROR` | `4` | Failed updating git `info/exclude` |
