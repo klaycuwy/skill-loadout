@@ -1,6 +1,39 @@
-import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
+import {
+  afterEach,
+  assert,
+  hostError,
+  mockHost,
+  mount,
+  test,
+  type TestPanel,
+  type TreeSnapshot
+} from 'orca/testing'
 import * as panel from './panel'
 import type { DoctorResult, ListResult, TargetInfo, ToggleResult } from './protocol'
+
+function collectVisibleStrings(node: TreeSnapshot | string | null): string[] {
+  if (node == null) return []
+  if (typeof node === 'string') return [node]
+  const out: string[] = []
+  const label = node.props?.label
+  if (typeof label === 'string') out.push(label)
+  const title = node.props?.title
+  if (typeof title === 'string') out.push(title)
+  for (const child of node.children ?? []) {
+    out.push(...collectVisibleStrings(child))
+  }
+  return out
+}
+
+function assertCleanCopy(view: TestPanel): void {
+  const strings = collectVisibleStrings(view.tree())
+  for (const s of strings) {
+    assert.ok(!s.startsWith('开关 '), `unexpected "开关 " prefix in: ${s}`)
+    assert.ok(!s.includes('个文件'), `unexpected "个文件" in: ${s}`)
+    assert.ok(!s.includes('未开启'), `unexpected "未开启" in: ${s}`)
+    assert.ok(!/共\s*\d+\s*个/.test(s), `unexpected "共 N 个" in: ${s}`)
+  }
+}
 
 let view: TestPanel | undefined
 afterEach(async () => {
@@ -55,7 +88,7 @@ function makeList(overrides: Partial<ListResult> = {}): ListResult {
       },
       {
         name: 'beta',
-        description: '第二个技能，当前未开启',
+        description: '第二个技能，用于测试关闭状态',
         path: '/home/u/.orca-skill-library/skills/beta',
         enabled: false,
         links: {
@@ -92,15 +125,24 @@ test('renders header, remote target, skill rows, statuses, and footer hint', asy
   view = await mount(panel, { host })
 
   assert.ok(view.find({ type: 'Heading', text: 'Skill 同步' }))
+  assert.ok(view.find({ type: 'IconButton', label: '刷新' }))
+  assert.ok(view.find({ type: 'IconButton', label: '体检' }))
+  assert.equal(view.find({ type: 'Button', text: '刷新' }), null)
+  assert.equal(view.find({ type: 'Button', text: '体检' }), null)
   assert.ok(view.find({ text: 'orca skill' }))
   assert.ok(view.find({ text: /服务器 100\.119\.10\.86/ }))
-  assert.ok(view.find({ text: 'Alpha 助手' }))
-  assert.ok(view.find({ text: '已同步到 3 个目录' }))
-  assert.ok(view.find({ text: 'beta' }))
-  assert.ok(view.find({ text: '未开启' }))
+  assert.ok(view.find({ type: 'Switch', label: 'Alpha 助手' }))
+  assert.ok(view.find({ text: '已同步 3 个目录' }))
+  assert.ok(view.find({ type: 'Switch', label: 'beta' }))
+  assert.equal(view.findAll({ type: 'IconButton', label: '改分类' }).length, 3)
+  assert.equal(view.findAll({ type: 'IconButton', label: '删除' }).length, 3)
+  assert.equal(view.find({ type: 'Button', text: '改分类' }), null)
   assert.ok(view.find({ text: /CodeBuddy 有同名文件冲突/ }))
   assert.ok(view.find({ text: /Codex\/Antigravity 链接已失效/ }))
   assert.ok(view.find({ text: '开关后，新开的对话才会生效。' }))
+  assert.ok(view.find({ type: 'IconButton', label: '更新插件' }))
+  assert.equal(view.find({ type: 'Button', text: '更新插件' }), null)
+  assertCleanCopy(view)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
@@ -140,12 +182,14 @@ test('toggle on sends skills.enable with name, disables switch while pending, an
   })
   view = await mount(panel, { host })
 
-  const toggleDone = view.toggle({ label: '开关 beta' })
+  const toggleDone = view.toggle({ label: 'beta' })
   await enableStarted
   await new Promise((resolve) => setTimeout(resolve, 15))
 
-  const pendingSwitch = view.find({ type: 'Switch', label: '开关 beta' })
+  const pendingSwitch = view.find({ type: 'Switch', label: 'beta' })
   assert.equal(pendingSwitch?.props.disabled, true)
+  const spinner = view.find({ type: 'Spinner' })
+  assert.equal(spinner?.props.labelHidden, true)
 
   const toggleResult: ToggleResult = {
     ok: true,
@@ -171,8 +215,8 @@ test('toggle on sends skills.enable with name, disables switch while pending, an
   await toggleDone
 
   assert.deepEqual(received, [{ names: ['beta'] }])
-  assert.equal(view.valueOf({ label: '开关 beta' }), true)
-  assert.equal(view.findAll({ text: '已同步到 3 个目录' }).length, 2)
+  assert.equal(view.valueOf({ label: 'beta' }), true)
+  assert.equal(view.findAll({ text: '已同步 3 个目录' }).length, 2)
   assert.deepEqual(view.errors, [])
 })
 
@@ -213,7 +257,7 @@ test('shows conflict notice when enable encounters a real folder in the way', as
     }
   })
   view = await mount(panel, { host })
-  await view.toggle({ label: '开关 beta' })
+  await view.toggle({ label: 'beta' })
 
   assert.ok(view.find({ text: /已存在同名文件或文件夹，已保留原样未覆盖/ }))
   assert.deepEqual(view.errors, [])
@@ -340,7 +384,7 @@ test('doctor and fix flow shows issues, runs fix, and refreshes list', async () 
   view = await mount(panel, { host })
   assert.equal(listCalls, 1)
 
-  await view.press({ text: '体检' })
+  await view.press({ type: 'IconButton', label: '体检' })
   assert.ok(view.find({ type: 'Callout', text: /缺少链接：alpha \[Claude\]/ }))
   assert.ok(view.find({ type: 'Button', text: '修复' }))
 
@@ -481,12 +525,21 @@ test('workspace.changed refreshes only when workspaceId actually changes', async
   assert.equal(listCalls, 2)
 })
 
-test('renders tags and fileCount, and tag filter narrows, clears, and survives refresh', async () => {
+test('renders category badges without fileCount/count text, hides active filter badge, and survives refresh', async () => {
   const listWithTags = makeList({
     skills: [
-      { ...makeList().skills[0], tags: ['代码审查', '常用'], fileCount: 4 },
-      { ...makeList().skills[1], tags: ['常用'] },
-      { ...makeList().skills[2], tags: [] }
+      { ...makeList().skills[0], tags: ['00 通用辅助', '04 网页与界面'], fileCount: 4 },
+      { ...makeList().skills[1], tags: ['00 通用辅助'], fileCount: 12 },
+      {
+        ...makeList().skills[2],
+        enabled: false,
+        tags: [],
+        links: {
+          '.claude/skills': { status: 'missing', path: '/srv/w/.claude/skills/gamma' },
+          '.agents/skills': { status: 'broken', path: '/srv/w/.agents/skills/gamma' },
+          '.codebuddy/skills': { status: 'missing', path: '/srv/w/.codebuddy/skills/gamma' }
+        }
+      }
     ]
   })
   const host = mockHost({
@@ -496,25 +549,40 @@ test('renders tags and fileCount, and tag filter narrows, clears, and survives r
   })
   view = await mount(panel, { host })
 
-  assert.ok(view.find({ text: '4 个文件' }))
-  assert.ok(view.find({ type: 'Badge', text: '代码审查' }))
-  assert.ok(view.find({ type: 'Badge', text: '常用' }))
-  assert.ok(view.find({ text: '共 3 个' }))
+  assertCleanCopy(view)
+  assert.equal(view.findAll({ type: 'Badge', text: '00 通用辅助' }).length, 2)
+  assert.equal(view.findAll({ type: 'Badge', text: '04 网页与界面' }).length, 1)
+  assert.ok(view.find({ text: /Codex\/Antigravity 存在失效链接/ }))
 
-  await view.press({ type: 'Button', text: '代码审查 (1)' })
-  assert.ok(view.find({ text: '共 1 个' }))
-  assert.ok(view.find({ text: 'Alpha 助手' }))
-  assert.equal(view.find({ text: 'beta' }), null)
+  // Selecting a category narrows cards and hides the matching badge (keeps non-matching badges)
+  await view.press({ type: 'Button', text: '00 通用辅助 (2)' })
+  assert.ok(view.find({ type: 'Switch', label: 'Alpha 助手' }))
+  assert.ok(view.find({ type: 'Switch', label: 'beta' }))
+  assert.equal(view.find({ type: 'Switch', label: 'Gamma 工具' }), null)
+  assert.equal(view.find({ type: 'Badge', text: '00 通用辅助' }), null)
+  assert.ok(view.find({ type: 'Badge', text: '04 网页与界面' }))
+  assertCleanCopy(view)
 
-  // Survives refresh
-  await view.press({ type: 'Button', text: '刷新' })
-  assert.ok(view.find({ text: '共 1 个' }))
-  assert.equal(view.find({ text: 'beta' }), null)
+  // Selecting a single-match category hides its badge and narrows to 1 skill
+  await view.press({ type: 'Button', text: '04 网页与界面 (1)' })
+  assert.ok(view.find({ type: 'Switch', label: 'Alpha 助手' }))
+  assert.equal(view.find({ type: 'Switch', label: 'beta' }), null)
+  assert.equal(view.find({ type: 'Badge', text: '04 网页与界面' }), null)
+  assert.ok(view.find({ type: 'Badge', text: '00 通用辅助' }))
 
-  // Clicking active tag again clears filter
-  await view.press({ type: 'Button', text: '代码审查 (1)' })
-  assert.ok(view.find({ text: '共 3 个' }))
-  assert.ok(view.find({ text: 'beta' }))
+  // Survives refresh via IconButton
+  await view.press({ type: 'IconButton', label: '刷新' })
+  assert.ok(view.find({ type: 'Switch', label: 'Alpha 助手' }))
+  assert.equal(view.find({ type: 'Switch', label: 'beta' }), null)
+  assert.equal(view.find({ type: 'Badge', text: '04 网页与界面' }), null)
+
+  // Clicking active tag again clears filter and restores all badges
+  await view.press({ type: 'Button', text: '04 网页与界面 (1)' })
+  assert.ok(view.find({ type: 'Switch', label: 'beta' }))
+  assert.ok(view.find({ type: 'Switch', label: 'Gamma 工具' }))
+  assert.equal(view.findAll({ type: 'Badge', text: '00 通用辅助' }).length, 2)
+  assert.equal(view.findAll({ type: 'Badge', text: '04 网页与界面' }).length, 1)
+  assertCleanCopy(view)
 })
 
 test('edit tags normalises Chinese/English commas and spaces, validates rules, and saves', async () => {
@@ -553,7 +621,7 @@ test('edit tags normalises Chinese/English commas and spaces, validates rules, a
   view = await mount(panel, { host })
   assert.equal(listCalls, 1)
 
-  await view.press({ type: 'Button', text: '改分类' })
+  await view.press({ type: 'IconButton', label: '改分类' })
   // Invalid tag (>32 chars) shows rule and sends nothing
   await view.type({ label: '修改 Alpha 助手 的分类' }, 'a'.repeat(33), { replace: true })
   await view.press({ type: 'Button', text: '保存' })
@@ -611,7 +679,7 @@ test('delete flow runs dry-run, shows confirmation, cancels cleanly, or confirms
   view = await mount(panel, { host })
   assert.equal(listCalls, 1)
 
-  await view.press({ label: '删除 Alpha 助手' })
+  await view.press({ type: 'IconButton', label: '删除' })
   assert.deepEqual(removeCalls, [{ name: 'alpha', dryRun: true }])
   assert.ok(view.find({ type: 'Callout', text: /删除 alpha？它会从 2 个工作区中移除（proj-a、proj-b）/ }))
 
@@ -621,7 +689,7 @@ test('delete flow runs dry-run, shows confirmation, cancels cleanly, or confirms
   assert.equal(view.find({ type: 'Callout', text: /确认删除/ }), null)
 
   // Confirm calls real remove and refreshes
-  await view.press({ label: '删除 Alpha 助手' })
+  await view.press({ type: 'IconButton', label: '删除' })
   await view.press({ type: 'Button', text: '确认删除' })
   assert.deepEqual(removeCalls, [
     { name: 'alpha', dryRun: true },
@@ -651,7 +719,7 @@ test('shows REMOVE_BLOCKED error in Chinese with details', async () => {
     }
   })
   view = await mount(panel, { host })
-  await view.press({ label: '删除 Alpha 助手' })
+  await view.press({ type: 'IconButton', label: '删除' })
   assert.ok(view.find({ type: 'Callout', text: /无法删除 Skill \(REMOVE_BLOCKED\)/ }))
   assert.ok(view.find({ type: 'Collapsible', title: '详细信息' }))
 })
@@ -682,6 +750,7 @@ test('plugin.checkUpdate on open respects the 6-hour throttle', async () => {
   assert.equal(checkCalls, 1)
   assert.ok(view.find({ type: 'Code', text: 'abc1234' }))
   assert.ok(view.find({ type: 'Badge', text: '有新版本（2 个更新）' }))
+  assert.equal(view.find({ type: 'IconButton', label: '更新插件' })?.props.tone, 'accent')
   await view.unmount()
   view = undefined
 
@@ -722,7 +791,7 @@ test('更新插件 shows updated commits, dirty files error, and reload-in-fligh
     }
   })
   view = await mount(panel, { host: host1 })
-  await view.press({ type: 'Button', text: '更新插件' })
+  await view.press({ type: 'IconButton', label: '更新插件' })
   assert.ok(view.find({ type: 'Callout', text: /已更新：abc1234 → def5678/ }))
   assert.ok(view.find({ text: /feat: add self-update/ }))
   assert.ok(view.find({ text: /插件会自动重新加载/ }))
@@ -744,7 +813,7 @@ test('更新插件 shows updated commits, dirty files error, and reload-in-fligh
     }
   })
   view = await mount(panel, { host: host2 })
-  await view.press({ type: 'Button', text: '更新插件' })
+  await view.press({ type: 'IconButton', label: '更新插件' })
   assert.ok(view.find({ type: 'Callout', text: /本地插件仓库有未提交的改动/ }))
   const codeView = view.find({ type: 'CodeView' })
   assert.ok(codeView)
@@ -762,6 +831,6 @@ test('更新插件 shows updated commits, dirty files error, and reload-in-fligh
     }
   })
   view = await mount(panel, { host: host3 })
-  await view.press({ type: 'Button', text: '更新插件' })
+  await view.press({ type: 'IconButton', label: '更新插件' })
   assert.ok(view.find({ type: 'Callout', text: /插件正在重新加载，请稍候再打开面板查看/ }))
 })

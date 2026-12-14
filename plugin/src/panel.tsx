@@ -618,30 +618,30 @@ export default function Panel() {
     : []
 
   return (
-    <Stack gap="md">
+    <Stack gap="sm">
       <Stack gap="xs">
         <Row justify="between" align="center" gap="sm">
           <Heading level={2}>Skill 同步</Heading>
           <Row gap="xs" align="center">
-            {isBusy ? <Spinner label="正在同步" /> : null}
-            <Button
-              variant="outline"
-              size="sm"
+            {isBusy ? <Spinner label="正在同步" labelHidden /> : null}
+            <IconButton
               icon="refresh"
+              label="刷新"
+              tooltip="刷新"
+              variant="ghost"
+              size="sm"
               disabled={isBusy}
               onPress={() => void refreshList()}
-            >
-              刷新
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
+            />
+            <IconButton
               icon="wrench"
+              label="体检"
+              tooltip="体检"
+              variant="ghost"
+              size="sm"
               disabled={isBusy}
               onPress={() => void runDoctor(false)}
-            >
-              体检
-            </Button>
+            />
           </Row>
         </Row>
 
@@ -670,11 +670,11 @@ export default function Panel() {
           />
         ) : (
           <Stack gap="sm">
-            <Row justify="between" align="center" gap="xs" wrap>
+            {tagCounts.length > 0 || selectedTag !== null ? (
               <Row gap="xs" align="center" wrap>
                 <Button
                   size="xs"
-                  variant={selectedTag === null ? 'solid' : 'outline'}
+                  variant={selectedTag === null ? 'solid' : 'ghost'}
                   tone={selectedTag === null ? 'accent' : 'neutral'}
                   onPress={() => set(selectedTagAtom, null)}
                 >
@@ -686,7 +686,7 @@ export default function Panel() {
                     <Button
                       key={tag}
                       size="xs"
-                      variant={active ? 'solid' : 'outline'}
+                      variant={active ? 'solid' : 'ghost'}
                       tone={active ? 'accent' : 'neutral'}
                       onPress={() => set(selectedTagAtom, active ? null : tag)}
                     >
@@ -695,156 +695,148 @@ export default function Panel() {
                   )
                 })}
               </Row>
-              <Text size="xs" muted>
-                {`共 ${filteredSkills.length} 个`}
-              </Text>
-            </Row>
+            ) : null}
 
-            {filteredSkills.map((skill) => {
-              const title = skill.displayName || skill.name
-              const status = summarizeSkillStatus(skill.enabled, skill.links, targets)
-              const notice = notices[skill.name]
-              const rowDisabled = isBusy || pendingSkill === skill.name
-              const isEditing = editingTags?.name === skill.name
-              const isConfirmingDelete = pendingDelete?.name === skill.name
-              return (
-                <Box
-                  key={skill.name}
-                  padding="sm"
-                  border
-                  radius="md"
-                  background="card"
-                  gap="xs"
-                >
-                  <Row justify="between" align="center" gap="sm">
-                    <Row gap="xs" align="center" wrap>
-                      <Text weight="semibold" truncate>
-                        {title}
-                      </Text>
-                      {typeof skill.fileCount === 'number' ? (
-                        <Text size="xs" muted>
-                          {`${skill.fileCount} 个文件`}
-                        </Text>
-                      ) : null}
-                    </Row>
-                    <Row gap="xs" align="center">
-                      <IconButton
-                        icon="delete"
-                        label={`删除 ${title}`}
-                        tooltip="删除"
-                        variant="ghost"
-                        size="sm"
-                        disabled={rowDisabled}
-                        onPress={() => void startDelete(skill.name)}
-                      />
-                      <Switch
-                        label={`开关 ${title}`}
-                        checked={skill.enabled}
-                        disabled={rowDisabled}
-                        onChange={(next) => void toggleSkill(skill.name, next)}
-                      />
-                    </Row>
-                  </Row>
-                  {skill.description ? (
-                    <Text size="sm" muted truncate>
-                      {truncateDescription(skill.description)}
-                    </Text>
-                  ) : null}
-                  {skill.tags && skill.tags.length > 0 ? (
-                    <Row gap="xs" wrap>
-                      {skill.tags.map((tag) => (
-                        <Badge key={tag} tone={tagTone(tag)}>
-                          {tag}
-                        </Badge>
-                      ))}
-                    </Row>
-                  ) : null}
-                  <Row justify="between" align="center" gap="xs">
-                    <Text size="xs" tone={status.tone}>
-                      {status.text}
-                    </Text>
-                    <Button
-                      size="xs"
-                      variant="ghost"
+            <Stack gap="xs">
+              {filteredSkills.map((skill) => {
+                const title = skill.displayName || skill.name
+                const status = summarizeSkillStatus(skill.enabled, skill.links, targets)
+                const visibleTags = (skill.tags ?? []).filter((tag) => tag !== selectedTag)
+                const hasMeta = visibleTags.length > 0 || status !== null
+                const notice = notices[skill.name]
+                const rowDisabled = isBusy || pendingSkill === skill.name
+                const isEditing = editingTags?.name === skill.name
+                const isConfirmingDelete = pendingDelete?.name === skill.name
+                return (
+                  <Box
+                    key={skill.name}
+                    padding="sm"
+                    border
+                    radius="md"
+                    background="card"
+                    gap="xs"
+                  >
+                    <Switch
+                      label={title}
+                      checked={skill.enabled}
                       disabled={rowDisabled}
-                      onPress={() => openTagEditor(skill.name, skill.tags ?? [])}
-                    >
-                      改分类
-                    </Button>
-                  </Row>
-                  {isEditing && editingTags ? (
-                    <Stack gap="xs">
-                      <Input
-                        label={`修改 ${title} 的分类`}
-                        labelHidden
-                        value={editingTags.input}
-                        placeholder="分类名，例如：04 网页与界面（多个用逗号分隔）"
-                        disabled={isBusy}
-                        onChange={(val) => updateTagInput(val)}
-                        onSubmit={() => void saveTags(skill.name)}
-                      />
-                      {editingTags.error ? (
-                        <Text size="xs" tone="danger">
-                          {editingTags.error}
-                        </Text>
+                      onChange={(next) => void toggleSkill(skill.name, next)}
+                    />
+                    {skill.description ? (
+                      <Text size="sm" muted truncate>
+                        {truncateDescription(skill.description)}
+                      </Text>
+                    ) : null}
+                    <Row justify={hasMeta ? 'between' : 'end'} align="center" gap="xs">
+                      {hasMeta ? (
+                        <Row gap="xs" align="center" wrap>
+                          {visibleTags.map((tag) => (
+                            <Badge key={tag} tone={tagTone(tag)}>
+                              {tag}
+                            </Badge>
+                          ))}
+                          {status ? (
+                            <Text size="xs" tone={status.tone}>
+                              {status.text}
+                            </Text>
+                          ) : null}
+                        </Row>
                       ) : null}
-                      <Row gap="xs">
-                        <Button
+                      <Row gap="xs" align="center">
+                        <IconButton
+                          icon="edit"
+                          label="改分类"
+                          tooltip="改分类"
+                          variant="ghost"
                           size="xs"
-                          variant="solid"
-                          tone="accent"
-                          disabled={isBusy}
-                          onPress={() => void saveTags(skill.name)}
-                        >
-                          保存
-                        </Button>
-                        <Button
+                          disabled={rowDisabled}
+                          onPress={() => openTagEditor(skill.name, skill.tags ?? [])}
+                        />
+                        <IconButton
+                          icon="delete"
+                          label="删除"
+                          tooltip="删除"
+                          variant="ghost"
                           size="xs"
-                          variant="outline"
-                          disabled={isBusy}
-                          onPress={cancelTagEditor}
-                        >
-                          取消
-                        </Button>
+                          disabled={rowDisabled}
+                          onPress={() => void startDelete(skill.name)}
+                        />
                       </Row>
-                    </Stack>
-                  ) : null}
-                  {isConfirmingDelete && pendingDelete ? (
-                    <Callout tone="warning" title="确认删除">
+                    </Row>
+                    {isEditing && editingTags ? (
                       <Stack gap="xs">
-                        <Text size="xs">
-                          {formatRemoveConfirm(skill.name, pendingDelete.preview)}
-                        </Text>
+                        <Input
+                          label={`修改 ${title} 的分类`}
+                          labelHidden
+                          value={editingTags.input}
+                          placeholder="分类名，例如：04 网页与界面（多个用逗号分隔）"
+                          disabled={isBusy}
+                          onChange={(val) => updateTagInput(val)}
+                          onSubmit={() => void saveTags(skill.name)}
+                        />
+                        {editingTags.error ? (
+                          <Text size="xs" tone="danger">
+                            {editingTags.error}
+                          </Text>
+                        ) : null}
                         <Row gap="xs">
                           <Button
                             size="xs"
                             variant="solid"
-                            tone="danger"
+                            tone="accent"
                             disabled={isBusy}
-                            onPress={() => void confirmDelete(skill.name)}
+                            onPress={() => void saveTags(skill.name)}
                           >
-                            确认删除
+                            保存
                           </Button>
                           <Button
                             size="xs"
                             variant="outline"
                             disabled={isBusy}
-                            onPress={cancelDelete}
+                            onPress={cancelTagEditor}
                           >
                             取消
                           </Button>
                         </Row>
                       </Stack>
-                    </Callout>
-                  ) : null}
-                  {notice ? (
-                    <Text size="xs" tone="warning">
-                      {notice}
-                    </Text>
-                  ) : null}
-                </Box>
-              )
-            })}
+                    ) : null}
+                    {isConfirmingDelete && pendingDelete ? (
+                      <Callout tone="warning" title="确认删除">
+                        <Stack gap="xs">
+                          <Text size="xs">
+                            {formatRemoveConfirm(skill.name, pendingDelete.preview)}
+                          </Text>
+                          <Row gap="xs">
+                            <Button
+                              size="xs"
+                              variant="solid"
+                              tone="danger"
+                              disabled={isBusy}
+                              onPress={() => void confirmDelete(skill.name)}
+                            >
+                              确认删除
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={isBusy}
+                              onPress={cancelDelete}
+                            >
+                              取消
+                            </Button>
+                          </Row>
+                        </Stack>
+                      </Callout>
+                    ) : null}
+                    {notice ? (
+                      <Text size="xs" tone="warning">
+                        {notice}
+                      </Text>
+                    ) : null}
+                  </Box>
+                )
+              })}
+            </Stack>
 
             {list.missingFromLibrary.length > 0 ? (
               <Stack gap="xs">
@@ -854,7 +846,14 @@ export default function Panel() {
                   以下 Skill 已不在服务器仓库中，可点击停用以清理残留链接与记录。
                 </Text>
                 {list.missingFromLibrary.map((entry) => (
-                  <Box key={entry.name} padding="sm" border radius="md" gap="xs">
+                  <Box
+                    key={entry.name}
+                    padding="sm"
+                    border
+                    radius="md"
+                    background="card"
+                    gap="xs"
+                  >
                     <Row justify="between" align="center" gap="sm">
                       <Stack gap="none">
                         <Text weight="medium">{entry.name}</Text>
@@ -863,7 +862,7 @@ export default function Panel() {
                         </Text>
                       </Stack>
                       <Button
-                        size="sm"
+                        size="xs"
                         variant="outline"
                         tone="danger"
                         disabled={isBusy || pendingSkill === entry.name}
@@ -881,37 +880,35 @@ export default function Panel() {
       ) : null}
 
       <Separator />
-      <Text size="xs" muted>
-        开关后，新开的对话才会生效。
-      </Text>
 
       <Stack gap="xs">
-        <Row justify="between" align="center" gap="sm" wrap>
-          <Row gap="xs" align="center" wrap>
-            <Text size="xs" weight="medium">
-              插件版本
-            </Text>
-            {updateCheck ? (
-              <Row gap="xs" align="center">
-                <Code>{updateCheck.result.head}</Code>
-                <Badge tone={updateCheck.result.behind > 0 ? 'accent' : 'success'}>
-                  {updateCheck.result.behind > 0
-                    ? `有新版本（${updateCheck.result.behind} 个更新）`
-                    : '已是最新'}
-                </Badge>
-              </Row>
-            ) : null}
-          </Row>
+        <Text size="xs" muted>
+          开关后，新开的对话才会生效。
+        </Text>
+
+        <Row justify={updateCheck ? 'between' : 'end'} align="center" gap="sm" wrap>
+          {updateCheck ? (
+            <Row gap="xs" align="center" wrap>
+              <Code>{updateCheck.result.head}</Code>
+              <Badge tone={updateCheck.result.behind > 0 ? 'accent' : 'success'}>
+                {updateCheck.result.behind > 0
+                  ? `有新版本（${updateCheck.result.behind} 个更新）`
+                  : '已是最新'}
+              </Badge>
+            </Row>
+          ) : null}
           <Row gap="xs" align="center">
-            {updateBusy ? <Spinner label="正在更新插件" /> : null}
-            <Button
-              size="xs"
-              variant="outline"
+            {updateBusy ? <Spinner label="正在更新插件" labelHidden /> : null}
+            <IconButton
               icon="download"
+              label="更新插件"
+              tooltip="更新插件"
+              variant="ghost"
+              size="xs"
+              tone={updateCheck && updateCheck.result.behind > 0 ? 'accent' : 'neutral'}
+              disabled={updateBusy}
               onPress={() => void updatePlugin()}
-            >
-              更新插件
-            </Button>
+            />
           </Row>
         </Row>
 
