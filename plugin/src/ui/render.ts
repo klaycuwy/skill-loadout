@@ -32,7 +32,7 @@ import {
   summarizeGlobalLinks,
   summarizeMissingEntry,
   summarizeSkillStatus,
-  tagTone
+  categoryColorIndex
 } from './messages'
 import {
   getCategorySkillCount,
@@ -125,7 +125,7 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
       const active = state.selectedTag === tag
       const isGlobal = globalSet.has(tag)
       const globeTip = formatGlobalToggleTooltip(tag, isGlobal)
-      return `<div class="cat-chip cat-chip--has-globe${active ? ' cat-chip--active' : ''}">
+      return `<div class="cat-chip cat-chip--has-globe cat-chip--colored cat-c${categoryColorIndex(tag)}${active ? ' cat-chip--active' : ''}">
         <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="${escapeHtml(tag)}" aria-pressed="${active ? 'true' : 'false'}">
           <span>${escapeHtml(tag)}</span><span class="cat-chip-count">· ${count}</span>
         </button>
@@ -252,7 +252,9 @@ function renderSkillCard(
 
   const metaParts: string[] = []
   for (const tag of visibleTags) {
-    metaParts.push(`<span class="tag-badge tag-badge--${tagTone(tag)}">${escapeHtml(tag)}</span>`)
+    metaParts.push(
+      `<span class="tag-badge tag-badge--colored cat-c${categoryColorIndex(tag)}">${escapeHtml(tag)}</span>`
+    )
   }
   if (status) {
     const warnIcon = status.tone === 'warning' || status.tone === 'danger' ? iconAlertTriangle(12) : ''

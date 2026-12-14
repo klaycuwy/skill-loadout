@@ -1152,3 +1152,11 @@ test('two-step update flow: check throttle, behind badge button, up-to-date chec
   )
   ctrl4.dispose()
 })
+
+test('categoryColorIndex: numbered categories get their own fixed colour, stable for others', async () => {
+  const { categoryColorIndex } = await import('./messages')
+  const indexes = ['00 通用辅助', '03 笔记与知识', '04 网页与界面', '06 系统学习'].map(categoryColorIndex)
+  assert.deepEqual(indexes, [0, 3, 4, 6])
+  assert.equal(new Set(indexes).size, 4)
+  assert.equal(categoryColorIndex('自定义'), categoryColorIndex('自定义'))
+})

@@ -389,6 +389,32 @@ export function formatSkillError(error: SkillError): FormattedError {
 
 const TAG_PALETTE = ['accent', 'success', 'warning', 'neutral'] as const
 
+/** Distinct hues for categories. A category named with a leading number ("03 笔记与知识")
+ *  takes the hue at that number, so 00–09 never collide; other names fall back to a hash. */
+export const CATEGORY_COLORS = [
+  '#38bdf8', // 0 sky
+  '#a78bfa', // 1 violet
+  '#fb923c', // 2 orange
+  '#34d399', // 3 emerald
+  '#f472b6', // 4 pink
+  '#a3e635', // 5 lime
+  '#fbbf24', // 6 amber
+  '#2dd4bf', // 7 teal
+  '#f87171', // 8 red
+  '#818cf8' // 9 indigo
+] as const
+
+export function categoryColorIndex(tag: string): number {
+  const match = /^\s*(\d+)/.exec(tag)
+  if (match) return Number(match[1]) % CATEGORY_COLORS.length
+  let hash = 2166136261
+  for (let i = 0; i < tag.length; i += 1) {
+    hash ^= tag.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0) % CATEGORY_COLORS.length
+}
+
 export function tagTone(tag: string): (typeof TAG_PALETTE)[number] {
   let hash = 2166136261
   for (let i = 0; i < tag.length; i += 1) {

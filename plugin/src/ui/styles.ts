@@ -996,4 +996,49 @@ button:focus-visible, input:focus-visible {
   font-size: 11.5px;
   color: var(--orca-muted-foreground);
 }
+
+/* Category colours: .cat-cN sets --cat (see CATEGORY_COLORS in ui/messages.ts) */
+.cat-c0 { --cat: #38bdf8; }
+.cat-c1 { --cat: #a78bfa; }
+.cat-c2 { --cat: #fb923c; }
+.cat-c3 { --cat: #34d399; }
+.cat-c4 { --cat: #f472b6; }
+.cat-c5 { --cat: #a3e635; }
+.cat-c6 { --cat: #fbbf24; }
+.cat-c7 { --cat: #2dd4bf; }
+.cat-c8 { --cat: #f87171; }
+.cat-c9 { --cat: #818cf8; }
+
+.cat-chip--colored {
+  background: color-mix(in srgb, var(--cat) 13%, transparent);
+  border-color: color-mix(in srgb, var(--cat) 42%, transparent);
+  color: color-mix(in srgb, var(--cat) 72%, var(--orca-foreground));
+}
+
+.cat-chip--colored .cat-globe-btn:not(.cat-globe-btn--global) {
+  color: color-mix(in srgb, var(--cat) 72%, var(--orca-foreground));
+}
+
+.cat-chip--colored:not(.cat-chip--active) .cat-chip-label:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--cat) 80%, var(--orca-foreground));
+  background: color-mix(in srgb, var(--cat) 20%, transparent);
+}
+
+.cat-chip--colored.cat-chip--active {
+  background: color-mix(in srgb, var(--cat) 82%, #000);
+  border-color: color-mix(in srgb, var(--cat) 82%, #000);
+  color: #fff;
+}
+
+.cat-chip--colored.cat-chip--active .cat-globe-btn,
+.cat-chip--colored.cat-chip--active .cat-globe-btn:hover:not(:disabled),
+.cat-chip--colored.cat-chip--active .cat-globe-btn--global {
+  color: #fff;
+}
+
+.tag-badge--colored {
+  background: color-mix(in srgb, var(--cat) 13%, transparent);
+  border-color: color-mix(in srgb, var(--cat) 40%, transparent);
+  color: color-mix(in srgb, var(--cat) 72%, var(--orca-foreground));
+}
 `
