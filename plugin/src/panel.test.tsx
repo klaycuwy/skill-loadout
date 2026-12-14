@@ -553,18 +553,18 @@ test('edit tags normalises Chinese/English commas and spaces, validates rules, a
   view = await mount(panel, { host })
   assert.equal(listCalls, 1)
 
-  await view.press({ type: 'Button', text: '编辑标签' })
+  await view.press({ type: 'Button', text: '改分类' })
   // Invalid tag (>32 chars) shows rule and sends nothing
-  await view.type({ label: '编辑 Alpha 助手 的标签' }, 'a'.repeat(33), { replace: true })
+  await view.type({ label: '修改 Alpha 助手 的分类' }, 'a'.repeat(33), { replace: true })
   await view.press({ type: 'Button', text: '保存' })
-  assert.ok(view.find({ text: /标签规则：每个标签 1–32 个字符/ }))
+  assert.ok(view.find({ text: /分类规则：每个分类 1–32 个字符/ }))
   assert.equal(sent.length, 0)
 
-  // Valid tags separated by Chinese comma, English comma, and spaces
-  await view.type({ label: '编辑 Alpha 助手 的标签' }, '前端，后端, 工具 前端', { replace: true })
+  // Categories separated by Chinese/English commas; spaces stay inside a category name
+  await view.type({ label: '修改 Alpha 助手 的分类' }, '00 通用辅助，04 网页与界面, 00 通用辅助', { replace: true })
   await view.press({ type: 'Button', text: '保存' })
 
-  assert.deepEqual(sent, [{ name: 'alpha', tags: ['前端', '后端', '工具'] }])
+  assert.deepEqual(sent, [{ name: 'alpha', tags: ['00 通用辅助', '04 网页与界面'] }])
   assert.equal(listCalls, 2)
 })
 

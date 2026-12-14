@@ -221,8 +221,8 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'invalid_tag':
     case 'INVALID_TAG':
       return {
-        title: `标签格式无效 (${error.code})`,
-        message: '标签规则：每个标签 1–32 个字符，不能包含逗号或换行，最多 20 个标签。',
+        title: `分类格式无效 (${error.code})`,
+        message: '分类规则：每个分类 1–32 个字符，不能包含逗号或换行；多个分类用逗号分隔。',
         showDetails: false
       }
     case 'invalid_name':
@@ -264,14 +264,14 @@ export function collectTagCounts(
   }
   return [...counts.entries()]
     .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-Hans-CN'))
+    .sort((a, b) => a.tag.localeCompare(b.tag, 'zh-Hans-CN', { numeric: true }))
 }
 
-export const TAG_RULES_HINT = '标签规则：每个标签 1–32 个字符，不能包含逗号或换行，最多 20 个标签。'
+export const TAG_RULES_HINT = '分类规则：每个分类 1–32 个字符，不能包含逗号或换行；多个分类用逗号分隔。'
 
 export function parseTagInput(raw: string): { tags: string[]; error: string | null } {
   const parts = raw
-    .split(/[\s,，]+/)
+    .split(/[,，、\n]+/)
     .map((s) => s.trim())
     .filter(Boolean)
   const tags: string[] = []

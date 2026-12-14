@@ -664,16 +664,16 @@ export default function Panel() {
                       disabled={rowDisabled}
                       onPress={() => openTagEditor(skill.name, skill.tags ?? [])}
                     >
-                      编辑标签
+                      改分类
                     </Button>
                   </Row>
                   {isEditing && editingTags ? (
                     <Stack gap="xs">
                       <Input
-                        label={`编辑 ${title} 的标签`}
+                        label={`修改 ${title} 的分类`}
                         labelHidden
                         value={editingTags.input}
-                        placeholder="用逗号或空格分隔标签"
+                        placeholder="分类名，例如：04 网页与界面（多个用逗号分隔）"
                         disabled={isBusy}
                         onChange={(val) => updateTagInput(val)}
                         onSubmit={() => void saveTags(skill.name)}
