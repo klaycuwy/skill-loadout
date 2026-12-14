@@ -24,7 +24,7 @@
   | Claude Code | `.claude/skills/` |
   | Codex | `.agents/skills/`（官方文档） |
   | Antigravity | `.agents/skills/`（新默认；旧 `.agent/skills` 兼容） |
-  | CodeBuddy | `.codebuddy/skills/`（第三方资料，实现时实测） |
+  | CodeBuddy | `.codebuddy/skills/`（2026-12-14 已实测：`codebuddy -p` 能发现该目录下指向外部的软链接 skill，路径含空格也可） |
 
 - 用户级目录（`~/.claude/skills`、`~/.agents/skills`、`~/.codebuddy/skills`、`~/.codex/skills`）对所有项目生效，
   插件无法按项目关闭其中的 skill。保留现有全局 skill：Orca 的 `orca-cli`、`orca-computer-use`、
