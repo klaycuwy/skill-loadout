@@ -33,13 +33,22 @@ export function createLibrarySkill(libraryRoot, name, skillMdContent, extraFiles
   return createSkillDir(path.join(libraryRoot, 'skills'), name, skillMdContent, extraFiles);
 }
 
-export function runCliProc(args, { library, cwd, env = {} } = {}) {
+export function runCliProc(args, { library, cwd, home, env = {} } = {}) {
   const procEnv = {
     ...process.env,
     ...env,
   };
   if (library !== undefined) {
     procEnv.ORCA_SKILL_LIBRARY = library;
+  }
+  if (home !== undefined) {
+    procEnv.ORCA_SKILL_HOME = home;
+  } else if (procEnv.ORCA_SKILL_HOME === undefined) {
+    // Isolate all tests from the real user home directory
+    procEnv.ORCA_SKILL_HOME =
+      library !== undefined
+        ? path.join(path.dirname(library), '.test-home')
+        : path.join(os.tmpdir(), 'orca-skill-test-isolated-home');
   }
   const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
     cwd: cwd || os.tmpdir(),

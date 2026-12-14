@@ -75,7 +75,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 ~/.orca-skill-library/bin/orca-skill --workspace "/服务器上的/工作区/路径" list
 ```
 
-**关于全局目录**：`~/.claude/skills`、`~/.agents/skills`、`~/.codebuddy/skills` 里的 skill 对所有项目都生效，插件无法按工作区单独关闭。**只有放进 `~/.orca-skill-library/skills/` 的 skill 才能按工作区开关**，所以需要“这个项目开、那个项目不开”的 skill 请放进库。
+**关于全局目录与按智能体启用**：`~/.claude/skills`、`~/.agents/skills`、`~/.codebuddy/skills` 里的 skill 对所有项目都生效。通过 `orca-skill global set "<分类名>" on` 可以把库里某个分类（标签）设为全局分类，自动将属于该分类的 skill 同步到三个全局目录（并从已登记工作区移除重复的项目级链接，绝不修改或删除 Orca 内置的 `orca-cli` 等非本工具托管目录）；其它未设为全局的 skill 仍按工作区独立开关，也可使用 `orca-skill enable <name> --agents claude,antigravity` 仅为选中的智能体启用（仅启用 Antigravity 时写入 `.agent/skills`）。
 
 ---
 

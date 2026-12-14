@@ -11,6 +11,7 @@ import {
 } from './helpers.mjs';
 
 const TARGET_DIRS = ['.claude/skills', '.agents/skills', '.codebuddy/skills'];
+const ALL_AGENTS = ['claude', 'antigravity', 'codebuddy', 'codex'];
 
 describe('orca-skill core commands (list / enable / disable)', () => {
   let root;
@@ -63,10 +64,10 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     const en = runCliJson(['enable', 'beta', 'alpha', '--workspace', workspace], { library });
     assert.equal(en.status, 0);
     assert.equal(en.json.ok, true);
-    assert.deepEqual(en.json.record.enabled, ['alpha', 'beta']);
+    assert.deepEqual(en.json.record.enabled, { alpha: ALL_AGENTS, beta: ALL_AGENTS });
 
     const recordOnDisk = JSON.parse(fs.readFileSync(path.join(workspace, '.orca-skills.json'), 'utf8'));
-    assert.deepEqual(recordOnDisk, { version: 1, enabled: ['alpha', 'beta'] });
+    assert.deepEqual(recordOnDisk, { version: 2, enabled: { alpha: ALL_AGENTS, beta: ALL_AGENTS } });
 
     // Symlink targets (.claude/skills, .codebuddy/skills) use ABSOLUTE symlinks;
     // mirror target (.agents/skills) uses a real directory with hard-linked files + marker.
@@ -104,7 +105,7 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     const dis = runCliJson(['disable', 'alpha', '--workspace', workspace], { library });
     assert.equal(dis.status, 0);
     assert.equal(dis.json.ok, true);
-    assert.deepEqual(dis.json.record.enabled, ['beta']);
+    assert.deepEqual(dis.json.record.enabled, { beta: ALL_AGENTS });
 
     for (const dir of TARGET_DIRS) {
       assert.equal(fs.existsSync(path.join(workspace, dir, 'alpha')), false);
@@ -210,7 +211,7 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     assert.equal(en.json.results[0].links['.agents/skills'].status, 'linked');
     assert.equal(en.json.results[0].links['.codebuddy/skills'].status, 'linked');
     assert.ok(en.json.errors.some((e) => e.code === 'LINK_CONFLICT' && e.name === 'clash'));
-    assert.deepEqual(en.json.record.enabled, ['clash']);
+    assert.deepEqual(en.json.record.enabled, { clash: ALL_AGENTS });
 
     // Local real directory must still be untouched
     assert.equal(fs.lstatSync(localDir).isDirectory(), true);
@@ -224,7 +225,7 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     assert.equal(dis.json.results[0].links['.claude/skills'].action, 'skipped_conflict');
     assert.equal(dis.json.results[0].links['.agents/skills'].action, 'removed');
     assert.equal(dis.json.results[0].links['.codebuddy/skills'].action, 'removed');
-    assert.deepEqual(dis.json.record.enabled, []);
+    assert.deepEqual(dis.json.record.enabled, {});
 
     assert.equal(fs.readFileSync(path.join(localDir, 'LOCAL.txt'), 'utf8'), 'precious user file\n');
   });
@@ -310,7 +311,7 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     // Disabling a removed library skill still cleans up its broken symlinks and record
     const dis = runCliJson(['disable', 'ghost', '--workspace', workspace], { library });
     assert.equal(dis.status, 0);
-    assert.deepEqual(dis.json.record.enabled, []);
+    assert.deepEqual(dis.json.record.enabled, {});
     for (const dir of TARGET_DIRS) {
       assert.throws(() => fs.lstatSync(path.join(workspace, dir, 'ghost')));
     }

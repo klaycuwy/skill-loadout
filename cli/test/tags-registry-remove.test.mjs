@@ -328,7 +328,8 @@ describe('orca-skill remove command', () => {
     assert.equal(fs.existsSync(path.join(wsMir, '.agents/skills/rem-skill')), false);
     assert.throws(() => fs.lstatSync(path.join(wsMir, '.claude/skills/rem-skill')));
     const mirRec = JSON.parse(fs.readFileSync(path.join(wsMir, '.orca-skills.json'), 'utf8'));
-    assert.deepEqual(mirRec.enabled, []);
+    assert.equal(mirRec.version, 2);
+    assert.deepEqual(mirRec.enabled, {});
     // git exclude refreshed in wsMir
     const excludeContent = fs.readFileSync(path.join(wsMir, '.git/info/exclude'), 'utf8');
     assert.equal(excludeContent.includes('rem-skill'), false);
