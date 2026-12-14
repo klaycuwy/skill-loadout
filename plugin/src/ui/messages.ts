@@ -44,7 +44,7 @@ export function summarizeSkillStatus(
   enabled: boolean,
   links: Record<string, LinkInfo>,
   targets: TargetDef[]
-): StatusSummary {
+): StatusSummary | null {
   const orderedDirs = targets.length > 0 ? targets.map((t) => t.dir) : Object.keys(links)
   const entries = orderedDirs.map((dir) => ({
     dir,
@@ -59,7 +59,7 @@ export function summarizeSkillStatus(
 
   if (enabled) {
     if (entries.length > 0 && linkedCount === entries.length) {
-      return { tone: 'success', text: `已同步到 ${entries.length} 个目录` }
+      return { tone: 'success', text: `已同步 ${entries.length} 个目录` }
     }
     const parts: string[] = []
     if (conflicts.length > 0) parts.push(`${conflicts.join('、')} 有同名文件冲突（已保留原样）`)
@@ -74,19 +74,19 @@ export function summarizeSkillStatus(
   if (conflicts.length > 0) {
     return {
       tone: 'warning',
-      text: `未开启（${conflicts.join('、')} 有同名文件冲突，已保留原样）`
+      text: `${conflicts.join('、')} 有同名文件冲突（已保留原样）`
     }
   }
   if (broken.length > 0) {
     return {
       tone: 'warning',
-      text: `未开启（${broken.join('、')} 存在失效链接）`
+      text: `${broken.join('、')} 存在失效链接`
     }
   }
   if (linkedCount > 0) {
-    return { tone: 'warning', text: '未开启（仍有残留链接）' }
+    return { tone: 'warning', text: '仍有残留链接' }
   }
-  return { tone: 'neutral', text: '未开启' }
+  return null
 }
 
 export function summarizeMissingEntry(
