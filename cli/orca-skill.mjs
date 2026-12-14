@@ -13,12 +13,20 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const CLI_VERSION = '0.2.0';
+export const CLI_VERSION = '0.3.0';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 1;
 export const SKILL_FILENAME = 'SKILL.md';
 export const MIRROR_MARKER_FILENAME = '.orca-skill-managed.json';
 export const MIRROR_MARKER_VERSION = 1;
+export const META_FILENAME = 'meta.json';
+export const META_VERSION = 1;
+export const WORKSPACES_FILENAME = 'workspaces.json';
+export const WORKSPACES_VERSION = 1;
+
+export const MAX_TAG_LENGTH = 32;
+export const MAX_TAGS_PER_SKILL = 20;
+const TAG_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 
 export const IMPORT_MAX_FILES = 2000;
 export const IMPORT_MAX_BYTES = 50 * 1024 * 1024; // 50 MiB
@@ -483,6 +491,277 @@ function writeRecord(workspace, enabledList) {
   const record = { version: RECORD_VERSION, enabled: sorted };
   writeFileAtomic(recordPath, JSON.stringify(record, null, 2) + '\n');
   return { path: recordPath, exists: true, ...record };
+}
+
+// ---------------------------------------------------------------------------
+// Library metadata (<lib>/meta.json) & Tag validation
+// ---------------------------------------------------------------------------
+
+function getMetaPath(libraryRoot) {
+  return path.join(libraryRoot, META_FILENAME);
+}
+
+export function validateAndNormalizeTags(rawTags) {
+  const seen = new Set();
+  const normalized = [];
+
+  for (const raw of rawTags) {
+    if (typeof raw !== 'string') {
+      return { ok: false, error: makeError('INVALID_TAG', 'Tag must be a string') };
+    }
+    if (TAG_CONTROL_CHAR_RE.test(raw)) {
+      return {
+        ok: false,
+        error: makeError('INVALID_TAG', `Invalid tag ${JSON.stringify(raw)}: control characters and newlines are not allowed`),
+      };
+    }
+    if (raw.includes(',')) {
+      return {
+        ok: false,
+        error: makeError('INVALID_TAG', `Invalid tag "${raw}": commas are not allowed`),
+      };
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const codePointLen = Array.from(trimmed).length;
+    if (codePointLen > MAX_TAG_LENGTH) {
+      return {
+        ok: false,
+        error: makeError(
+          'INVALID_TAG',
+          `Invalid tag "${trimmed}": exceeds maximum length of ${MAX_TAG_LENGTH} characters (got ${codePointLen})`
+        ),
+      };
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      normalized.push(trimmed);
+      if (normalized.length > MAX_TAGS_PER_SKILL) {
+        return {
+          ok: false,
+          error: makeError('INVALID_TAG', `Too many tags: maximum is ${MAX_TAGS_PER_SKILL} per skill`),
+        };
+      }
+    }
+  }
+
+  return { ok: true, tags: normalized };
+}
+
+function readLibraryMeta(libraryRoot) {
+  const metaPath = getMetaPath(libraryRoot);
+  let raw;
+  try {
+    raw = fs.readFileSync(metaPath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: true, exists: false, path: metaPath, data: { version: META_VERSION, skills: {} } };
+    }
+    return {
+      ok: false,
+      error: makeError('IO_ERROR', `Failed to read ${metaPath}: ${err.message}`, { path: metaPath }),
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      ok: false,
+      error: makeError('INVALID_META', `Malformed JSON in ${metaPath}: ${err.message}`, { path: metaPath }),
+    };
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.version !== META_VERSION ||
+    (parsed.skills !== undefined && (typeof parsed.skills !== 'object' || parsed.skills === null || Array.isArray(parsed.skills)))
+  ) {
+    return {
+      ok: false,
+      error: makeError(
+        'INVALID_META',
+        `Invalid schema in ${metaPath}: expected { "version": ${META_VERSION}, "skills": { ... } }`,
+        { path: metaPath }
+      ),
+    };
+  }
+
+  if (!parsed.skills) {
+    parsed.skills = {};
+  }
+  return { ok: true, exists: true, path: metaPath, data: parsed };
+}
+
+function writeLibraryMeta(libraryRoot, data) {
+  const metaPath = getMetaPath(libraryRoot);
+  fs.mkdirSync(libraryRoot, { recursive: true });
+  writeFileAtomic(metaPath, JSON.stringify(data, null, 2) + '\n');
+  return metaPath;
+}
+
+function getSkillTagsFromMeta(metaData, skillName) {
+  const entry = metaData && metaData.skills && metaData.skills[skillName];
+  if (!entry || typeof entry !== 'object' || !Array.isArray(entry.tags)) {
+    return [];
+  }
+  return entry.tags.filter((t) => typeof t === 'string');
+}
+
+function countRegularFiles(dirPath) {
+  let count = 0;
+  function walk(curDir) {
+    let dirents;
+    try {
+      dirents = fs.readdirSync(curDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const d of dirents) {
+      const fullPath = path.join(curDir, d.name);
+      let lst;
+      try {
+        lst = fs.lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (lst.isSymbolicLink()) continue;
+      if (lst.isDirectory()) {
+        walk(fullPath);
+      } else if (lst.isFile()) {
+        count++;
+      }
+    }
+  }
+  walk(dirPath);
+  return count;
+}
+
+// ---------------------------------------------------------------------------
+// Workspace registry (<lib>/workspaces.json)
+// ---------------------------------------------------------------------------
+
+function getWorkspacesRegistryPath(libraryRoot) {
+  return path.join(libraryRoot, WORKSPACES_FILENAME);
+}
+
+/**
+ * Read `<lib>/workspaces.json`, skipping (and optionally pruning) paths that no longer exist.
+ */
+function readWorkspaceRegistry(libraryRoot, { pruneWrite = true } = {}) {
+  const regPath = getWorkspacesRegistryPath(libraryRoot);
+  let raw;
+  try {
+    raw = fs.readFileSync(regPath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: true, exists: false, path: regPath, workspaces: [], pruned: [] };
+    }
+    return {
+      ok: false,
+      error: makeError('IO_ERROR', `Failed to read ${regPath}: ${err.message}`, { path: regPath }),
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      ok: false,
+      error: makeError('INVALID_REGISTRY', `Malformed JSON in ${regPath}: ${err.message}`, { path: regPath }),
+    };
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.version !== WORKSPACES_VERSION ||
+    !Array.isArray(parsed.workspaces) ||
+    !parsed.workspaces.every((x) => typeof x === 'string')
+  ) {
+    return {
+      ok: false,
+      error: makeError(
+        'INVALID_REGISTRY',
+        `Invalid schema in ${regPath}: expected { "version": ${WORKSPACES_VERSION}, "workspaces": string[] }`,
+        { path: regPath }
+      ),
+    };
+  }
+
+  const kept = new Set();
+  const pruned = [];
+  let changed = false;
+
+  for (const p of parsed.workspaces) {
+    let real;
+    try {
+      const st = fs.statSync(p);
+      if (!st.isDirectory()) {
+        pruned.push(p);
+        changed = true;
+        continue;
+      }
+      real = fs.realpathSync(p);
+    } catch {
+      pruned.push(p);
+      changed = true;
+      continue;
+    }
+    if (real !== p || kept.has(real)) {
+      changed = true;
+    }
+    kept.add(real);
+  }
+
+  const sorted = Array.from(kept).sort(cmpAscii);
+  if (
+    !changed &&
+    (sorted.length !== parsed.workspaces.length || sorted.some((v, idx) => v !== parsed.workspaces[idx]))
+  ) {
+    changed = true;
+  }
+
+  if (changed && pruneWrite) {
+    try {
+      writeFileAtomic(regPath, JSON.stringify({ version: WORKSPACES_VERSION, workspaces: sorted }, null, 2) + '\n');
+    } catch {
+      // best-effort prune rewrite
+    }
+  }
+
+  return { ok: true, exists: true, path: regPath, workspaces: sorted, pruned };
+}
+
+function registerWorkspace(libraryRoot, workspace) {
+  const regPath = getWorkspacesRegistryPath(libraryRoot);
+  const realWs = canonicalPath(workspace);
+  const existing = readWorkspaceRegistry(libraryRoot, { pruneWrite: false });
+  if (!existing.ok) {
+    return existing;
+  }
+  const set = new Set(existing.workspaces);
+  set.add(realWs);
+  const sorted = Array.from(set).sort(cmpAscii);
+
+  const needsWrite =
+    !existing.exists ||
+    existing.pruned.length > 0 ||
+    sorted.length !== existing.workspaces.length ||
+    sorted.some((v, idx) => v !== existing.workspaces[idx]);
+
+  if (needsWrite) {
+    fs.mkdirSync(libraryRoot, { recursive: true });
+    writeFileAtomic(regPath, JSON.stringify({ version: WORKSPACES_VERSION, workspaces: sorted }, null, 2) + '\n');
+  }
+  return { ok: true, path: regPath, workspaces: sorted };
 }
 
 function sha256File(filePath) {
@@ -1504,6 +1783,31 @@ function cmdList({ workspace, library }) {
     };
   }
 
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'list',
+        workspace,
+        library,
+        targets: TARGETS,
+        skills: [],
+        missingFromLibrary: [],
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  if (rec.exists) {
+    try {
+      registerWorkspace(library, workspace);
+    } catch {
+      // best-effort registry update during list
+    }
+  }
+
   const enabledSet = new Set(rec.record.enabled);
   const libSkills = readLibrarySkills(library);
   const sortedNames = Array.from(libSkills.keys()).sort(cmpAscii);
@@ -1512,13 +1816,15 @@ function cmdList({ workspace, library }) {
     const meta = libSkills.get(name);
     const links = {};
     for (const target of TARGETS) {
-      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target.dir, name));
+      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name));
     }
     return {
       name: meta.name,
       displayName: meta.displayName,
       description: meta.description,
       path: meta.path,
+      tags: getSkillTagsFromMeta(metaRes.data, name),
+      fileCount: countRegularFiles(meta.path),
       enabled: enabledSet.has(name),
       links,
     };
@@ -1529,7 +1835,7 @@ function cmdList({ workspace, library }) {
     .map((name) => {
       const links = {};
       for (const target of TARGETS) {
-        links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target.dir, name));
+        links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name));
       }
       return {
         name,
@@ -1566,6 +1872,9 @@ function chooseExitCode(errors) {
     if (
       c === 'RECORD_READ_ERROR' ||
       c === 'INVALID_RECORD' ||
+      c === 'INVALID_META' ||
+      c === 'INVALID_REGISTRY' ||
+      c === 'REMOVE_BLOCKED' ||
       c === 'IO_ERROR' ||
       c === 'GIT_EXCLUDE_ERROR' ||
       c === 'WORKSPACE_ACCESS_ERROR'
@@ -1576,7 +1885,13 @@ function chooseExitCode(errors) {
   if (codes.has('SKILL_NOT_FOUND') || codes.has('SOURCE_NOT_FOUND') || codes.has('WORKSPACE_NOT_FOUND')) {
     return EXIT_CODES.NOT_FOUND;
   }
-  if (codes.has('INVALID_NAME') || codes.has('USAGE_ERROR') || codes.has('UNKNOWN_FLAG') || codes.has('CONFLICTING_FLAGS')) {
+  if (
+    codes.has('INVALID_NAME') ||
+    codes.has('INVALID_TAG') ||
+    codes.has('USAGE_ERROR') ||
+    codes.has('UNKNOWN_FLAG') ||
+    codes.has('CONFLICTING_FLAGS')
+  ) {
     return EXIT_CODES.USAGE;
   }
   if (codes.has('LINK_CONFLICT')) {
@@ -1744,6 +2059,11 @@ function cmdEnable({ workspace, library, names }) {
       errors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
     }
     try {
+      registerWorkspace(library, workspace);
+    } catch {
+      // best-effort registry update
+    }
+    try {
       gitExclude = updateGitExclude(workspace, library);
     } catch (err) {
       errors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude: ${err.message}`));
@@ -1896,6 +2216,11 @@ function cmdDisable({ workspace, library, names }) {
         savedRecord = writeRecord(workspace, Array.from(enabledSet));
       } catch (err) {
         errors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
+      }
+      try {
+        registerWorkspace(library, workspace);
+      } catch {
+        // best-effort registry update
       }
     }
     try {
@@ -2589,6 +2914,12 @@ function cmdDoctor({ workspace, library, fix }) {
     }
 
     try {
+      registerWorkspace(library, workspace);
+    } catch {
+      // best-effort registry update
+    }
+
+    try {
       gitExclude = updateGitExclude(workspace, library);
     } catch (err) {
       runtimeErrors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude: ${err.message}`));
@@ -2636,6 +2967,479 @@ function cmdDoctor({ workspace, library, fix }) {
 }
 
 // ---------------------------------------------------------------------------
+// Tags command
+// ---------------------------------------------------------------------------
+
+function cmdTags({ workspace, library, args }) {
+  if (args.length === 0) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name: null,
+        tags: [],
+        errors: [makeError('USAGE_ERROR', 'tags requires a skill name')],
+      },
+    };
+  }
+
+  const name = args[0];
+  const rawTags = args.slice(1);
+
+  if (!isValidSkillName(name)) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [
+          makeError(
+            'INVALID_NAME',
+            `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or ".."`,
+            { name }
+          ),
+        ],
+      },
+    };
+  }
+
+  if (!hasValidSkillInLibrary(library, name)) {
+    const expectedDir = getExpectedSkillDir(library, name);
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [
+          makeError(
+            'SKILL_NOT_FOUND',
+            `Skill "${name}" not found in library (expected ${path.join(expectedDir, SKILL_FILENAME)})`,
+            { name, path: expectedDir }
+          ),
+        ],
+      },
+    };
+  }
+
+  const tagRes = validateAndNormalizeTags(rawTags);
+  if (!tagRes.ok) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [makeError(tagRes.error.code, tagRes.error.message, { name })],
+      },
+    };
+  }
+
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  const nextData = { ...metaRes.data, version: META_VERSION, skills: { ...metaRes.data.skills } };
+  const existingSkillMeta =
+    nextData.skills[name] && typeof nextData.skills[name] === 'object' && !Array.isArray(nextData.skills[name])
+      ? { ...nextData.skills[name] }
+      : {};
+
+  if (tagRes.tags.length === 0) {
+    delete existingSkillMeta.tags;
+    if (Object.keys(existingSkillMeta).length === 0) {
+      delete nextData.skills[name];
+    } else {
+      nextData.skills[name] = { ...existingSkillMeta, tags: [] };
+    }
+  } else {
+    nextData.skills[name] = { ...existingSkillMeta, tags: tagRes.tags };
+  }
+
+  try {
+    writeLibraryMeta(library, nextData);
+  } catch (err) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [makeError('IO_ERROR', `Failed to write ${getMetaPath(library)}: ${err.message}`, { name, path: getMetaPath(library) })],
+      },
+    };
+  }
+
+  return {
+    exitCode: EXIT_CODES.OK,
+    payload: {
+      ok: true,
+      command: 'tags',
+      workspace,
+      library,
+      name,
+      tags: tagRes.tags,
+      errors: [],
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Remove command
+// ---------------------------------------------------------------------------
+
+function cmdRemove({ workspace, library, name, dryRun }) {
+  if (!name) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name: null,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [makeError('USAGE_ERROR', 'remove requires a skill name')],
+      },
+    };
+  }
+
+  if (!isValidSkillName(name)) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [
+          makeError(
+            'INVALID_NAME',
+            `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or ".."`,
+            { name }
+          ),
+        ],
+      },
+    };
+  }
+
+  if (!hasValidSkillInLibrary(library, name)) {
+    const expectedDir = getExpectedSkillDir(library, name);
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [
+          makeError(
+            'SKILL_NOT_FOUND',
+            `Skill "${name}" not found in library (expected ${path.join(expectedDir, SKILL_FILENAME)})`,
+            { name, path: expectedDir }
+          ),
+        ],
+      },
+    };
+  }
+
+  const regRes = readWorkspaceRegistry(library, { pruneWrite: !dryRun });
+  if (!regRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [regRes.error],
+      },
+    };
+  }
+
+  // Affected workspaces = registry U current workspace
+  const affectedSet = new Set(regRes.workspaces);
+  affectedSet.add(canonicalPath(workspace));
+  const affectedWorkspaces = Array.from(affectedSet).sort(cmpAscii);
+
+  const wsReports = [];
+  const blockingWorkspaces = [];
+
+  for (const wsPath of affectedWorkspaces) {
+    let wsIsDir = false;
+    try {
+      wsIsDir = fs.statSync(wsPath).isDirectory();
+    } catch {
+      wsIsDir = false;
+    }
+    if (!wsIsDir) {
+      wsReports.push({ path: wsPath, present: false, action: 'missing' });
+      continue;
+    }
+
+    const rec = readRecord(wsPath);
+    if (!rec.ok) {
+      wsReports.push({ path: wsPath, present: false, action: 'error', errors: [rec.error] });
+      blockingWorkspaces.push({ path: wsPath, errors: [rec.error] });
+      if (!dryRun) break;
+      continue;
+    }
+
+    const targetInfos = TARGETS.map((target) => ({
+      target,
+      info: inspectLink(wsPath, library, target, name),
+    }));
+    const inRecord = rec.record.enabled.includes(name);
+    const hasOurEntry = targetInfos.some(({ info }) => info.owned || info.userModified);
+    const present = inRecord || hasOurEntry;
+
+    if (!present) {
+      wsReports.push({ path: wsPath, present: false, action: 'not_present' });
+      continue;
+    }
+
+    if (dryRun) {
+      const modErrors = targetInfos
+        .filter(({ info }) => info.userModified)
+        .map(({ info }) =>
+          makeError(
+            'LINK_CONFLICT',
+            `Mirror modified by user at ${info.path} (${info.detail || 'mirror modified by user'})`,
+            { name, path: info.path }
+          )
+        );
+      if (modErrors.length > 0) {
+        wsReports.push({ path: wsPath, present: true, action: 'error', errors: modErrors });
+        blockingWorkspaces.push({ path: wsPath, errors: modErrors });
+      } else {
+        wsReports.push({ path: wsPath, present: true, action: 'would_disable' });
+      }
+      continue;
+    }
+
+    // Real run: perform disable logic in wsPath
+    const wsBlockingErrors = [];
+    for (const { target, info } of targetInfos) {
+      if (info.status === 'missing') continue;
+
+      if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
+        try {
+          const lst = fs.lstatSync(info.path);
+          if (target.mode === 'mirror' && !info.legacySymlink) {
+            if (lst.isSymbolicLink() || !lst.isDirectory()) {
+              throw new Error('mirror target changed to non-directory');
+            }
+            safeRemoveDirectory(info.path);
+          } else {
+            if (!lst.isSymbolicLink()) {
+              throw new Error('target changed to non-symlink');
+            }
+            fs.unlinkSync(info.path);
+          }
+        } catch (err) {
+          wsBlockingErrors.push(
+            makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+              name,
+              path: info.path,
+            })
+          );
+        }
+        continue;
+      }
+
+      if (info.userModified) {
+        wsBlockingErrors.push(
+          makeError(
+            'LINK_CONFLICT',
+            `Left user-modified mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
+            { name, path: info.path }
+          )
+        );
+        continue;
+      }
+
+      // Conflicts that are NOT ours (unmanaged real dir/file or foreign symlink) do NOT block and are left untouched
+    }
+
+    if (rec.exists || inRecord) {
+      try {
+        const nextEnabled = rec.record.enabled.filter((s) => s !== name);
+        writeRecord(wsPath, nextEnabled);
+      } catch (err) {
+        wsBlockingErrors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
+      }
+    }
+
+    try {
+      updateGitExclude(wsPath, library);
+    } catch (err) {
+      wsBlockingErrors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude: ${err.message}`));
+    }
+
+    if (wsBlockingErrors.length > 0) {
+      wsReports.push({ path: wsPath, present: true, action: 'error', errors: wsBlockingErrors });
+      blockingWorkspaces.push({ path: wsPath, errors: wsBlockingErrors });
+      break;
+    }
+
+    wsReports.push({ path: wsPath, present: true, action: 'disabled' });
+  }
+
+  if (blockingWorkspaces.length > 0) {
+    const errors = [
+      makeError(
+        'REMOVE_BLOCKED',
+        `Cannot remove skill "${name}": cleanup blocked in workspace ${blockingWorkspaces[0].path}`,
+        { name, path: blockingWorkspaces[0].path }
+      ),
+    ];
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: wsReports,
+        trashedTo: null,
+        errors,
+      },
+    };
+  }
+
+  if (dryRun) {
+    return {
+      exitCode: EXIT_CODES.OK,
+      payload: {
+        ok: true,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun: true,
+        workspaces: wsReports,
+        trashedTo: null,
+        errors: [],
+      },
+    };
+  }
+
+  // Move <lib>/skills/<name> to <lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ> (rename; never rm)
+  const skillDir = getExpectedSkillDir(library, name);
+  const trashRoot = path.join(library, '.trash');
+  let trashedTo = null;
+  try {
+    fs.mkdirSync(trashRoot, { recursive: true });
+    const ts = formatTimestamp();
+    let candidateTrash = path.join(trashRoot, `${name}-${ts}`);
+    if (fs.existsSync(candidateTrash)) {
+      candidateTrash = path.join(trashRoot, `${name}-${ts}-${crypto.randomBytes(3).toString('hex')}`);
+    }
+    fs.renameSync(skillDir, candidateTrash);
+    trashedTo = canonicalPath(candidateTrash);
+  } catch (err) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun: false,
+        workspaces: wsReports,
+        trashedTo: null,
+        errors: [makeError('IO_ERROR', `Failed to move "${name}" to trash: ${err.message}`, { name, path: skillDir })],
+      },
+    };
+  }
+
+  // Delete skill entry from meta.json (preserving other skills and unknown keys)
+  const metaRes = readLibraryMeta(library);
+  if (metaRes.ok && metaRes.exists && metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, name)) {
+    const nextData = { ...metaRes.data, version: META_VERSION, skills: { ...metaRes.data.skills } };
+    delete nextData.skills[name];
+    try {
+      writeLibraryMeta(library, nextData);
+    } catch (err) {
+      return {
+        exitCode: EXIT_CODES.FAILURE,
+        payload: {
+          ok: false,
+          command: 'remove',
+          workspace,
+          library,
+          name,
+          dryRun: false,
+          workspaces: wsReports,
+          trashedTo,
+          errors: [makeError('IO_ERROR', `Skill trashed to ${trashedTo} but failed updating meta.json: ${err.message}`, { name, path: getMetaPath(library) })],
+        },
+      };
+    }
+  }
+
+  return {
+    exitCode: EXIT_CODES.OK,
+    payload: {
+      ok: true,
+      command: 'remove',
+      workspace,
+      library,
+      name,
+      dryRun: false,
+      workspaces: wsReports,
+      trashedTo,
+      errors: [],
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Argument parsing
 // ---------------------------------------------------------------------------
 
@@ -2650,6 +3454,7 @@ function parseArgs(argv) {
     name: undefined,
     replace: false,
     fix: false,
+    dryRun: false,
     help: false,
     version: false,
     parseErrors: [],
@@ -2687,6 +3492,10 @@ function parseArgs(argv) {
     }
     if (arg === '--fix') {
       opts.fix = true;
+      continue;
+    }
+    if (arg === '--dry-run') {
+      opts.dryRun = true;
       continue;
     }
 
@@ -2765,6 +3574,8 @@ function formatUsageText() {
     '  disable <name...>                   Disable skill(s) in the workspace',
     '  import <path> [--name <n>] [--replace]  Import a skill folder into the library',
     '  doctor [--fix]                      Check (and optionally fix) workspace links',
+    '  tags <name> [--] [tag...]           Set (or clear) tags for a library skill',
+    '  remove <name> [--dry-run]           Disable across workspaces and trash library skill',
     '',
     'Global options:',
     '  --workspace <path>                  Target workspace directory (default: cwd)',
@@ -2792,8 +3603,9 @@ function formatHuman(payload) {
       for (const s of payload.skills) {
         const mark = s.enabled ? '[on] ' : '[off]';
         const linkSummary = TARGETS.map((t) => `${t.id}:${s.links[t.dir].status}`).join(' ');
+        const tagSummary = s.tags && s.tags.length > 0 ? ` [${s.tags.join(', ')}]` : '';
         const desc = s.description ? ` — ${s.description}` : '';
-        lines.push(`${mark} ${s.name} (${linkSummary})${desc}`);
+        lines.push(`${mark} ${s.name} (${linkSummary})${tagSummary}${desc}`);
       }
     }
     if (payload.missingFromLibrary && payload.missingFromLibrary.length > 0) {
@@ -2834,6 +3646,26 @@ function formatHuman(payload) {
       }
     } else if (payload.ok) {
       lines.push('Doctor: all checks passed.');
+    }
+  } else if (cmd === 'tags') {
+    if (payload.ok) {
+      const tagStr = payload.tags && payload.tags.length > 0 ? payload.tags.join(', ') : '(none)';
+      lines.push(`tags ${payload.name}: ${tagStr}`);
+    }
+  } else if (cmd === 'remove') {
+    if (payload.dryRun && payload.ok) {
+      const presentWs = (payload.workspaces || []).filter((w) => w.present);
+      lines.push(`remove ${payload.name} (dry-run): would disable in ${presentWs.length} workspace(s)`);
+      for (const w of payload.workspaces || []) {
+        lines.push(`  - [${w.action}] ${w.path}`);
+      }
+    } else if (!payload.dryRun && payload.ok) {
+      const disabledCount = (payload.workspaces || []).filter((w) => w.action === 'disabled').length;
+      lines.push(`Removed "${payload.name}" -> ${payload.trashedTo} (disabled in ${disabledCount} workspace(s))`);
+    } else if (payload.workspaces && payload.workspaces.length > 0) {
+      for (const w of payload.workspaces) {
+        lines.push(`  - [${w.action}] ${w.path}`);
+      }
     }
   }
 
@@ -2917,13 +3749,13 @@ export function runCli(argv) {
       command: null,
       workspace: fallbackWorkspace,
       library,
-      errors: [makeError('USAGE_ERROR', 'Missing command. Expected one of: list, enable, disable, import, doctor')],
+      errors: [makeError('USAGE_ERROR', 'Missing command. Expected one of: list, enable, disable, import, doctor, tags, remove')],
     };
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
 
-  const validCommands = new Set(['list', 'enable', 'disable', 'import', 'doctor']);
+  const validCommands = new Set(['list', 'enable', 'disable', 'import', 'doctor', 'tags', 'remove']);
   if (!validCommands.has(opts.command)) {
     const payload = {
       ok: false,
@@ -2933,7 +3765,7 @@ export function runCli(argv) {
       errors: [
         makeError(
           'UNKNOWN_COMMAND',
-          `Unknown command "${opts.command}". Expected one of: list, enable, disable, import, doctor`
+          `Unknown command "${opts.command}". Expected one of: list, enable, disable, import, doctor, tags, remove`
         ),
       ],
     };
@@ -2964,6 +3796,17 @@ export function runCli(argv) {
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
+  if (opts.command !== 'remove' && opts.dryRun) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--dry-run is only valid with the remove command')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
   if ((opts.command === 'list' || opts.command === 'doctor') && opts.positionals.length > 0) {
     const payload = {
       ok: false,
@@ -2986,10 +3829,25 @@ export function runCli(argv) {
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
+  if (opts.command === 'remove' && opts.positionals.length > 1) {
+    const payload = {
+      ok: false,
+      command: 'remove',
+      workspace: fallbackWorkspace,
+      library,
+      name: opts.positionals[0] || null,
+      dryRun: opts.dryRun,
+      workspaces: [],
+      trashedTo: null,
+      errors: [makeError('USAGE_ERROR', 'remove accepts exactly one skill name')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
 
-  // Resolve workspace (required for workspace commands; best-effort for import)
+  // Resolve workspace (required for workspace commands; best-effort for import/tags)
   let workspace;
-  if (opts.command === 'import' && !opts.workspace) {
+  if ((opts.command === 'import' || opts.command === 'tags') && !opts.workspace) {
     workspace = canonicalPath(process.cwd());
   } else {
     const wsRes = resolveWorkspaceDir(opts.workspace);
@@ -3025,6 +3883,15 @@ export function runCli(argv) {
       });
     } else if (opts.command === 'doctor') {
       result = cmdDoctor({ workspace, library, fix: opts.fix });
+    } else if (opts.command === 'tags') {
+      result = cmdTags({ workspace, library, args: opts.positionals });
+    } else if (opts.command === 'remove') {
+      result = cmdRemove({
+        workspace,
+        library,
+        name: opts.positionals[0],
+        dryRun: opts.dryRun,
+      });
     }
   } catch (err) {
     result = {
