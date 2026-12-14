@@ -1,6 +1,6 @@
 # `orca-skill` CLI & Plugin Protocol Specification
 
-Version: `0.1.0`  
+Version: `0.2.0`  
 Runtime: Node.js 24+ (ESM, zero third-party dependencies)  
 Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/orca-skill`)
 
@@ -8,7 +8,7 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
 
 ## 1. Overview & Configuration
 
-`orca-skill` manages workspace-scoped symlinks from a shared server-side skill library into each AI coding agent's project-level skill folder.
+`orca-skill` manages workspace-scoped links and hard-linked mirrors from a shared server-side skill library into each AI coding agent's project-level skill folder.
 
 ### Library Root
 - Environment variable: `ORCA_SKILL_LIBRARY`
@@ -35,11 +35,34 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
 
 Defined in one table (`TARGETS` in `cli/orca-skill.mjs`):
 
-| `id` | `dir` | Agents |
-|---|---|---|
-| `claude` | `.claude/skills` | Claude Code |
-| `agents` | `.agents/skills` | Codex, Antigravity |
-| `codebuddy` | `.codebuddy/skills` | CodeBuddy |
+| `id` | `dir` | `mode` | Agents |
+|---|---|---|---|
+| `claude` | `.claude/skills` | `symlink` | Claude Code |
+| `agents` | `.agents/skills` | `mirror` | Codex, Antigravity |
+| `codebuddy` | `.codebuddy/skills` | `symlink` | CodeBuddy |
+
+#### Link Modes: `symlink` vs `mirror`
+- **`symlink`** (`.claude/skills`, `.codebuddy/skills`): creates a directory symlink `<workspace>/<dir>/<name>` whose absolute target is `<lib>/skills/<name>`.
+- **`mirror`** (`.agents/skills`, required because Antigravity ignores symlinked skill directories and symlinked `SKILL.md` files): creates a real directory `<workspace>/<dir>/<name>/` reproducing the library skill tree:
+  - Real subdirectories matching the library skill.
+  - Every regular file is **hard-linked** (`fs.linkSync`) to the corresponding library file. If hard-linking fails (e.g., `EXDEV`, `EPERM`, `ENOTSUP`, `EMLINK`), it automatically falls back to copying that file (preserving permissions) and records `hardlink: false`.
+  - Relative symlinks inside the library skill (staying within the skill directory) are reproduced as the same relative symlinks.
+  - Re-syncing builds the new mirror in a hidden temp sibling directory (`.<name>.orca-skill-tmp-<rand>` inside the target folder) and swaps it into place via rename so agents never observe half-built directories.
+  - **Ownership marker**: `<workspace>/<dir>/<name>/.orca-skill-managed.json` (written atomically; ignored by agents as a dotfile):
+    ```json
+    {
+      "managedBy": "orca-skill",
+      "version": 1,
+      "skill": "<name>",
+      "library": "/abs/path/to/library/skills/<name>",
+      "files": {
+        "SKILL.md": { "size": 128, "sha256": "<64-hex>", "hardlink": true },
+        "GUIDE.md": { "size": 13, "sha256": "<64-hex>", "hardlink": false, "symlink": "docs/guide.md" }
+      }
+    }
+    ```
+  - **Safe removal**: `disable` and `doctor --fix` only remove a mirror directory when its ownership marker belongs to this skill and library AND every file in the directory still matches the marker's recorded hash (or remains hard-linked to the library inode) with no extra user files/dirs. If the user added or modified files inside the mirror, removal is refused with `status: "conflict"` and `detail: "mirror modified by user"`. Deletion walks the directory with `lstat` and never follows symlinks outside it.
+  - **Legacy symlink migration**: an older symlink at `.agents/skills/<name>` pointing to `<lib>/skills/<name>` counts as ours; `list` reports `status: "broken"` (`detail: "legacy symlink, needs mirror"`), `enable` and `doctor --fix` replace it with a mirror, and `disable` unlinks it cleanly.
 
 ### Git Local Exclude
 When `<workspace>` is inside a git work tree (`git rev-parse --is-inside-work-tree === "true"`), `enable`, `disable`, and `doctor --fix` regenerate a managed block inside the file returned by `git rev-parse --git-path info/exclude` (works for both standard checkouts and linked worktrees created via `git worktree add`):
@@ -54,7 +77,7 @@ When `<workspace>` is inside a git work tree (`git rev-parse --is-inside-work-tr
 ```
 
 - Existing user lines before/after the markers are preserved verbatim.
-- Only paths of symlinks owned by `orca-skill` (plus `.orca-skills.json`) are listed; conflicted user directories/files are never excluded.
+- Only paths owned by `orca-skill` (managed symlinks, managed mirror directories, and `.orca-skills.json`) are listed; conflicted user directories/files are never excluded. Note that `/.agents/skills/<name>` matches both a symlink and a mirror directory in git's exclude rules.
 - If `<workspace>` is a subdirectory of a git repository, entries are prefixed relative to the git toplevel (e.g. `/packages/app/.orca-skills.json`).
 - `.gitignore` is **never** created or modified.
 - Non-git workspaces skip this step silently (`gitExclude.updated === false`).
@@ -94,9 +117,10 @@ orca-skill enable <name...> [--workspace <path>] [--json | --frame <nonce>]
 ```
 Validates each `<name>` and checks `<lib>/skills/<name>/SKILL.md` exists. For each target folder:
 - Creates parent directories (`mkdir -p`) as needed.
-- Absent → creates symlink with **absolute** target `<lib>/skills/<name>`.
-- Already our symlink → no-op (`action: "unchanged"`).
-- Existing real file/dir or foreign symlink → reports `conflict` (`LINK_CONFLICT`), never modifies it.
+- Absent → creates symlink (`symlink` mode, **absolute** target `<lib>/skills/<name>`) or hard-linked mirror (`mirror` mode).
+- Already linked and up-to-date → no-op (`action: "unchanged"`).
+- Mirror target is `broken` and owned (out of date, missing files, or legacy symlink) → atomically re-syncs/migrates to an up-to-date mirror (`action: "created"`), even if already enabled in `.orca-skills.json`.
+- Existing unmanaged file/dir, user-modified mirror, or foreign symlink → reports `conflict` (`LINK_CONFLICT`), never modifies it.
 
 Adds `<name>` to `.orca-skills.json` and updates git `info/exclude`. Idempotent.
 
@@ -104,7 +128,7 @@ Adds `<name>` to `.orca-skills.json` and updates git `info/exclude`. Idempotent.
 ```sh
 orca-skill disable <name...> [--workspace <path>] [--json | --frame <nonce>]
 ```
-Removes **only** symlinks whose target resolves to `<lib>/skills/<name>` (including dangling symlinks pointing to `<lib>/skills/<name>`). Leaves real directories, regular files, and foreign symlinks untouched and reports them as `skipped_conflict` (`LINK_CONFLICT`). Removes `<name>` from `.orca-skills.json` and updates git `info/exclude`. Never deletes anything inside `<lib>`. Idempotent.
+Removes **only** symlinks whose target resolves to `<lib>/skills/<name>` (including legacy/dangling library symlinks) and **unmodified** managed mirror directories carrying our ownership marker. Leaves unmanaged real directories, regular files, user-modified mirrors (`detail: "mirror modified by user"`), and foreign symlinks untouched and reports them as `skipped_conflict` (`LINK_CONFLICT`). Removes `<name>` from `.orca-skills.json` and updates git `info/exclude`. Never deletes anything inside `<lib>`. Idempotent.
 
 #### `import <path> [--name <name>] [--replace]`
 ```sh
@@ -123,13 +147,13 @@ Copies a skill folder (must contain `SKILL.md`) into `<lib>/skills/<name>` (defa
 orca-skill doctor [--fix] [--workspace <path>] [--json | --frame <nonce>]
 ```
 Checks workspace integrity:
-- Missing links for enabled skills (`missing_link`)
-- Broken library symlinks (`broken_link`)
-- Conflicts on enabled skills (`conflict`)
-- Library symlinks present on disk but not listed in `.orca-skills.json` (`unrecorded_link`)
+- Missing links/mirrors for enabled skills (`missing_link`)
+- Broken library symlinks, outdated/incomplete mirrors, or legacy symlinks on mirror targets (`broken_link`)
+- Conflicts on enabled skills or unrecorded user-modified mirrors (`conflict`)
+- Managed library symlinks/mirrors present on disk but not listed in `.orca-skills.json` (`unrecorded_link`)
 - Record entries missing from the library (`missing_from_library`)
 
-With `--fix`, only creates missing links for valid enabled skills and removes unrecorded/broken library symlinks; **never** modifies conflicts (real dirs/files or foreign symlinks) and never deletes user project-local skills. Regenerates git `info/exclude`.
+With `--fix`, only creates missing links/mirrors, re-syncs outdated mirrors / migrates legacy symlinks for valid enabled skills, and removes unmodified unrecorded/broken library symlinks or mirrors; **never** modifies conflicts (real dirs/files, user-modified mirrors, or foreign symlinks) and never deletes user project-local skills. Regenerates git `info/exclude`.
 
 ---
 
@@ -262,17 +286,22 @@ interface CliError {
 interface TargetDef {
   id: string;
   dir: string;
+  mode: 'symlink' | 'mirror';
   agents: string[];
 }
 
 interface LinkInfo {
   status: 'linked' | 'missing' | 'conflict' | 'broken';
+  mode: 'symlink' | 'mirror';
+  hardlinked?: boolean; // present for managed mirror directories; false if any regular file fell back to copy
   path: string;
   action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error';
   target?: string;
   detail?: string;
 }
 ```
+
+> Backwards compatibility: `mode` and `hardlinked` are strictly additive fields. All existing fields, `status` values, `action` values, and exit codes are unchanged, so the Orca plugin panel and worker require no protocol changes.
 
 ### `list`
 ```json
@@ -282,9 +311,9 @@ interface LinkInfo {
   "workspace": "/abs/workspace",
   "library": "/abs/library",
   "targets": [
-    { "id": "claude", "dir": ".claude/skills", "agents": ["Claude Code"] },
-    { "id": "agents", "dir": ".agents/skills", "agents": ["Codex", "Antigravity"] },
-    { "id": "codebuddy", "dir": ".codebuddy/skills", "agents": ["CodeBuddy"] }
+    { "id": "claude", "dir": ".claude/skills", "mode": "symlink", "agents": ["Claude Code"] },
+    { "id": "agents", "dir": ".agents/skills", "mode": "mirror", "agents": ["Codex", "Antigravity"] },
+    { "id": "codebuddy", "dir": ".codebuddy/skills", "mode": "symlink", "agents": ["CodeBuddy"] }
   ],
   "record": {
     "path": "/abs/workspace/.orca-skills.json",
@@ -300,9 +329,9 @@ interface LinkInfo {
       "path": "/abs/library/skills/alpha",
       "enabled": true,
       "links": {
-        ".claude/skills": { "status": "linked", "path": "/abs/workspace/.claude/skills/alpha", "target": "/abs/library/skills/alpha" },
-        ".agents/skills": { "status": "linked", "path": "/abs/workspace/.agents/skills/alpha", "target": "/abs/library/skills/alpha" },
-        ".codebuddy/skills": { "status": "linked", "path": "/abs/workspace/.codebuddy/skills/alpha", "target": "/abs/library/skills/alpha" }
+        ".claude/skills": { "status": "linked", "mode": "symlink", "path": "/abs/workspace/.claude/skills/alpha", "target": "/abs/library/skills/alpha" },
+        ".agents/skills": { "status": "linked", "mode": "mirror", "hardlinked": true, "path": "/abs/workspace/.agents/skills/alpha", "target": "/abs/library/skills/alpha" },
+        ".codebuddy/skills": { "status": "linked", "mode": "symlink", "path": "/abs/workspace/.codebuddy/skills/alpha", "target": "/abs/library/skills/alpha" }
       }
     }
   ],
@@ -311,9 +340,9 @@ interface LinkInfo {
       "name": "removed-skill",
       "enabled": true,
       "links": {
-        ".claude/skills": { "status": "broken", "path": "/abs/workspace/.claude/skills/removed-skill", "target": "/abs/library/skills/removed-skill", "detail": "dangling symlink to library skill" },
-        ".agents/skills": { "status": "missing", "path": "/abs/workspace/.agents/skills/removed-skill" },
-        ".codebuddy/skills": { "status": "missing", "path": "/abs/workspace/.codebuddy/skills/removed-skill" }
+        ".claude/skills": { "status": "broken", "mode": "symlink", "path": "/abs/workspace/.claude/skills/removed-skill", "target": "/abs/library/skills/removed-skill", "detail": "dangling symlink to library skill" },
+        ".agents/skills": { "status": "broken", "mode": "mirror", "hardlinked": true, "path": "/abs/workspace/.agents/skills/removed-skill", "target": "/abs/library/skills/removed-skill", "detail": "library skill missing" },
+        ".codebuddy/skills": { "status": "missing", "mode": "symlink", "path": "/abs/workspace/.codebuddy/skills/removed-skill" }
       }
     }
   ],
@@ -405,20 +434,25 @@ interface LinkInfo {
   "record": { "path": "/abs/workspace/.orca-skills.json", "exists": true, "version": 1, "enabled": ["alpha"] },
   "issues": [
     {
-      "type": "missing_link",
+      "type": "broken_link",
       "name": "alpha",
-      "target": ".claude/skills",
-      "path": "/abs/workspace/.claude/skills/alpha",
-      "message": "Skill \"alpha\" is enabled in record but link is missing at /abs/workspace/.claude/skills/alpha",
+      "target": ".agents/skills",
+      "mode": "mirror",
+      "hardlinked": true,
+      "path": "/abs/workspace/.agents/skills/alpha",
+      "detail": "mirror out of date",
+      "message": "Broken mirror for \"alpha\" at /abs/workspace/.agents/skills/alpha (mirror out of date)",
       "fixable": true
     }
   ],
   "fixed": [
     {
-      "action": "created_link",
+      "action": "recreated_link",
       "name": "alpha",
-      "target": ".claude/skills",
-      "path": "/abs/workspace/.claude/skills/alpha"
+      "target": ".agents/skills",
+      "mode": "mirror",
+      "hardlinked": true,
+      "path": "/abs/workspace/.agents/skills/alpha"
     }
   ],
   "gitExclude": { "updated": false, "path": null, "entries": [] },
@@ -430,12 +464,12 @@ interface LinkInfo {
 
 ## 6. Link Statuses
 
-| Status | Meaning | Managed by `orca-skill`? |
-|---|---|---|
-| `linked` | Symlink resolving to `<lib>/skills/<name>` (valid skill dir with `SKILL.md`) | Yes |
-| `missing` | No entry at `<workspace>/<target>/<name>` | N/A |
-| `conflict` | Existing real directory/file, non-directory parent, or symlink pointing anywhere other than `<lib>/skills/<name>` (including dangling foreign symlinks) | **No — never modified or deleted** |
-| `broken` | Symlink whose target is `<lib>/skills/<name>`, but the target is missing, not a directory, or missing `SKILL.md` | Yes |
+| Status | `symlink` mode meaning | `mirror` mode meaning | Managed by `orca-skill`? |
+|---|---|---|---|
+| `linked` | Symlink resolving to `<lib>/skills/<name>` (valid skill dir with `SKILL.md`) | Real dir with matching `.orca-skill-managed.json`, every library file present & identical (same inode when hardlinked, same SHA-256 when copied), no extra files | Yes |
+| `missing` | No entry at `<workspace>/<target>/<name>` | No entry at `<workspace>/<target>/<name>` | N/A |
+| `conflict` | Real file/dir, non-dir parent, or foreign symlink (live or dangling) | Real dir without our valid marker, marker for another skill/library, non-directory entry, foreign symlink, or mirror modified by user (`detail: "mirror modified by user"`) | **No — never modified or deleted** |
+| `broken` | Symlink to `<lib>/skills/<name>`, but target is missing, not a dir, or missing `SKILL.md` | Our unmodified mirror whose files differ from library (`mirror out of date`, `mirror missing files`, `library skill missing`), or an old-style symlink pointing to `<lib>/skills/<name>` (`legacy symlink, needs mirror`) | Yes (re-syncable by `enable` / `doctor --fix` when library skill exists) |
 
 ---
 
