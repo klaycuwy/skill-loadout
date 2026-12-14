@@ -128,9 +128,9 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 ## 四、使用
 
 1. 在 Orca 里打开服务器上的工作区。**当前聚焦的工作区就是开关的作用范围。**
-2. 在 Skill Sync 面板点 **Refresh target**，确认显示的 Path 是该工作区在服务器上的路径，Server 是 `100.119.10.86`。
-3. 点 **List skills** 列出库里的 skill 和开关状态，然后逐个开关。
-   如果当前面板只显示列表，可以在服务器终端用下面的命令开关（效果完全相同）：
+2. 打开右侧的 **Skill 同步** 面板，确认顶部显示的是这个工作区，以及「服务器 100.119.10.86」。面板打开时会自动读取列表，之后可以点 **刷新**。
+3. 列表里每个 skill 一行，直接拨动它的**开关**即可开启或关闭；状态显示「已同步到 3 个目录」就表示三个智能体都能看到了。点 **体检** 可以检查失效链接、同名冲突等问题，能自动修的会出现 **修复** 按钮。
+   不方便用面板时，也可以在服务器终端用下面的命令开关（效果完全相同）：
 
    ```sh
    ~/.orca-skill-library/bin/orca-skill --workspace "/服务器上的/工作区/路径" enable my-skill
@@ -154,7 +154,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Sync**。三个设置�
 | Orca CLI path | 自动找不到本地 `orca.exe` 时，填它的完整路径（通常在 `C:\Users\lenovo\AppData\Local\Programs\orca\resources\bin\orca.exe`）。 |
 | Server orca-skill path | 服务器上的 CLI 不在默认位置时填；默认空表示 `~/.orca-skill-library/bin/orca-skill`。 |
 
-改完设置后重开面板或点一次 **Refresh target**。
+改完设置后重开面板或点一次 **刷新**。
 
 ---
 
