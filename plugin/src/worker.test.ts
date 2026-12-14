@@ -1,5 +1,14 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { createFakeOrca, flag, frameLines, sentinel, type FakeOrcaOptions } from './fakeOrca'
+import {
+  createFakeOrca,
+  flag,
+  frameLines,
+  makeGlobalResultFixture,
+  makeListResultFixture,
+  makeSkillFixture,
+  sentinel,
+  type FakeOrcaOptions
+} from './fakeOrca'
 import { createActivate, type WorkerDeps } from './worker'
 import { pathFromWorkspaceId } from './target'
 
@@ -362,4 +371,155 @@ test('skills.remove passes --dry-run only when requested', async () => {
   assert.match(fake.commands[0], / -- 'alpha'; printf /)
   assert.match(fake.commands[1], / remove --workspace /)
   assert.match(fake.commands[1], / -- 'alpha'; printf /)
+})
+
+test('skills.list passes through v2 per-agent and global category fields', async () => {
+  const payload = makeListResultFixture(
+    PATH,
+    '/lib',
+    [
+      makeSkillFixture(PATH, '/lib', 'alpha', {
+        agents: ['claude', 'antigravity'],
+        tags: ['常用']
+      }),
+      makeSkillFixture(PATH, '/lib', 'shared-tool', {
+        tags: ['00 通用辅助'],
+        global: true
+      })
+    ],
+    { globalCategories: ['00 通用辅助'] }
+  )
+  const { worker } = await start(answers(payload))
+  const response = await worker.request('skills.list')
+
+  assert.equal(response.ok, true)
+  assert.deepEqual(response.result?.agents?.map((a) => a.id), [
+    'claude',
+    'antigravity',
+    'codebuddy',
+    'codex'
+  ])
+  assert.deepEqual(response.result?.globalCategories, ['00 通用辅助'])
+  assert.equal(response.result?.targets.length, 4)
+  assert.deepEqual(response.result?.skills[0].agents, ['claude', 'antigravity'])
+  assert.equal(response.result?.skills[0].global, false)
+  assert.equal(response.result?.skills[1].global, true)
+  assert.equal(response.result?.skills[1].globalLinks?.['~/.claude/skills']?.status, 'linked')
+})
+
+test('skills.setAgents runs enable --agents in canonical order, and disable when empty', async () => {
+  const enableReply = {
+    ok: true,
+    command: 'enable',
+    workspace: PATH,
+    library: '/lib',
+    results: [
+      {
+        name: 'alpha',
+        ok: true,
+        enabled: true,
+        agents: ['claude', 'codex'],
+        links: {}
+      }
+    ],
+    record: { path: `${PATH}/.orca-skills.json`, exists: true, version: 2, enabled: { alpha: ['claude', 'codex'] } },
+    errors: []
+  }
+  const disableReply = {
+    ok: true,
+    command: 'disable',
+    workspace: PATH,
+    library: '/lib',
+    results: [{ name: 'alpha', ok: true, enabled: false, agents: [], links: {} }],
+    record: { path: `${PATH}/.orca-skills.json`, exists: true, version: 2, enabled: {} },
+    errors: []
+  }
+  let callIdx = 0
+  const { fake, worker } = await start({
+    script: ({ command, nonce }) => {
+      const payload = callIdx++ === 0 ? enableReply : disableReply
+      return [{ tail: [`$ ${command}`, ...frameLines(nonce, payload), sentinel(nonce)] }]
+    }
+  })
+
+  const resOn = await worker.request('skills.setAgents', {
+    name: 'alpha',
+    agents: ['codex', 'claude', 'codex']
+  })
+  assert.equal(resOn.ok, true)
+  assert.deepEqual(resOn.result?.results[0].agents, ['claude', 'codex'])
+  assert.match(fake.commands[0], / enable --agents 'claude,codex' --workspace /)
+  assert.match(fake.commands[0], / -- 'alpha'; printf /)
+
+  const resOff = await worker.request('skills.setAgents', { name: 'alpha', agents: [] })
+  assert.equal(resOff.ok, true)
+  assert.match(fake.commands[1], / disable --workspace /)
+  assert.ok(!fake.commands[1].includes('--agents'))
+  assert.match(fake.commands[1], / -- 'alpha'; printf /)
+})
+
+test('skills.setAgents validates skill name and agent ids before running anything', async () => {
+  const { fake, host, worker } = await start()
+
+  assert.equal(
+    (await worker.request('skills.setAgents', { name: '../bad', agents: ['claude'] })).error?.code,
+    'invalid_name'
+  )
+  for (const agents of [
+    'claude',
+    null,
+    ['unknown'],
+    ['claude', 'cursor'],
+    ['CLAUDE'],
+    [123]
+  ]) {
+    const res = await worker.request('skills.setAgents', {
+      name: 'alpha',
+      agents: agents as never
+    })
+    assert.equal(res.error?.code, 'invalid_agent', JSON.stringify(agents))
+  }
+  assert.deepEqual(fake.calls, [])
+  assert.deepEqual(host.calls, [])
+})
+
+test('skills.setGlobalCategory runs global set on|off with quoted spaces/CJK and validates inputs', async () => {
+  const globalReply = makeGlobalResultFixture(PATH, '/lib', {
+    globalCategories: ["00 通用辅助 bob's"],
+    linked: ['alpha']
+  })
+  const { fake, host, worker } = await start(answers(globalReply))
+
+  const resOn = await worker.request('skills.setGlobalCategory', {
+    category: "00 通用辅助 bob's",
+    global: true
+  })
+  assert.equal(resOn.ok, true)
+  assert.deepEqual(resOn.result?.globalCategories, ["00 通用辅助 bob's"])
+  assert.match(fake.commands[0], / global set --workspace /)
+  assert.match(fake.commands[0], / -- '00 通用辅助 bob'\\''s' 'on'; printf /)
+
+  await worker.request('skills.setGlobalCategory', {
+    category: '00 通用辅助',
+    global: false
+  })
+  assert.match(fake.commands[1], / global set --workspace /)
+  assert.match(fake.commands[1], / -- '00 通用辅助' 'off'; printf /)
+
+  const callsBeforeInvalid = fake.calls.length
+  const hostCallsBeforeInvalid = host.calls.length
+  for (const category of ['', '   ', 'a,b', 'a\nb', 'x'.repeat(33), 42]) {
+    const res = await worker.request('skills.setGlobalCategory', {
+      category: category as never,
+      global: true
+    })
+    assert.equal(res.error?.code, 'invalid_tag', JSON.stringify(category))
+  }
+  const badBool = await worker.request('skills.setGlobalCategory', {
+    category: '00 通用辅助',
+    global: 'on' as never
+  })
+  assert.equal(badBool.error?.code, 'invalid_input')
+  assert.equal(fake.calls.length, callsBeforeInvalid)
+  assert.equal(host.calls.length, hostCallsBeforeInvalid)
 })

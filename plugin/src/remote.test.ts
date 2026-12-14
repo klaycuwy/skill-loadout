@@ -65,6 +65,30 @@ test('bash receives a path with spaces, an apostrophe and shell syntax unchanged
   ])
 })
 
+test('bash receives global set category with spaces, CJK, apostrophe and shell syntax unchanged', () => {
+  const category = "00 通用辅助 'quoted' $(echo hi)"
+  const command = buildSkillCommand(
+    { subcommand: 'global', action: 'set', category, global: true },
+    { workspacePath: '/srv/w', nonce: 'abc123' }
+  )
+  const out = execFileSync('bash', ['-c', `printf '%s\\n' ${command}`], {
+    encoding: 'utf8',
+    env: { HOME: '/home/u', PATH: process.env.PATH }
+  })
+  assert.deepEqual(out.split('\n').slice(0, -1), [
+    '/home/u/.orca-skill-library/bin/orca-skill',
+    'global',
+    'set',
+    '--workspace',
+    '/srv/w',
+    '--frame',
+    'abc123',
+    '--',
+    category,
+    'on'
+  ])
+})
+
 test('control characters and oversized commands are refused', () => {
   const build = (workspacePath: string, names: string[]) => () =>
     buildSkillCommand({ subcommand: 'enable', names }, { workspacePath, nonce: 'n' })

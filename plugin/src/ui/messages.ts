@@ -1,19 +1,45 @@
-import type {
-  DoctorResult,
-  LinkInfo,
-  ListResult,
-  RemoveResult,
-  SkillError,
-  TargetInfo,
-  ToggleResult
+import {
+  AGENT_IDS,
+  type AgentDef,
+  type AgentId,
+  type DoctorResult,
+  type LinkInfo,
+  type ListResult,
+  type RemoveResult,
+  type SkillError,
+  type TargetInfo,
+  type ToggleResult
 } from '../protocol'
 
 export type TargetDef = ListResult['targets'][number]
 
+export const DEFAULT_AGENTS: readonly AgentDef[] = [
+  { id: 'claude', label: 'Claude', dirs: ['.claude/skills'] },
+  { id: 'antigravity', label: 'Antigravity', dirs: ['.agent/skills', '.agents/skills'] },
+  { id: 'codebuddy', label: 'CodeBuddy', dirs: ['.codebuddy/skills'] },
+  { id: 'codex', label: 'Codex', dirs: ['.agents/skills'] }
+]
+
+export const COUPLED_CODEX_ANTIGRAVITY_HINT =
+  'Codex 和 Antigravity 共用一个目录，所以会一起开关。'
+
+export const GLOBAL_SWITCH_LABEL = '设为全局（服务器上所有项目都安装）'
+export const GLOBAL_INSTALLED_TEXT = '已安装到服务器所有项目、所有 Agent'
+export const GLOBAL_DISABLE_CONFIRM =
+  '取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。'
+
+export function formatGlobalEnableConfirm(category: string, count: number): string {
+  return `「${category}」里的 ${count} 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。`
+}
+
 const TARGET_LABELS: Record<string, string> = {
   '.claude/skills': 'Claude',
   '.agents/skills': 'Codex/Antigravity',
-  '.codebuddy/skills': 'CodeBuddy'
+  '.agent/skills': 'Antigravity',
+  '.codebuddy/skills': 'CodeBuddy',
+  '~/.claude/skills': 'Claude 全局',
+  '~/.agents/skills': 'Codex/Antigravity 全局',
+  '~/.codebuddy/skills': 'CodeBuddy 全局'
 }
 
 export function targetLabel(dir: string, targets?: TargetDef[]): string {
@@ -35,17 +61,60 @@ export function truncateDescription(text: string, maxLen = 90): string {
   return `${singleLine.slice(0, maxLen - 1)}…`
 }
 
+export function expectedDirsForAgents(agents: readonly AgentId[]): Set<string> {
+  const set = new Set<AgentId>(agents)
+  if (set.has('codex')) set.add('antigravity')
+  const dirs = new Set<string>()
+  if (set.has('claude')) dirs.add('.claude/skills')
+  if (set.has('codebuddy')) dirs.add('.codebuddy/skills')
+  if (set.has('codex')) {
+    dirs.add('.agents/skills')
+  } else if (set.has('antigravity')) {
+    dirs.add('.agent/skills')
+  }
+  return dirs
+}
+
+/**
+ * Computes the next canonical agent set when toggling `toggled`.
+ * Rule: turning Codex ON also turns Antigravity ON; turning Antigravity OFF while Codex is ON
+ * also turns Codex OFF (both read `.agents/skills`).
+ */
+export function computeNextAgents(
+  current: readonly AgentId[],
+  toggled: AgentId
+): { next: AgentId[]; coupled: boolean } {
+  const set = new Set<AgentId>(current)
+  let coupled = false
+  if (set.has(toggled)) {
+    set.delete(toggled)
+    if (toggled === 'antigravity' && set.has('codex')) {
+      set.delete('codex')
+      coupled = true
+    }
+  } else {
+    set.add(toggled)
+    if (toggled === 'codex' && !set.has('antigravity')) {
+      set.add('antigravity')
+      coupled = true
+    }
+  }
+  const next = AGENT_IDS.filter((id) => set.has(id))
+  return { next, coupled }
+}
+
 export type StatusSummary = {
   tone: 'neutral' | 'success' | 'warning' | 'danger'
   text: string
 }
 
 export function summarizeSkillStatus(
-  enabled: boolean,
+  agents: readonly AgentId[],
   links: Record<string, LinkInfo>,
   targets: TargetDef[]
 ): StatusSummary | null {
   const orderedDirs = targets.length > 0 ? targets.map((t) => t.dir) : Object.keys(links)
+  const expected = expectedDirsForAgents(agents)
   const entries = orderedDirs.map((dir) => ({
     dir,
     label: targetLabel(dir, targets),
@@ -54,39 +123,47 @@ export function summarizeSkillStatus(
 
   const conflicts = entries.filter((e) => e.info?.status === 'conflict').map((e) => e.label)
   const broken = entries.filter((e) => e.info?.status === 'broken').map((e) => e.label)
-  const missing = entries.filter((e) => !e.info || e.info.status === 'missing').map((e) => e.label)
-  const linkedCount = entries.filter((e) => e.info?.status === 'linked').length
+  const missing = entries
+    .filter((e) => expected.has(e.dir) && (!e.info || e.info.status === 'missing'))
+    .map((e) => e.label)
+  const leftover = entries
+    .filter((e) => !expected.has(e.dir) && e.info?.status === 'linked')
+    .map((e) => e.label)
 
-  if (enabled) {
-    if (entries.length > 0 && linkedCount === entries.length) {
-      return { tone: 'success', text: `已同步 ${entries.length} 个目录` }
-    }
-    const parts: string[] = []
-    if (conflicts.length > 0) parts.push(`${conflicts.join('、')} 有同名文件冲突（已保留原样）`)
-    if (broken.length > 0) parts.push(`${broken.join('、')} 链接已失效`)
-    if (missing.length > 0) parts.push(`${missing.join('、')} 缺少链接`)
-    return {
-      tone: conflicts.length > 0 || broken.length > 0 ? 'warning' : 'neutral',
-      text: parts.join('；') || '部分目录未同步'
-    }
-  }
-
-  if (conflicts.length > 0) {
-    return {
-      tone: 'warning',
-      text: `${conflicts.join('、')} 有同名文件冲突（已保留原样）`
-    }
-  }
+  const parts: string[] = []
+  if (conflicts.length > 0) parts.push(`${conflicts.join('、')} 有同名文件冲突（已保留原样）`)
   if (broken.length > 0) {
-    return {
-      tone: 'warning',
-      text: `${broken.join('、')} 存在失效链接`
+    parts.push(
+      agents.length > 0 ? `${broken.join('、')} 链接已失效` : `${broken.join('、')} 存在失效链接`
+    )
+  }
+  if (missing.length > 0) parts.push(`${missing.join('、')} 缺少链接`)
+  if (leftover.length > 0) parts.push(`${leftover.join('、')} 仍有残留链接`)
+
+  if (parts.length === 0) return null
+  return {
+    tone: conflicts.length > 0 || broken.length > 0 || leftover.length > 0 ? 'warning' : 'neutral',
+    text: parts.join('；')
+  }
+}
+
+export function summarizeGlobalLinks(
+  globalLinks?: Record<string, LinkInfo>
+): StatusSummary | null {
+  if (!globalLinks) return null
+  const parts: string[] = []
+  for (const [dir, info] of Object.entries(globalLinks)) {
+    if (info.status === 'linked') continue
+    if (info.status === 'conflict') {
+      parts.push(`${dir} 里已有同名 skill，未覆盖`)
+    } else if (info.status === 'broken') {
+      parts.push(`${dir} 链接已失效`)
+    } else if (info.status === 'missing') {
+      parts.push(`${dir} 缺少全局链接`)
     }
   }
-  if (linkedCount > 0) {
-    return { tone: 'warning', text: '仍有残留链接' }
-  }
-  return null
+  if (parts.length === 0) return null
+  return { tone: 'warning', text: parts.join('；') }
 }
 
 export function summarizeMissingEntry(
@@ -217,6 +294,18 @@ export function formatSkillError(error: SkillError): FormattedError {
         message: `删除被阻止，服务器仓库中的文件未做改动。${error.message}`,
         showDetails: true,
         detailsText: error.output || `${error.code}: ${error.message}`
+      }
+    case 'SKILL_IS_GLOBAL':
+      return {
+        title: '该 Skill 属于全局分类',
+        message: '全局分类里的 Skill 已自动安装到所有项目和所有 Agent，不能在单个项目里单独开关。',
+        showDetails: false
+      }
+    case 'invalid_agent':
+      return {
+        title: `Agent 参数无效 (${error.code})`,
+        message: error.message,
+        showDetails: false
       }
     case 'invalid_tag':
     case 'INVALID_TAG':
