@@ -1,0 +1,141 @@
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  makeTempRoot,
+  cleanupDir,
+  createSkillDir,
+  runCliJson,
+} from './helpers.mjs';
+
+describe('orca-skill import command', () => {
+  let root;
+  let library;
+  let srcRoot;
+
+  beforeEach(() => {
+    root = makeTempRoot('orca-import-');
+    library = path.join(root, 'library');
+    srcRoot = path.join(root, 'sources');
+    fs.mkdirSync(srcRoot, { recursive: true });
+  });
+
+  afterEach(() => {
+    cleanupDir(root);
+  });
+
+  it('imports a valid skill folder, supports --name, refuses duplicate without --replace, and moves old copy to .trash with --replace', () => {
+    const src1 = createSkillDir(
+      srcRoot,
+      'my-skill',
+      '---\nname: my-skill\ndescription: v1\n---\n# v1\n',
+      { 'scripts/run.sh': '#!/bin/sh\necho hi\n' }
+    );
+    fs.chmodSync(path.join(src1, 'scripts/run.sh'), 0o755);
+
+    const imp1 = runCliJson(['import', src1], { library });
+    assert.equal(imp1.status, 0);
+    assert.equal(imp1.json.ok, true);
+    assert.equal(imp1.json.name, 'my-skill');
+    assert.equal(imp1.json.replaced, false);
+    assert.equal(imp1.json.trashedPath, null);
+    assert.equal(imp1.json.fileCount, 2);
+
+    const destSkillMd = path.join(library, 'skills', 'my-skill', 'SKILL.md');
+    assert.match(fs.readFileSync(destSkillMd, 'utf8'), /description: v1/);
+    const scriptMode = fs.statSync(path.join(library, 'skills', 'my-skill', 'scripts/run.sh')).mode & 0o111;
+    assert.ok(scriptMode !== 0, 'executable permission should be preserved');
+
+    // Refuses existing name without --replace
+    const src2 = createSkillDir(
+      srcRoot,
+      'my-skill-v2',
+      '---\nname: my-skill\ndescription: v2\n---\n# v2\n'
+    );
+    const refuse = runCliJson(['import', src2, '--name', 'my-skill'], { library });
+    assert.equal(refuse.status, 4);
+    assert.equal(refuse.json.ok, false);
+    assert.equal(refuse.json.errors[0].code, 'SKILL_ALREADY_EXISTS');
+    assert.match(fs.readFileSync(destSkillMd, 'utf8'), /description: v1/);
+
+    // --replace moves old copy to <lib>/.trash/<name>-<timestamp> and installs new copy
+    const rep = runCliJson(['import', src2, '--name', 'my-skill', '--replace'], { library });
+    assert.equal(rep.status, 0);
+    assert.equal(rep.json.ok, true);
+    assert.equal(rep.json.replaced, true);
+    assert.ok(rep.json.trashedPath);
+    assert.ok(rep.json.trashedPath.startsWith(path.join(fs.realpathSync(library), '.trash', 'my-skill-')));
+    assert.match(fs.readFileSync(path.join(rep.json.trashedPath, 'SKILL.md'), 'utf8'), /description: v1/);
+    assert.match(fs.readFileSync(destSkillMd, 'utf8'), /description: v2/);
+  });
+
+  it('rejects missing source, missing SKILL.md, and invalid skill names', () => {
+    const nf = runCliJson(['import', path.join(srcRoot, 'missing')], { library });
+    assert.equal(nf.status, 3);
+    assert.equal(nf.json.errors[0].code, 'SOURCE_NOT_FOUND');
+
+    const noMd = createSkillDir(srcRoot, 'empty-skill', null, { 'README.md': 'no skill md\n' });
+    const resNoMd = runCliJson(['import', noMd], { library });
+    assert.equal(resNoMd.status, 4);
+    assert.equal(resNoMd.json.errors[0].code, 'MISSING_SKILL_MD');
+
+    const validSrc = createSkillDir(srcRoot, 'good', '# Skill\n');
+    const badName = runCliJson(['import', validSrc, '--name', '../evil'], { library });
+    assert.equal(badName.status, 1);
+    assert.equal(badName.json.errors[0].code, 'INVALID_NAME');
+  });
+
+  it('refuses symlinks that escape the source folder (live and dangling), while preserving internal symlinks', () => {
+    const outsideFile = path.join(root, 'secret.txt');
+    fs.writeFileSync(outsideFile, 'top secret\n', 'utf8');
+
+    // Live symlink escaping source
+    const liveEscape = createSkillDir(srcRoot, 'live-escape', '# Skill\n');
+    fs.symlinkSync(outsideFile, path.join(liveEscape, 'leak.txt'));
+    const r1 = runCliJson(['import', liveEscape], { library });
+    assert.equal(r1.status, 4);
+    assert.equal(r1.json.errors[0].code, 'SYMLINK_ESCAPE');
+    assert.equal(fs.existsSync(path.join(library, 'skills', 'live-escape')), false);
+
+    // Dangling symlink escaping source
+    const danglingEscape = createSkillDir(srcRoot, 'dangling-escape', '# Skill\n');
+    fs.symlinkSync(path.join(root, 'does-not-exist-outside'), path.join(danglingEscape, 'bad-link'));
+    const r2 = runCliJson(['import', danglingEscape], { library });
+    assert.equal(r2.status, 4);
+    assert.equal(r2.json.errors[0].code, 'SYMLINK_ESCAPE');
+
+    // Internal symlink stays inside source -> allowed and preserved as relative symlink
+    const internalSrc = createSkillDir(srcRoot, 'internal-link', '# Skill\n', { 'docs/guide.md': 'hello\n' });
+    fs.symlinkSync('docs/guide.md', path.join(internalSrc, 'GUIDE.md'));
+    const r3 = runCliJson(['import', internalSrc], { library });
+    assert.equal(r3.status, 0);
+    const copiedLink = path.join(library, 'skills', 'internal-link', 'GUIDE.md');
+    assert.equal(fs.lstatSync(copiedLink).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(copiedLink, 'utf8'), 'hello\n');
+  });
+
+  it('refuses imports exceeding 2000 files or 50 MiB', () => {
+    // > 2000 files
+    const manyFiles = createSkillDir(srcRoot, 'too-many', '# Skill\n');
+    const sub = path.join(manyFiles, 'bulk');
+    fs.mkdirSync(sub, { recursive: true });
+    for (let i = 0; i < 2001; i++) {
+      fs.writeFileSync(path.join(sub, `f${i}.txt`), 'x');
+    }
+    const rMany = runCliJson(['import', manyFiles], { library });
+    assert.equal(rMany.status, 4);
+    assert.equal(rMany.json.errors[0].code, 'IMPORT_TOO_MANY_FILES');
+    assert.equal(fs.existsSync(path.join(library, 'skills', 'too-many')), false);
+
+    // > 50 MiB (using sparse file via truncateSync so the test is instant)
+    const hugeDir = createSkillDir(srcRoot, 'too-large', '# Skill\n');
+    const bigFile = path.join(hugeDir, 'blob.bin');
+    fs.writeFileSync(bigFile, '');
+    fs.truncateSync(bigFile, 50 * 1024 * 1024 + 1024);
+    const rLarge = runCliJson(['import', hugeDir], { library });
+    assert.equal(rLarge.status, 4);
+    assert.equal(rLarge.json.errors[0].code, 'IMPORT_TOO_LARGE');
+    assert.equal(fs.existsSync(path.join(library, 'skills', 'too-large')), false);
+  });
+});
