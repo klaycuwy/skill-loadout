@@ -14,6 +14,7 @@ import {
   type TargetInfo,
   type ToggleResult
 } from '../protocol'
+import { AGENT_LOGOS } from './agentLogos'
 import { PanelController, type FrameBridge } from './controller'
 import {
   collectTagCounts,
@@ -27,7 +28,8 @@ import {
   formatUpdateTooltip,
   parseTagInput
 } from './messages'
-import { renderPanelHtml, type AgentAssets } from './render'
+import { renderPanelHtml } from './render'
+import { PANEL_STYLES } from './styles'
 import {
   createInitialState,
   selectCategory,
@@ -35,12 +37,7 @@ import {
   UPDATE_CHECK_STORAGE_KEY
 } from './state'
 
-const TEST_ASSETS: AgentAssets = {
-  claude: '/assets/agents/claude.png',
-  antigravity: '/assets/agents/antigravity.png',
-  codebuddy: '/assets/agents/codebuddy.svg',
-  codex: '/assets/agents/codex.png'
-}
+const TEST_ASSETS = AGENT_LOGOS
 
 const remoteTarget: TargetInfo = {
   workspaceId: 'r::/srv/w',
@@ -313,11 +310,17 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assert.ok(html.includes('服务器 100.119.10.86'))
   assert.ok(html.includes('Alpha 助手'))
   assert.ok(html.includes('beta'))
-  // Real agent logo images
-  assert.ok(html.includes('src="/assets/agents/claude.png"'))
-  assert.ok(html.includes('src="/assets/agents/antigravity.png"'))
-  assert.ok(html.includes('src="/assets/agents/codebuddy.svg"'))
-  assert.ok(html.includes('src="/assets/agents/codex.png"'))
+  // Real agent logo images embedded as data: URIs
+  assert.ok(AGENT_LOGOS.claude.startsWith('data:image/png;base64,'))
+  assert.ok(AGENT_LOGOS.antigravity.startsWith('data:image/png;base64,'))
+  assert.ok(AGENT_LOGOS.codebuddy.startsWith('data:image/svg+xml;base64,'))
+  assert.ok(AGENT_LOGOS.codex.startsWith('data:image/png;base64,'))
+  assert.ok(html.includes(`src="${AGENT_LOGOS.claude}"`))
+  assert.ok(html.includes(`src="${AGENT_LOGOS.antigravity}"`))
+  assert.ok(html.includes(`src="${AGENT_LOGOS.codebuddy}"`))
+  assert.ok(html.includes(`src="${AGENT_LOGOS.codex}"`))
+  // Edit/delete buttons always visible at low opacity (~0.45) at rest
+  assert.match(PANEL_STYLES, /\.card-actions\s*\{[^}]*opacity:\s*0\.45/)
   // Tooltips on agent buttons and all-agents icon button
   assert.ok(html.includes('title="Claude：已安装，点击移除"'))
   assert.ok(html.includes('title="Claude：点击安装"'))
@@ -527,7 +530,7 @@ test('shows conflict notice when setAgents encounters LINK_CONFLICT', async () =
   controller.dispose()
 })
 
-test('renders global skill card with globe badge, muted install text, globalLinks warning, and no agent buttons', async () => {
+test('renders global skill card with globe badge tooltip, no global body text line, globalLinks warning, and no agent buttons', async () => {
   const listWithGlobals = makeListResultFixture(
     '/srv/w',
     LIB,
@@ -559,8 +562,12 @@ test('renders global skill card with globe badge, muted install text, globalLink
   await flushMicrotasks()
 
   const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
-  assert.ok(html.includes('class="global-badge"'))
-  assert.ok(html.includes('已安装到服务器所有项目、所有 Agent'))
+  assert.ok(
+    html.includes(
+      'class="global-badge" title="已安装到服务器所有项目、所有 Agent" aria-label="已安装到服务器所有项目、所有 Agent"'
+    )
+  )
+  assert.ok(!html.includes('>已安装到服务器所有项目、所有 Agent<'))
   assert.ok(html.includes('~/.claude/skills 里已有同名 skill，未覆盖'))
   assert.ok(!html.includes('data-action="toggle-agent"'))
   assert.ok(!html.includes('data-action="toggle-all-agents"'))

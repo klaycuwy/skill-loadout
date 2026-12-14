@@ -113,13 +113,15 @@ function buildFixtureList() {
 const SCENARIOS = [
   {
     name: 'preview-normal',
-    height: 980,
+    theme: 'dark',
+    height: 940,
     behind: 0,
     afterLoadScript: ''
   },
   {
     name: 'preview-category',
-    height: 560,
+    theme: 'dark',
+    height: 520,
     behind: 0,
     afterLoadScript: `
       const chip = document.querySelector('button[data-action="select-tag"][data-tag="00 通用辅助"]');
@@ -128,7 +130,8 @@ const SCENARIOS = [
   },
   {
     name: 'preview-confirm',
-    height: 1060,
+    theme: 'dark',
+    height: 1020,
     behind: 0,
     afterLoadScript: `
       const globe = document.querySelector('button[data-action="toggle-global"][data-tag="04 网页与界面"]');
@@ -137,8 +140,16 @@ const SCENARIOS = [
   },
   {
     name: 'preview-update',
-    height: 980,
+    theme: 'dark',
+    height: 940,
     behind: 3,
+    afterLoadScript: ''
+  },
+  {
+    name: 'preview-light',
+    theme: 'light',
+    height: 940,
+    behind: 0,
     afterLoadScript: ''
   }
 ]
@@ -230,8 +241,10 @@ function buildScenarioHtml(scenario) {
     checkUpdate: checkUpdateFixture
   })
 
+  const scenarioTheme = scenario.theme || THEME
+
   return `<!doctype html>
-<html class="${THEME}" lang="zh-CN">
+<html class="${scenarioTheme}" lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -382,7 +395,7 @@ try {
       ],
       { timeout: 30_000 }
     )
-    console.log(`wrote ${outPath} (${WIDTH}x${scenario.height}, ${THEME})`)
+    console.log(`wrote ${outPath} (${WIDTH}x${scenario.height}, ${scenario.theme || THEME})`)
   }
 } finally {
   server.close()

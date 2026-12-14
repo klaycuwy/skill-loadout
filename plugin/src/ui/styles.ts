@@ -702,19 +702,12 @@ button:focus-visible, input:focus-visible {
   white-space: nowrap;
 }
 
-.global-installed-text {
-  flex: 1;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--orca-muted-foreground);
-}
-
 .card-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
-  opacity: 0;
+  opacity: 0.45;
   transition: opacity 120ms ease;
 }
 
@@ -727,12 +720,6 @@ button:focus-visible, input:focus-visible {
   .card-actions {
     opacity: 1;
   }
-}
-
-.skill-global-line {
-  font-size: 11.5px;
-  color: var(--orca-muted-foreground);
-  line-height: 1.4;
 }
 
 /* Row 3: meta (category badges & warnings) */

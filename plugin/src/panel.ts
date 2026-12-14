@@ -1,18 +1,12 @@
 import type { OrcaFrameApi } from 'orca/frame'
+import { AGENT_LOGOS } from './ui/agentLogos'
 import { PanelController, type FrameBridge } from './ui/controller'
-import { mountPanelView, type AgentAssets } from './ui/render'
+import { mountPanelView } from './ui/render'
 
 declare global {
   interface Window {
     orca: OrcaFrameApi
   }
-}
-
-const agentAssets: AgentAssets = {
-  claude: new URL('../assets/agents/claude.png', import.meta.url).href,
-  antigravity: new URL('../assets/agents/antigravity.png', import.meta.url).href,
-  codebuddy: new URL('../assets/agents/codebuddy.svg', import.meta.url).href,
-  codex: new URL('../assets/agents/codex.png', import.meta.url).href
 }
 
 const frameOrca = window.orca
@@ -44,7 +38,7 @@ const root = document.getElementById('app') ?? (() => {
 })()
 
 const controller = new PanelController(bridge)
-const unmount = mountPanelView(root, controller, agentAssets)
+const unmount = mountPanelView(root, controller, AGENT_LOGOS)
 controller.start()
 
 const themeSub = frameOrca.on('theme', ({ colorScheme }) => {

@@ -217,7 +217,7 @@ function renderSkillCard(
       : null
 
   const globalBadge = isGlobal
-    ? `<span class="global-badge" title="全局：已安装到服务器所有项目、所有 Agent" aria-label="全局">${iconGlobe(12, true)}</span>`
+    ? `<span class="global-badge" title="${GLOBAL_INSTALLED_TEXT}" aria-label="${GLOBAL_INSTALLED_TEXT}">${iconGlobe(12, true)}</span>`
     : ''
 
   let row1Right = ''
@@ -248,13 +248,7 @@ function renderSkillCard(
   if (desc) {
     row2Html = `<div class="skill-row-2"><span class="skill-desc" title="${escapeHtml(desc)}">${escapeHtml(desc)}</span>${actionsHtml}</div>`
     actionsPlaced = true
-  } else if (isGlobal) {
-    row2Html = `<div class="skill-row-2"><span class="global-installed-text">${GLOBAL_INSTALLED_TEXT}</span>${actionsHtml}</div>`
-    actionsPlaced = true
   }
-
-  const globalLineHtml =
-    isGlobal && desc ? `<div class="skill-global-line">${GLOBAL_INSTALLED_TEXT}</div>` : ''
 
   const metaParts: string[] = []
   for (const tag of visibleTags) {
@@ -315,7 +309,6 @@ function renderSkillCard(
         ${row1Right}
       </div>
       ${row2Html}
-      ${globalLineHtml}
       ${row3Html}
       ${tagEditorHtml}
       ${deleteConfirmHtml}
