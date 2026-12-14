@@ -232,6 +232,44 @@ export function formatSkillError(error: SkillError): FormattedError {
         message: error.message,
         showDetails: false
       }
+    case 'plugin_repo_dirty':
+      return {
+        title: '本地插件仓库有未提交的改动',
+        message: '为避免覆盖您的本地修改，已取消更新。请先在仓库中清理或提交以下改动：',
+        showDetails: Boolean(error.output),
+        detailsText: error.output
+      }
+    case 'plugin_repo_diverged':
+      return {
+        title: '本地插件仓库与远程分叉',
+        message: '本地分支包含未推送的提交，无法自动快进更新，请手动处理。',
+        showDetails: false
+      }
+    case 'plugin_repo_not_found':
+      return {
+        title: '未找到插件仓库目录',
+        message: '请去插件设置中填写「Plugin repo path」为本机 orca-skill-sync 仓库目录。',
+        showDetails: false
+      }
+    case 'plugin_repo_mismatch':
+      return {
+        title: '插件仓库地址不匹配',
+        message: '该目录的 origin 远程仓库不是 orca-skill-sync，请检查「Plugin repo path」设置。',
+        showDetails: false
+      }
+    case 'git_not_found':
+      return {
+        title: '未找到本地 Git',
+        message: '未在 PATH 或默认安装目录找到 git，请先安装 Git 后再试。',
+        showDetails: false
+      }
+    case 'git_failed':
+      return {
+        title: 'Git 操作失败',
+        message: '拉取更新时发生错误，请检查网络或仓库权限。',
+        showDetails: Boolean(error.output),
+        detailsText: error.output || error.message
+      }
     default:
       return {
         title: `操作失败 (${error.code})`,

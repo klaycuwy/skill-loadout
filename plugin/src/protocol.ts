@@ -101,6 +101,31 @@ export type RemoveResult = OrcaSkillResult & {
   trashedTo: string | null
 }
 
+export type CheckUpdateResult = {
+  root: string
+  branch: string
+  head: string
+  upstream: string
+  behind: number
+  ahead: number
+  dirty: boolean
+}
+
+export type UpdateCommit = {
+  hash: string
+  subject: string
+}
+
+export type UpdateResult =
+  | { updated: false; head: string }
+  | { updated: true; from: string; to: string; commits: UpdateCommit[] }
+
+export type PluginActionResponse<T> = {
+  ok: boolean
+  result?: T
+  error?: SkillError
+}
+
 /** `result` is present whenever orca-skill replied, also when `ok` is false (e.g. conflicts). */
 export type SkillsResponse<T extends OrcaSkillResult = OrcaSkillResult> = {
   ok: boolean
@@ -118,5 +143,7 @@ declare module 'orca' {
     'skills.doctor': { input: { fix?: boolean } | undefined; output: SkillsResponse<DoctorResult> }
     'skills.setTags': { input: { name: string; tags: string[] }; output: SkillsResponse<TagsResult> }
     'skills.remove': { input: { name: string; dryRun?: boolean }; output: SkillsResponse<RemoveResult> }
+    'plugin.checkUpdate': { input: undefined; output: PluginActionResponse<CheckUpdateResult> }
+    'plugin.update': { input: undefined; output: PluginActionResponse<UpdateResult> }
   }
 }

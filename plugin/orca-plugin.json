@@ -41,6 +41,13 @@
         "description": "Path of orca-skill on the server. Empty means ~/.orca-skill-library/bin/orca-skill.",
         "type": "string",
         "default": "~/.orca-skill-library/bin/orca-skill"
+      },
+      {
+        "key": "pluginRepoPath",
+        "title": "Plugin repo path",
+        "description": "Local git clone folder of the Skill Sync plugin. Leave empty to find it automatically.",
+        "type": "string",
+        "default": ""
       }
     ]
   },

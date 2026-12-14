@@ -1,4 +1,4 @@
-import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
+import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 import type { DoctorResult, ListResult, TargetInfo, ToggleResult } from './protocol'
 
@@ -654,4 +654,114 @@ test('shows REMOVE_BLOCKED error in Chinese with details', async () => {
   await view.press({ label: '删除 Alpha 助手' })
   assert.ok(view.find({ type: 'Callout', text: /无法删除 Skill \(REMOVE_BLOCKED\)/ }))
   assert.ok(view.find({ type: 'Collapsible', title: '详细信息' }))
+})
+
+test('plugin.checkUpdate on open respects the 6-hour throttle', async () => {
+  let checkCalls = 0
+  const checkResult = {
+    root: '/repo',
+    branch: 'main',
+    head: 'abc1234',
+    upstream: 'origin/main',
+    behind: 2,
+    ahead: 0,
+    dirty: false
+  }
+
+  // Fresh open -> calls plugin.checkUpdate
+  const host1 = mockHost({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.checkUpdate': () => {
+        checkCalls += 1
+        return { ok: true, result: checkResult }
+      }
+    }
+  })
+  view = await mount(panel, { host: host1 })
+  assert.equal(checkCalls, 1)
+  assert.ok(view.find({ type: 'Code', text: 'abc1234' }))
+  assert.ok(view.find({ type: 'Badge', text: '有新版本（2 个更新）' }))
+  await view.unmount()
+  view = undefined
+
+  // Checked 1 hour ago -> throttled, does not call plugin.checkUpdate
+  const host2 = mockHost({
+    storage: {
+      'skill-sync.updateCheck': {
+        checkedAt: Date.now() - 60 * 60 * 1000,
+        result: { ...checkResult, behind: 0 }
+      }
+    },
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.checkUpdate': () => {
+        checkCalls += 1
+        return { ok: true, result: checkResult }
+      }
+    }
+  })
+  view = await mount(panel, { host: host2 })
+  assert.equal(checkCalls, 1)
+  assert.ok(view.find({ type: 'Badge', text: '已是最新' }))
+})
+
+test('更新插件 shows updated commits, dirty files error, and reload-in-flight message', async () => {
+  const host1 = mockHost({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.update': () => ({
+        ok: true,
+        result: {
+          updated: true,
+          from: 'abc1234',
+          to: 'def5678',
+          commits: [{ hash: 'def5678', subject: 'feat: add self-update' }]
+        }
+      })
+    }
+  })
+  view = await mount(panel, { host: host1 })
+  await view.press({ type: 'Button', text: '更新插件' })
+  assert.ok(view.find({ type: 'Callout', text: /已更新：abc1234 → def5678/ }))
+  assert.ok(view.find({ text: /feat: add self-update/ }))
+  assert.ok(view.find({ text: /插件会自动重新加载/ }))
+  await view.unmount()
+  view = undefined
+
+  // Dirty error lists changed files
+  const host2 = mockHost({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.update': () => ({
+        ok: false,
+        error: {
+          code: 'plugin_repo_dirty',
+          message: 'Local changes exist.',
+          output: 'plugin/src/panel.tsx\nREADME.md'
+        }
+      })
+    }
+  })
+  view = await mount(panel, { host: host2 })
+  await view.press({ type: 'Button', text: '更新插件' })
+  assert.ok(view.find({ type: 'Callout', text: /本地插件仓库有未提交的改动/ }))
+  const codeView = view.find({ type: 'CodeView' })
+  assert.ok(codeView)
+  assert.match(String(codeView.props.code), /plugin\/src\/panel\.tsx/)
+  await view.unmount()
+  view = undefined
+
+  // Reload in flight (unavailable/timeout rejection)
+  const host3 = mockHost({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.update': () => {
+        throw hostError('unavailable', 'Worker reloading')
+      }
+    }
+  })
+  view = await mount(panel, { host: host3 })
+  await view.press({ type: 'Button', text: '更新插件' })
+  assert.ok(view.find({ type: 'Callout', text: /插件正在重新加载，请稍候再打开面板查看/ }))
 })

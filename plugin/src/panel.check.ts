@@ -78,7 +78,19 @@ const readyList: ListResult = {
 export default defineCheck({
   ready: {
     requests: {
-      'skills.list': () => ({ ok: true, target, result: readyList })
+      'skills.list': () => ({ ok: true, target, result: readyList }),
+      'plugin.checkUpdate': () => ({
+        ok: true,
+        result: {
+          root: '/repo',
+          branch: 'main',
+          head: 'fc2d419',
+          upstream: 'origin/main',
+          behind: 1,
+          ahead: 0,
+          dirty: false
+        }
+      })
     }
   },
   emptyLibrary: {
