@@ -1,0 +1,402 @@
+// Builds/serves the HTML panel and renders dark-theme 480px PNG previews in headless Chrome
+// with a mocked `window.orca` backed by fixtures from src/fakeOrca.ts.
+//
+//   node plugin/scripts/preview.mjs [--theme dark|light] [--width 480]
+
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (/^\.\.?\//.test(specifier) && !path.extname(specifier)) {
+      return next(`${specifier}.ts`, context)
+    }
+    return next(specifier, context)
+  }
+})
+
+const {
+  makeGlobalLinks,
+  makeListResultFixture,
+  makeProjectLinks,
+  makeSkillFixture
+} = await import('../src/fakeOrca.ts')
+
+const PLUGIN_DIR = path.resolve(import.meta.dirname, '..')
+const OUT_DIR = path.join(PLUGIN_DIR, '.preview')
+const CHROME_BIN = process.env.CHROME_BIN || '/usr/bin/google-chrome'
+
+function parseArg(flag, fallback) {
+  const idx = process.argv.indexOf(flag)
+  return idx !== -1 && process.argv[idx + 1] ? process.argv[idx + 1] : fallback
+}
+
+const THEME = parseArg('--theme', 'dark') === 'light' ? 'light' : 'dark'
+const WIDTH = Number(parseArg('--width', '480')) || 480
+
+const TARGET = {
+  workspaceId: 'r::/home/klaycuwy/orca/projects/orca skill',
+  name: 'orca skill',
+  path: '/home/klaycuwy/orca/projects/orca skill',
+  location: 'remote',
+  environment: '07275649-590d-4845-b861-a9623e026425',
+  environmentName: '100.119.10.86'
+}
+
+const LIB = '/home/klaycuwy/.orca-skill-library'
+
+function buildFixtureList() {
+  return makeListResultFixture(
+    TARGET.path,
+    LIB,
+    [
+      makeSkillFixture(TARGET.path, LIB, 'code-review', {
+        displayName: '代码审查助手',
+        description: '在提交前自动检查代码质量、边界条件与潜在安全问题。',
+        tags: ['01 开发协作', '04 网页与界面'],
+        agents: ['claude', 'antigravity', 'codebuddy', 'codex']
+      }),
+      makeSkillFixture(TARGET.path, LIB, 'api-docs', {
+        displayName: 'API 文档生成',
+        description: '根据路由和类型定义生成简洁的接口文档，自动同步参数与返回值示例。',
+        tags: ['02 文档与写作'],
+        agents: ['claude', 'antigravity']
+      }),
+      makeSkillFixture(TARGET.path, LIB, 'ui-polish', {
+        displayName: '界面视觉打磨',
+        description: '优化组件间距、配色对比度与窄侧边栏布局平衡。',
+        tags: ['04 网页与界面'],
+        agents: ['claude']
+      }),
+      makeSkillFixture(TARGET.path, LIB, 'orca-sync', {
+        displayName: '同步冲突示例',
+        description: '演示目录存在同名文件夹或失效链接时的警告提示。',
+        tags: ['01 开发协作'],
+        agents: ['antigravity', 'codex'],
+        links: makeProjectLinks(TARGET.path, 'orca-sync', ['antigravity', 'codex'], {
+          '.agents/skills': { status: 'broken' },
+          '.codebuddy/skills': { status: 'conflict' }
+        })
+      }),
+      makeSkillFixture(TARGET.path, LIB, 'draft-helper', {
+        displayName: '周报与纪要整理',
+        description: '从零散记录中快速提炼要点、结论与待办清单。',
+        tags: ['02 文档与写作'],
+        agents: []
+      }),
+      makeSkillFixture(TARGET.path, LIB, 'writing-helper', {
+        displayName: '写作润色助手',
+        description: '全局分类中的通用辅助技能，自动安装到服务器上所有项目。',
+        tags: ['00 通用辅助'],
+        global: true
+      }),
+      makeSkillFixture(TARGET.path, LIB, 'prompt-craft', {
+        displayName: '提示词优化',
+        description: '演示全局安装遇到同名目录冲突时的提示。',
+        tags: ['00 通用辅助'],
+        global: true,
+        globalLinks: makeGlobalLinks('prompt-craft', true, {
+          '~/.claude/skills': { status: 'conflict', detail: 'existing directory' }
+        })
+      })
+    ],
+    { globalCategories: ['00 通用辅助'] }
+  )
+}
+
+const SCENARIOS = [
+  {
+    name: 'preview-normal',
+    theme: 'dark',
+    height: 940,
+    behind: 0,
+    afterLoadScript: ''
+  },
+  {
+    name: 'preview-category',
+    theme: 'dark',
+    height: 520,
+    behind: 0,
+    afterLoadScript: `
+      const chip = document.querySelector('button[data-action="select-tag"][data-tag="00 通用辅助"]');
+      if (chip) chip.click();
+    `
+  },
+  {
+    name: 'preview-confirm',
+    theme: 'dark',
+    height: 1020,
+    behind: 0,
+    afterLoadScript: `
+      const globe = document.querySelector('button[data-action="toggle-global"][data-tag="04 网页与界面"]');
+      if (globe) globe.click();
+    `
+  },
+  {
+    name: 'preview-update',
+    theme: 'dark',
+    height: 940,
+    behind: 3,
+    afterLoadScript: ''
+  },
+  {
+    name: 'preview-light',
+    theme: 'light',
+    height: 940,
+    behind: 0,
+    afterLoadScript: ''
+  }
+]
+
+const ORCA_THEME_CSS = `
+html.dark {
+  color-scheme: dark;
+  --orca-background: #0f1115;
+  --orca-foreground: #e6e8ec;
+  --orca-card: #171a21;
+  --orca-card-foreground: #e6e8ec;
+  --orca-popover: #1c2028;
+  --orca-popover-foreground: #e6e8ec;
+  --orca-primary: #3b82f6;
+  --orca-primary-foreground: #ffffff;
+  --orca-secondary: #222631;
+  --orca-secondary-foreground: #d8dce4;
+  --orca-muted: #1b1f27;
+  --orca-muted-foreground: #8f98a8;
+  --orca-accent: #242936;
+  --orca-accent-foreground: #f1f3f7;
+  --orca-destructive: #ef4444;
+  --orca-destructive-foreground: #ffffff;
+  --orca-border: #272c38;
+  --orca-input: #303645;
+  --orca-ring: #60a5fa;
+  --orca-radius: 8px;
+  --orca-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --orca-font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;
+}
+html.light {
+  color-scheme: light;
+  --orca-background: #f8f9fb;
+  --orca-foreground: #14171f;
+  --orca-card: #ffffff;
+  --orca-card-foreground: #14171f;
+  --orca-popover: #ffffff;
+  --orca-popover-foreground: #14171f;
+  --orca-primary: #2563eb;
+  --orca-primary-foreground: #ffffff;
+  --orca-secondary: #eef0f4;
+  --orca-secondary-foreground: #1e2430;
+  --orca-muted: #f0f2f6;
+  --orca-muted-foreground: #646d7d;
+  --orca-accent: #e8ecf4;
+  --orca-accent-foreground: #14171f;
+  --orca-destructive: #dc2626;
+  --orca-destructive-foreground: #ffffff;
+  --orca-border: #e1e5ed;
+  --orca-input: #d2d8e3;
+  --orca-ring: #3b82f6;
+  --orca-radius: 8px;
+  --orca-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --orca-font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;
+}
+`
+
+function transpileTsForBrowser(filePath) {
+  const raw = fs.readFileSync(filePath, 'utf8')
+  const stripped = stripTypeScriptTypes(raw, { mode: 'strip' })
+  const dir = path.dirname(filePath)
+  return stripped.replace(
+    /((?:from|import)\s*['"])(\.\.?\/[^'"]+)(['"])/g,
+    (match, prefix, spec, suffix) => {
+      if (path.extname(spec)) return match
+      const candidate = path.resolve(dir, `${spec}.ts`)
+      if (fs.existsSync(candidate)) {
+        return `${prefix}${spec}.ts${suffix}`
+      }
+      return match
+    }
+  )
+}
+
+function buildScenarioHtml(scenario) {
+  const listFixture = buildFixtureList()
+  const checkUpdateFixture = {
+    root: '/repo',
+    branch: 'main',
+    head: '8d4c91f',
+    upstream: 'origin/main',
+    behind: scenario.behind,
+    ahead: 0,
+    dirty: false
+  }
+  const mockPayload = JSON.stringify({
+    target: TARGET,
+    list: listFixture,
+    checkUpdate: checkUpdateFixture
+  })
+
+  const scenarioTheme = scenario.theme || THEME
+
+  return `<!doctype html>
+<html class="${scenarioTheme}" lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Skill Sync Preview — ${scenario.name}</title>
+    <style>${ORCA_THEME_CSS}</style>
+    <script>
+      const FIXTURE = ${mockPayload};
+      const storageMap = new Map();
+      const listeners = new Map();
+      window.orca = {
+        api: { major: 1, minor: 10 },
+        locale: 'zh-CN',
+        host: {
+          has: () => true,
+          call: async () => null
+        },
+        on(event, handler) {
+          if (!listeners.has(event)) listeners.set(event, new Set());
+          listeners.get(event).add(handler);
+          return { dispose() { listeners.get(event)?.delete(handler); } };
+        },
+        storage: {
+          async get(key) { return storageMap.has(key) ? storageMap.get(key) : null; },
+          async set(key, value) { storageMap.set(key, value); },
+          async delete(key) { storageMap.delete(key); },
+          async keys() { return [...storageMap.keys()]; },
+          onDidChange() { return { dispose() {} }; }
+        },
+        settings: {
+          async get() { return {}; },
+          async set() {},
+          onDidChange() { return { dispose() {} }; }
+        },
+        secrets: {
+          async get() { return null; },
+          async set() {},
+          async delete() {}
+        },
+        plugin: {
+          async request(name) {
+            if (name === 'skills.list') {
+              return { ok: true, target: FIXTURE.target, result: FIXTURE.list };
+            }
+            if (name === 'plugin.checkUpdate') {
+              return { ok: true, result: FIXTURE.checkUpdate };
+            }
+            return { ok: true, target: FIXTURE.target };
+          },
+          on() { return { dispose() {} }; }
+        }
+      };
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/panel.ts"></script>
+    <script type="module">
+      const waitForCards = async () => {
+        for (let i = 0; i < 60; i++) {
+          if (document.querySelector('.skill-card') && document.querySelector('.version-hash')) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        ${scenario.afterLoadScript}
+      };
+      void waitForCards();
+    </script>
+  </body>
+</html>`
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.ts': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.webp': 'image/webp',
+  '.json': 'application/json; charset=utf-8'
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url || '/', 'http://127.0.0.1')
+  const pathname = decodeURIComponent(url.pathname)
+
+  const scenarioMatch = /^\/preview\/([a-z0-9-]+)$/.exec(pathname)
+  if (scenarioMatch) {
+    const scenario = SCENARIOS.find((s) => s.name === scenarioMatch[1])
+    if (!scenario) {
+      res.writeHead(404)
+      res.end('Unknown scenario')
+      return
+    }
+    res.writeHead(200, { 'Content-Type': MIME['.html'] })
+    res.end(buildScenarioHtml(scenario))
+    return
+  }
+
+  const resolved = path.resolve(PLUGIN_DIR, `.${pathname}`)
+  if (!resolved.startsWith(PLUGIN_DIR) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+    res.writeHead(404)
+    res.end('Not found')
+    return
+  }
+
+  const ext = path.extname(resolved)
+  if (ext === '.ts') {
+    try {
+      const code = transpileTsForBrowser(resolved)
+      res.writeHead(200, { 'Content-Type': MIME['.ts'] })
+      res.end(code)
+    } catch (err) {
+      console.error(`Failed to transpile ${resolved}:`, err)
+      res.writeHead(500)
+      res.end(String(err))
+    }
+    return
+  }
+
+  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' })
+  fs.createReadStream(resolved).pipe(res)
+})
+
+fs.mkdirSync(OUT_DIR, { recursive: true })
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+const addr = server.address()
+const baseUrl = `http://127.0.0.1:${addr.port}`
+
+try {
+  for (const scenario of SCENARIOS) {
+    const outPath = path.join(OUT_DIR, `${scenario.name}.png`)
+    const pageUrl = `${baseUrl}/preview/${scenario.name}`
+    await execFileAsync(
+      CHROME_BIN,
+      [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--hide-scrollbars',
+        '--force-device-scale-factor=2',
+        `--window-size=${WIDTH},${scenario.height}`,
+        '--virtual-time-budget=2500',
+        `--screenshot=${outPath}`,
+        pageUrl
+      ],
+      { timeout: 30_000 }
+    )
+    console.log(`wrote ${outPath} (${WIDTH}x${scenario.height}, ${scenario.theme || THEME})`)
+  }
+} finally {
+  server.close()
+}
