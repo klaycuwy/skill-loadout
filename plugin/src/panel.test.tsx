@@ -8,8 +8,15 @@ import {
   type TestPanel,
   type TreeSnapshot
 } from 'orca/testing'
+import {
+  makeGlobalLinks,
+  makeGlobalResultFixture,
+  makeListResultFixture,
+  makeProjectLinks,
+  makeSkillFixture
+} from './fakeOrca'
 import * as panel from './panel'
-import type { DoctorResult, ListResult, TargetInfo, ToggleResult } from './protocol'
+import { AGENT_IDS, type AgentId, type DoctorResult, type ListResult, type TargetInfo, type ToggleResult } from './protocol'
 
 function collectVisibleStrings(node: TreeSnapshot | string | null): string[] {
   if (node == null) return []
@@ -32,6 +39,7 @@ function assertCleanCopy(view: TestPanel): void {
     assert.ok(!s.includes('个文件'), `unexpected "个文件" in: ${s}`)
     assert.ok(!s.includes('未开启'), `unexpected "未开启" in: ${s}`)
     assert.ok(!/共\s*\d+\s*个/.test(s), `unexpected "共 N 个" in: ${s}`)
+    assert.ok(!/已同步\s*\d+\s*个目录/.test(s), `unexpected "已同步 N 个目录" in: ${s}`)
   }
 }
 
@@ -59,64 +67,66 @@ const localTarget: TargetInfo = {
   environmentName: null
 }
 
-const targets = [
-  { id: 'claude', dir: '.claude/skills', agents: ['Claude Code'] },
-  { id: 'agents', dir: '.agents/skills', agents: ['Codex', 'Antigravity'] },
-  { id: 'codebuddy', dir: '.codebuddy/skills', agents: ['CodeBuddy'] }
-]
+const LIB = '/home/u/.orca-skill-library'
 
 function makeList(overrides: Partial<ListResult> = {}): ListResult {
+  const skills = [
+    makeSkillFixture('/srv/w', LIB, 'alpha', {
+      displayName: 'Alpha 助手',
+      description: '用于测试的第一个技能描述',
+      agents: ['claude', 'antigravity', 'codebuddy', 'codex']
+    }),
+    makeSkillFixture('/srv/w', LIB, 'beta', {
+      description: '第二个技能，用于测试关闭状态',
+      agents: []
+    }),
+    makeSkillFixture('/srv/w', LIB, 'gamma', {
+      displayName: 'Gamma 工具',
+      description: '存在部分冲突和失效链接',
+      agents: ['claude', 'antigravity', 'codebuddy', 'codex'],
+      links: makeProjectLinks('/srv/w', 'gamma', ['claude', 'antigravity', 'codebuddy', 'codex'], {
+        '.agents/skills': { status: 'broken' },
+        '.codebuddy/skills': { status: 'conflict' }
+      })
+    })
+  ]
+  return makeListResultFixture('/srv/w', LIB, skills, overrides)
+}
+
+function makeSetAgentsResponse(name: string, agents: AgentId[]): {
+  ok: true
+  target: TargetInfo
+  result: ToggleResult
+} {
   return {
     ok: true,
-    command: 'list',
-    workspace: '/srv/w',
-    library: '/home/u/.orca-skill-library',
-    targets,
-    record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha'] },
-    skills: [
-      {
-        name: 'alpha',
-        displayName: 'Alpha 助手',
-        description: '用于测试的第一个技能描述',
-        path: '/home/u/.orca-skill-library/skills/alpha',
-        enabled: true,
-        links: {
-          '.claude/skills': { status: 'linked', path: '/srv/w/.claude/skills/alpha' },
-          '.agents/skills': { status: 'linked', path: '/srv/w/.agents/skills/alpha' },
-          '.codebuddy/skills': { status: 'linked', path: '/srv/w/.codebuddy/skills/alpha' }
-        }
+    target: remoteTarget,
+    result: {
+      ok: true,
+      command: agents.length === 0 ? 'disable' : 'enable',
+      workspace: '/srv/w',
+      library: LIB,
+      record: {
+        path: '/srv/w/.orca-skills.json',
+        exists: true,
+        version: 2,
+        enabled: agents.length > 0 ? { [name]: agents } : {}
       },
-      {
-        name: 'beta',
-        description: '第二个技能，用于测试关闭状态',
-        path: '/home/u/.orca-skill-library/skills/beta',
-        enabled: false,
-        links: {
-          '.claude/skills': { status: 'missing', path: '/srv/w/.claude/skills/beta' },
-          '.agents/skills': { status: 'missing', path: '/srv/w/.agents/skills/beta' },
-          '.codebuddy/skills': { status: 'missing', path: '/srv/w/.codebuddy/skills/beta' }
+      results: [
+        {
+          name,
+          ok: true,
+          enabled: agents.length > 0,
+          agents,
+          links: makeProjectLinks('/srv/w', name, agents)
         }
-      },
-      {
-        name: 'gamma',
-        displayName: 'Gamma 工具',
-        description: '存在部分冲突和失效链接',
-        path: '/home/u/.orca-skill-library/skills/gamma',
-        enabled: true,
-        links: {
-          '.claude/skills': { status: 'linked', path: '/srv/w/.claude/skills/gamma' },
-          '.agents/skills': { status: 'broken', path: '/srv/w/.agents/skills/gamma' },
-          '.codebuddy/skills': { status: 'conflict', path: '/srv/w/.codebuddy/skills/gamma' }
-        }
-      }
-    ],
-    missingFromLibrary: [],
-    errors: [],
-    ...overrides
+      ],
+      errors: []
+    }
   }
 }
 
-test('renders header, remote target, skill rows, statuses, and footer hint', async () => {
+test('renders header, remote target, per-agent chips, all button, warnings, and footer hint', async () => {
   const host = mockHost({
     requests: {
       'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() })
@@ -131,9 +141,13 @@ test('renders header, remote target, skill rows, statuses, and footer hint', asy
   assert.equal(view.find({ type: 'Button', text: '体检' }), null)
   assert.ok(view.find({ text: 'orca skill' }))
   assert.ok(view.find({ text: /服务器 100\.119\.10\.86/ }))
-  assert.ok(view.find({ type: 'Switch', label: 'Alpha 助手' }))
-  assert.ok(view.find({ text: '已同步 3 个目录' }))
-  assert.ok(view.find({ type: 'Switch', label: 'beta' }))
+  assert.ok(view.find({ type: 'Text', text: 'Alpha 助手' }))
+  assert.ok(view.find({ type: 'Text', text: 'beta' }))
+  assert.equal(view.findAll({ type: 'Button', text: '全部' }).length, 3)
+  assert.equal(view.findAll({ type: 'Button', text: 'Claude' }).length, 3)
+  assert.equal(view.findAll({ type: 'Button', text: 'Antigravity' }).length, 3)
+  assert.equal(view.findAll({ type: 'Button', text: 'CodeBuddy' }).length, 3)
+  assert.equal(view.findAll({ type: 'Button', text: 'Codex' }).length, 3)
   assert.equal(view.findAll({ type: 'IconButton', label: '改分类' }).length, 3)
   assert.equal(view.findAll({ type: 'IconButton', label: '删除' }).length, 3)
   assert.equal(view.find({ type: 'Button', text: '改分类' }), null)
@@ -159,95 +173,179 @@ test('renders local target badge as 本机', async () => {
   assert.deepEqual(view.errors, [])
 })
 
-test('toggle on sends skills.enable with name, disables switch while pending, and updates row', async () => {
+test('agent chip toggle sends skills.setAgents, disables while pending, and updates chip state', async () => {
   const received: unknown[] = []
-  let resolveEnable!: (value: unknown) => void
+  let resolveReq!: (value: unknown) => void
   let markStarted!: () => void
-  const enableStarted = new Promise<void>((resolve) => {
+  const started = new Promise<void>((resolve) => {
     markStarted = resolve
   })
-  const enablePromise = new Promise((resolve) => {
-    resolveEnable = resolve
+  const reqPromise = new Promise((resolve) => {
+    resolveReq = resolve
   })
 
   const host = mockHost({
     requests: {
-      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
-      'skills.enable': (input) => {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [
+          makeSkillFixture('/srv/w', LIB, 'beta', { description: 'desc', agents: [] })
+        ])
+      }),
+      'skills.setAgents': (input) => {
         received.push(input)
         markStarted()
-        return enablePromise
+        return reqPromise
       }
     }
   })
   view = await mount(panel, { host })
 
-  const toggleDone = view.toggle({ label: 'beta' })
-  await enableStarted
+  const beforeBtn = view.find({ type: 'Button', text: 'Claude' })
+  assert.equal(beforeBtn?.props.variant, 'ghost')
+  assert.equal(beforeBtn?.props.tooltip, '安装到 Claude')
+
+  const pressDone = view.press({ type: 'Button', text: 'Claude' })
+  await started
   await new Promise((resolve) => setTimeout(resolve, 15))
 
-  const pendingSwitch = view.find({ type: 'Switch', label: 'beta' })
-  assert.equal(pendingSwitch?.props.disabled, true)
+  assert.equal(view.find({ type: 'Button', text: 'Claude' })?.props.disabled, true)
   const spinner = view.find({ type: 'Spinner' })
   assert.equal(spinner?.props.labelHidden, true)
 
-  const toggleResult: ToggleResult = {
-    ok: true,
-    command: 'enable',
-    workspace: '/srv/w',
-    library: '/home/u/.orca-skill-library',
-    record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha', 'beta'] },
-    results: [
-      {
-        name: 'beta',
-        ok: true,
-        enabled: true,
-        links: {
-          '.claude/skills': { status: 'linked', action: 'created', path: '/srv/w/.claude/skills/beta' },
-          '.agents/skills': { status: 'linked', action: 'created', path: '/srv/w/.agents/skills/beta' },
-          '.codebuddy/skills': { status: 'linked', action: 'created', path: '/srv/w/.codebuddy/skills/beta' }
-        }
-      }
-    ],
-    errors: []
-  }
-  resolveEnable({ ok: true, target: remoteTarget, result: toggleResult })
-  await toggleDone
+  resolveReq(makeSetAgentsResponse('beta', ['claude']))
+  await pressDone
 
-  assert.deepEqual(received, [{ names: ['beta'] }])
-  assert.equal(view.valueOf({ label: 'beta' }), true)
-  assert.equal(view.findAll({ text: '已同步 3 个目录' }).length, 2)
+  assert.deepEqual(received, [{ name: 'beta', agents: ['claude'] }])
+  const afterBtn = view.find({ type: 'Button', text: 'Claude' })
+  assert.equal(afterBtn?.props.variant, 'solid')
+  assert.equal(afterBtn?.props.tone, 'accent')
+  assert.equal(afterBtn?.props.tooltip, '从 Claude 移除')
+  assertCleanCopy(view)
   assert.deepEqual(view.errors, [])
 })
 
-test('shows conflict notice when enable encounters a real folder in the way', async () => {
+test('codex and antigravity coupling toggles together and shows muted hint once', async () => {
+  const received: unknown[] = []
   const host = mockHost({
     requests: {
-      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
-      'skills.enable': () => ({
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [
+          makeSkillFixture('/srv/w', LIB, 'beta', { agents: [] })
+        ])
+      }),
+      'skills.setAgents': (input) => {
+        received.push(input)
+        const { name, agents } = input as { name: string; agents: AgentId[] }
+        return makeSetAgentsResponse(name, agents)
+      }
+    }
+  })
+  view = await mount(panel, { host })
+
+  // Turning Codex ON also turns Antigravity ON and shows the one-time muted hint
+  await view.press({ type: 'Button', text: 'Codex' })
+  assert.deepEqual(received[0], { name: 'beta', agents: ['antigravity', 'codex'] })
+  assert.equal(view.find({ type: 'Button', text: 'Codex' })?.props.variant, 'solid')
+  assert.equal(view.find({ type: 'Button', text: 'Antigravity' })?.props.variant, 'solid')
+  const hint = view.find({ type: 'Text', text: 'Codex 和 Antigravity 共用一个目录，所以会一起开关。' })
+  assert.ok(hint)
+  assert.equal(hint?.props.muted, true)
+
+  // Turning Antigravity OFF while Codex is ON also turns Codex OFF; hint is one-time so not shown again
+  await view.press({ type: 'Button', text: 'Antigravity' })
+  assert.deepEqual(received[1], { name: 'beta', agents: [] })
+  assert.equal(view.find({ type: 'Button', text: 'Codex' })?.props.variant, 'ghost')
+  assert.equal(view.find({ type: 'Button', text: 'Antigravity' })?.props.variant, 'ghost')
+  assert.equal(
+    view.find({ type: 'Text', text: 'Codex 和 Antigravity 共用一个目录，所以会一起开关。' }),
+    null
+  )
+
+  // Turning Codex ON again, then turning Codex OFF keeps Antigravity ON
+  await view.press({ type: 'Button', text: 'Codex' })
+  assert.deepEqual(received[2], { name: 'beta', agents: ['antigravity', 'codex'] })
+  await view.press({ type: 'Button', text: 'Codex' })
+  assert.deepEqual(received[3], { name: 'beta', agents: ['antigravity'] })
+  assert.equal(view.find({ type: 'Button', text: 'Codex' })?.props.variant, 'ghost')
+  assert.equal(view.find({ type: 'Button', text: 'Antigravity' })?.props.variant, 'solid')
+})
+
+test('全部 button turns all 4 agents on when partial/off and clears all when all 4 on', async () => {
+  const received: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [
+          makeSkillFixture('/srv/w', LIB, 'beta', { agents: ['claude'] })
+        ])
+      }),
+      'skills.setAgents': (input) => {
+        received.push(input)
+        const { name, agents } = input as { name: string; agents: AgentId[] }
+        return makeSetAgentsResponse(name, agents)
+      }
+    }
+  })
+  view = await mount(panel, { host })
+
+  const allBefore = view.find({ type: 'Button', text: '全部' })
+  assert.equal(allBefore?.props.variant, 'ghost')
+  assert.equal(allBefore?.props.tooltip, '给所有 Agent 安装')
+
+  // Partial -> all four
+  await view.press({ type: 'Button', text: '全部' })
+  assert.deepEqual(received[0], { name: 'beta', agents: [...AGENT_IDS] })
+  const allOn = view.find({ type: 'Button', text: '全部' })
+  assert.equal(allOn?.props.variant, 'solid')
+  assert.equal(allOn?.props.tone, 'accent')
+  assert.equal(allOn?.props.tooltip, '全部取消')
+
+  // All four -> empty
+  await view.press({ type: 'Button', text: '全部' })
+  assert.deepEqual(received[1], { name: 'beta', agents: [] })
+  const allOff = view.find({ type: 'Button', text: '全部' })
+  assert.equal(allOff?.props.variant, 'ghost')
+  assert.equal(allOff?.props.tooltip, '给所有 Agent 安装')
+})
+
+test('shows conflict notice when setAgents encounters a real folder in the way', async () => {
+  const host = mockHost({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [
+          makeSkillFixture('/srv/w', LIB, 'beta', { agents: [] })
+        ])
+      }),
+      'skills.setAgents': () => ({
         ok: false,
         target: remoteTarget,
         result: {
           ok: false,
           command: 'enable',
           workspace: '/srv/w',
-          library: '/home/u/.orca-skill-library',
-          record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha', 'beta'] },
+          library: LIB,
+          record: { path: '/srv/w/.orca-skills.json', exists: true, version: 2, enabled: { beta: ['codebuddy'] } },
           results: [
             {
               name: 'beta',
               ok: false,
               enabled: true,
-              links: {
-                '.claude/skills': { status: 'linked', action: 'created', path: '/srv/w/.claude/skills/beta' },
-                '.agents/skills': { status: 'linked', action: 'created', path: '/srv/w/.agents/skills/beta' },
+              agents: ['codebuddy'],
+              links: makeProjectLinks('/srv/w', 'beta', ['codebuddy'], {
                 '.codebuddy/skills': {
                   status: 'conflict',
                   action: 'conflict',
-                  path: '/srv/w/.codebuddy/skills/beta',
                   detail: 'existing directory'
                 }
-              }
+              })
             }
           ],
           errors: [{ code: 'LINK_CONFLICT', message: 'existing directory', name: 'beta' }]
@@ -257,10 +355,165 @@ test('shows conflict notice when enable encounters a real folder in the way', as
     }
   })
   view = await mount(panel, { host })
-  await view.toggle({ label: 'beta' })
+  await view.press({ type: 'Button', text: 'CodeBuddy' })
 
   assert.ok(view.find({ text: /已存在同名文件或文件夹，已保留原样未覆盖/ }))
   assert.deepEqual(view.errors, [])
+})
+
+test('renders global skill card with 全局 badge, muted install text, global conflict warning, and edit/delete', async () => {
+  const listWithGlobals = makeListResultFixture(
+    '/srv/w',
+    LIB,
+    [
+      makeSkillFixture('/srv/w', LIB, 'global-clean', {
+        displayName: '全局技能',
+        description: '所有项目通用',
+        tags: ['00 通用辅助'],
+        global: true
+      }),
+      makeSkillFixture('/srv/w', LIB, 'global-conflict', {
+        displayName: '冲突全局技能',
+        tags: ['00 通用辅助'],
+        global: true,
+        globalLinks: makeGlobalLinks('global-conflict', true, {
+          '~/.claude/skills': { status: 'conflict', detail: 'existing directory' }
+        })
+      })
+    ],
+    { globalCategories: ['00 通用辅助'] }
+  )
+  const host = mockHost({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: listWithGlobals })
+    }
+  })
+  view = await mount(panel, { host })
+
+  assert.equal(view.findAll({ type: 'Badge', text: '全局' }).length, 2)
+  assert.equal(view.findAll({ type: 'Text', text: '已安装到服务器所有项目、所有 Agent' }).length, 2)
+  assert.ok(view.find({ type: 'Text', text: '~/.claude/skills 里已有同名 skill，未覆盖' }))
+  // No agent chips or per-card 全部 button (only the category filter 全部 button exists)
+  assert.equal(view.find({ type: 'Button', text: 'Claude' }), null)
+  assert.equal(view.find({ type: 'Button', text: 'Codex' }), null)
+  assert.equal(view.findAll({ type: 'Button', text: '全部' }).length, 1)
+  // Global category chip uses globe icon
+  const globalChip = view.find({ type: 'Button', text: '00 通用辅助 (2)' })
+  assert.equal(globalChip?.props.icon, 'globe')
+  // Edit and delete buttons stay
+  assert.equal(view.findAll({ type: 'IconButton', label: '改分类' }).length, 2)
+  assert.equal(view.findAll({ type: 'IconButton', label: '删除' }).length, 2)
+  assertCleanCopy(view)
+})
+
+test('global category switch shows confirm callout for ON and OFF, calls setGlobalCategory, and refreshes', async () => {
+  const globalCalls: unknown[] = []
+  let isGlobalNow = false
+  let listCalls = 0
+  const host = mockHost({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: makeListResultFixture(
+            '/srv/w',
+            LIB,
+            [
+              makeSkillFixture('/srv/w', LIB, 'alpha', {
+                tags: ['00 通用辅助'],
+                agents: isGlobalNow ? [] : ['claude'],
+                global: isGlobalNow
+              }),
+              makeSkillFixture('/srv/w', LIB, 'beta', {
+                tags: ['00 通用辅助'],
+                agents: [],
+                global: isGlobalNow
+              }),
+              makeSkillFixture('/srv/w', LIB, 'gamma', {
+                tags: ['其他分类'],
+                agents: ['claude']
+              })
+            ],
+            { globalCategories: isGlobalNow ? ['00 通用辅助'] : [] }
+          )
+        }
+      },
+      'skills.setGlobalCategory': (input) => {
+        globalCalls.push(input)
+        const { category, global } = input as { category: string; global: boolean }
+        isGlobalNow = global
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: makeGlobalResultFixture('/srv/w', LIB, {
+            globalCategories: global ? [category] : []
+          })
+        }
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  assert.equal(listCalls, 1)
+  // No global switch when 全部 is selected
+  assert.equal(view.find({ type: 'Switch', label: '设为全局（服务器上所有项目都安装）' }), null)
+
+  // Select category -> shows global switch unchecked
+  await view.press({ type: 'Button', text: '00 通用辅助 (2)' })
+  const sw = view.find({ type: 'Switch', label: '设为全局（服务器上所有项目都安装）' })
+  assert.ok(sw)
+  assert.equal(sw?.props.checked, false)
+
+  // Turn ON -> shows warning confirm first, does not send yet
+  await view.toggle({ label: '设为全局（服务器上所有项目都安装）' })
+  assert.equal(globalCalls.length, 0)
+  assert.ok(
+    view.find({
+      type: 'Callout',
+      text: /「00 通用辅助」里的 2 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。/
+    })
+  )
+
+  // Cancel dismisses confirm without sending
+  await view.press({ type: 'Button', text: '取消' })
+  assert.equal(globalCalls.length, 0)
+  assert.equal(view.find({ type: 'Callout', text: /确认设为全局/ }), null)
+
+  // Turn ON again and confirm -> sends setGlobalCategory(true) and refreshes
+  await view.toggle({ label: '设为全局（服务器上所有项目都安装）' })
+  await view.press({ type: 'Button', text: '确认设为全局' })
+  assert.deepEqual(globalCalls, [{ category: '00 通用辅助', global: true }])
+  assert.equal(listCalls, 2)
+  assert.equal(
+    view.find({ type: 'Switch', label: '设为全局（服务器上所有项目都安装）' })?.props.checked,
+    true
+  )
+  assert.equal(view.find({ type: 'Button', text: '00 通用辅助 (2)' })?.props.icon, 'globe')
+  assert.equal(view.findAll({ type: 'Badge', text: '全局' }).length, 2)
+
+  // Turn OFF -> shows warning confirm for disable
+  await view.toggle({ label: '设为全局（服务器上所有项目都安装）' })
+  assert.equal(globalCalls.length, 1)
+  assert.ok(
+    view.find({
+      type: 'Callout',
+      text: /取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。/
+    })
+  )
+
+  // Confirm OFF -> sends setGlobalCategory(false) and refreshes
+  await view.press({ type: 'Button', text: '确认取消全局' })
+  assert.deepEqual(globalCalls, [
+    { category: '00 通用辅助', global: true },
+    { category: '00 通用辅助', global: false }
+  ])
+  assert.equal(listCalls, 3)
+  assert.equal(
+    view.find({ type: 'Switch', label: '设为全局（服务器上所有项目都安装）' })?.props.checked,
+    false
+  )
+  assert.equal(view.find({ type: 'Badge', text: '全局' }), null)
 })
 
 test('missingFromLibrary section allows disabling leftover links', async () => {
@@ -270,11 +523,9 @@ test('missingFromLibrary section allows disabling leftover links', async () => {
       {
         name: 'old-skill',
         enabled: true,
-        links: {
-          '.claude/skills': { status: 'broken', path: '/srv/w/.claude/skills/old-skill' },
-          '.agents/skills': { status: 'missing', path: '/srv/w/.agents/skills/old-skill' },
-          '.codebuddy/skills': { status: 'missing', path: '/srv/w/.codebuddy/skills/old-skill' }
-        }
+        links: makeProjectLinks('/srv/w', 'old-skill', [], {
+          '.claude/skills': { status: 'broken' }
+        })
       }
     ]
   })
@@ -290,19 +541,16 @@ test('missingFromLibrary section allows disabling leftover links', async () => {
             ok: true,
             command: 'disable',
             workspace: '/srv/w',
-            library: '/home/u/.orca-skill-library',
-            record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha'] },
+            library: LIB,
+            record: { path: '/srv/w/.orca-skills.json', exists: true, version: 2, enabled: { alpha: [...AGENT_IDS] } },
             results: [
               {
                 name: 'old-skill',
                 ok: true,
                 wasEnabled: true,
                 enabled: false,
-                links: {
-                  '.claude/skills': { status: 'missing', action: 'removed', path: '/srv/w/.claude/skills/old-skill' },
-                  '.agents/skills': { status: 'missing', action: 'absent', path: '/srv/w/.agents/skills/old-skill' },
-                  '.codebuddy/skills': { status: 'missing', action: 'absent', path: '/srv/w/.codebuddy/skills/old-skill' }
-                }
+                agents: [],
+                links: makeProjectLinks('/srv/w', 'old-skill', [])
               }
             ],
             errors: []
@@ -338,10 +586,10 @@ test('doctor and fix flow shows issues, runs fix, and refreshes list', async () 
             ok: true,
             command: 'doctor',
             workspace: '/srv/w',
-            library: '/home/u/.orca-skill-library',
+            library: LIB,
             fix: true,
             healthy: true,
-            record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha'] },
+            record: { path: '/srv/w/.orca-skills.json', exists: true, version: 2, enabled: { alpha: [...AGENT_IDS] } },
             issues: [],
             fixed: [
               {
@@ -359,10 +607,10 @@ test('doctor and fix flow shows issues, runs fix, and refreshes list', async () 
           ok: false,
           command: 'doctor',
           workspace: '/srv/w',
-          library: '/home/u/.orca-skill-library',
+          library: LIB,
           fix: false,
           healthy: false,
-          record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha'] },
+          record: { path: '/srv/w/.orca-skills.json', exists: true, version: 2, enabled: { alpha: [...AGENT_IDS] } },
           issues: [
             {
               type: 'missing_link',
@@ -443,6 +691,11 @@ test('renders Chinese hints for each known error code and expandable details for
       expected: /Orca CLI path/
     },
     {
+      code: 'SKILL_IS_GLOBAL',
+      message: 'Skill is managed globally.',
+      expected: /全局分类里的 Skill 已自动安装到所有项目/
+    },
+    {
       code: 'unsupported_workspace',
       message: 'Windows folder not supported',
       output: 'win32 detail line',
@@ -478,7 +731,11 @@ test('renders Chinese hints for each known error code and expandable details for
     view = await mount(panel, { host })
     assert.ok(view.find({ type: 'Callout', text: c.expected }), `missing hint for ${c.code}`)
     if (c.expectDetails) {
-      assert.ok(view.find({ type: 'Collapsible', title: '详细信息' }) || view.find({ type: 'Collapsible', text: /详细信息/ }), `missing details for ${c.code}`)
+      assert.ok(
+        view.find({ type: 'Collapsible', title: '详细信息' }) ||
+          view.find({ type: 'Collapsible', text: /详细信息/ }),
+        `missing details for ${c.code}`
+      )
       await view.toggle({ type: 'Collapsible' })
       const codeView = view.find({ type: 'CodeView' })
       assert.ok(codeView, `missing CodeView for ${c.code}`)
@@ -530,16 +787,14 @@ test('renders category badges without fileCount/count text, hides active filter 
     skills: [
       { ...makeList().skills[0], tags: ['00 通用辅助', '04 网页与界面'], fileCount: 4 },
       { ...makeList().skills[1], tags: ['00 通用辅助'], fileCount: 12 },
-      {
-        ...makeList().skills[2],
-        enabled: false,
+      makeSkillFixture('/srv/w', LIB, 'gamma', {
+        displayName: 'Gamma 工具',
+        agents: [],
         tags: [],
-        links: {
-          '.claude/skills': { status: 'missing', path: '/srv/w/.claude/skills/gamma' },
-          '.agents/skills': { status: 'broken', path: '/srv/w/.agents/skills/gamma' },
-          '.codebuddy/skills': { status: 'missing', path: '/srv/w/.codebuddy/skills/gamma' }
-        }
-      }
+        links: makeProjectLinks('/srv/w', 'gamma', [], {
+          '.agents/skills': { status: 'broken' }
+        })
+      })
     ]
   })
   const host = mockHost({
@@ -556,30 +811,30 @@ test('renders category badges without fileCount/count text, hides active filter 
 
   // Selecting a category narrows cards and hides the matching badge (keeps non-matching badges)
   await view.press({ type: 'Button', text: '00 通用辅助 (2)' })
-  assert.ok(view.find({ type: 'Switch', label: 'Alpha 助手' }))
-  assert.ok(view.find({ type: 'Switch', label: 'beta' }))
-  assert.equal(view.find({ type: 'Switch', label: 'Gamma 工具' }), null)
+  assert.ok(view.find({ type: 'Text', text: 'Alpha 助手' }))
+  assert.ok(view.find({ type: 'Text', text: 'beta' }))
+  assert.equal(view.find({ type: 'Text', text: 'Gamma 工具' }), null)
   assert.equal(view.find({ type: 'Badge', text: '00 通用辅助' }), null)
   assert.ok(view.find({ type: 'Badge', text: '04 网页与界面' }))
   assertCleanCopy(view)
 
   // Selecting a single-match category hides its badge and narrows to 1 skill
   await view.press({ type: 'Button', text: '04 网页与界面 (1)' })
-  assert.ok(view.find({ type: 'Switch', label: 'Alpha 助手' }))
-  assert.equal(view.find({ type: 'Switch', label: 'beta' }), null)
+  assert.ok(view.find({ type: 'Text', text: 'Alpha 助手' }))
+  assert.equal(view.find({ type: 'Text', text: 'beta' }), null)
   assert.equal(view.find({ type: 'Badge', text: '04 网页与界面' }), null)
   assert.ok(view.find({ type: 'Badge', text: '00 通用辅助' }))
 
   // Survives refresh via IconButton
   await view.press({ type: 'IconButton', label: '刷新' })
-  assert.ok(view.find({ type: 'Switch', label: 'Alpha 助手' }))
-  assert.equal(view.find({ type: 'Switch', label: 'beta' }), null)
+  assert.ok(view.find({ type: 'Text', text: 'Alpha 助手' }))
+  assert.equal(view.find({ type: 'Text', text: 'beta' }), null)
   assert.equal(view.find({ type: 'Badge', text: '04 网页与界面' }), null)
 
   // Clicking active tag again clears filter and restores all badges
   await view.press({ type: 'Button', text: '04 网页与界面 (1)' })
-  assert.ok(view.find({ type: 'Switch', label: 'beta' }))
-  assert.ok(view.find({ type: 'Switch', label: 'Gamma 工具' }))
+  assert.ok(view.find({ type: 'Text', text: 'beta' }))
+  assert.ok(view.find({ type: 'Text', text: 'Gamma 工具' }))
   assert.equal(view.findAll({ type: 'Badge', text: '00 通用辅助' }).length, 2)
   assert.equal(view.findAll({ type: 'Badge', text: '04 网页与界面' }).length, 1)
   assertCleanCopy(view)
@@ -609,7 +864,7 @@ test('edit tags normalises Chinese/English commas and spaces, validates rules, a
             ok: true,
             command: 'tags',
             workspace: '/srv/w',
-            library: '/home/u/.orca-skill-library',
+            library: LIB,
             name: 'alpha',
             tags: ['前端', '后端', '工具'],
             errors: []
@@ -629,7 +884,11 @@ test('edit tags normalises Chinese/English commas and spaces, validates rules, a
   assert.equal(sent.length, 0)
 
   // Categories separated by Chinese/English commas; spaces stay inside a category name
-  await view.type({ label: '修改 Alpha 助手 的分类' }, '00 通用辅助，04 网页与界面, 00 通用辅助', { replace: true })
+  await view.type(
+    { label: '修改 Alpha 助手 的分类' },
+    '00 通用辅助，04 网页与界面, 00 通用辅助',
+    { replace: true }
+  )
   await view.press({ type: 'Button', text: '保存' })
 
   assert.deepEqual(sent, [{ name: 'alpha', tags: ['00 通用辅助', '04 网页与界面'] }])
@@ -661,7 +920,7 @@ test('delete flow runs dry-run, shows confirmation, cancels cleanly, or confirms
             ok: true,
             command: 'remove',
             workspace: '/srv/w',
-            library: '/home/u/.orca-skill-library',
+            library: LIB,
             name: 'alpha',
             dryRun,
             workspaces: [
@@ -669,7 +928,7 @@ test('delete flow runs dry-run, shows confirmation, cancels cleanly, or confirms
               { path: '/srv/proj-b', present: true, action: dryRun ? 'would_disable' : 'disabled' },
               { path: '/srv/proj-c', present: false, action: 'not_present' }
             ],
-            trashedTo: dryRun ? null : '/home/u/.orca-skill-library/.trash/alpha-1',
+            trashedTo: dryRun ? null : `${LIB}/.trash/alpha-1`,
             errors: []
           }
         }

@@ -1,4 +1,14 @@
-// Panel <-> worker protocol for Skill Sync. Result shapes follow docs/cli-protocol.md.
+// Panel <-> worker protocol for Skill Sync. Result shapes follow docs/cli-protocol.md
+// and the T7 per-agent / global-category contract.
+
+export const AGENT_IDS = ['claude', 'antigravity', 'codebuddy', 'codex'] as const
+export type AgentId = (typeof AGENT_IDS)[number]
+
+export type AgentDef = {
+  id: AgentId
+  label: string
+  dirs: string[]
+}
 
 export type TargetInfo = {
   workspaceId: string
@@ -22,13 +32,21 @@ export type CliError = { code: string; message: string; name?: string; path?: st
 
 export type LinkInfo = {
   status: 'linked' | 'missing' | 'conflict' | 'broken'
+  mode?: 'symlink' | 'mirror'
+  hardlinked?: boolean
   path: string
   action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error'
   target?: string
   detail?: string
 }
 
-export type SkillRecord = { path: string; exists: boolean; version: number; enabled: string[] }
+export type SkillRecord = {
+  path: string
+  exists: boolean
+  version: number
+  /** v2 maps skill name -> canonical agent ids; v1 (legacy) was string[]. */
+  enabled: Record<string, AgentId[]> | string[]
+}
 
 export type OrcaSkillResult = {
   ok: boolean
@@ -38,20 +56,32 @@ export type OrcaSkillResult = {
   errors: CliError[]
 }
 
+export type SkillItem = {
+  name: string
+  displayName?: string
+  description?: string
+  path: string
+  enabled: boolean
+  agents?: AgentId[]
+  global?: boolean
+  globalLinks?: Record<string, LinkInfo>
+  links: Record<string, LinkInfo>
+  tags?: string[]
+  fileCount?: number
+}
+
 export type ListResult = OrcaSkillResult & {
-  targets: { id: string; dir: string; agents: string[] }[]
+  targets: { id: string; dir: string; agents: string[]; mode?: 'symlink' | 'mirror' }[]
+  agents?: AgentDef[]
+  globalCategories?: string[]
   record: SkillRecord
-  skills: {
+  skills: SkillItem[]
+  missingFromLibrary: {
     name: string
-    displayName?: string
-    description?: string
-    path: string
     enabled: boolean
+    agents?: AgentId[]
     links: Record<string, LinkInfo>
-    tags?: string[]
-    fileCount?: number
   }[]
-  missingFromLibrary: { name: string; enabled: boolean; links: Record<string, LinkInfo> }[]
 }
 
 export type ToggleResult = OrcaSkillResult & {
@@ -60,9 +90,24 @@ export type ToggleResult = OrcaSkillResult & {
     ok: boolean
     enabled: boolean
     wasEnabled?: boolean
+    agents?: AgentId[]
     links: Record<string, LinkInfo>
   }[]
   record: SkillRecord
+}
+
+export type GlobalConflict = { name: string; dir: string }
+
+export type GlobalWorkspaceCleaned = { workspace: string; skills: string[] }
+
+export type GlobalResult = OrcaSkillResult & {
+  command: 'global'
+  action: 'set' | 'sync' | 'status' | string
+  globalCategories: string[]
+  linked: (string | { name: string; dir?: string })[]
+  removed: (string | { name: string; dir?: string })[]
+  conflicts: GlobalConflict[]
+  workspacesCleaned: GlobalWorkspaceCleaned[]
 }
 
 export type DoctorResult = OrcaSkillResult & {
@@ -140,6 +185,14 @@ declare module 'orca' {
     'skills.list': { input: undefined; output: SkillsResponse<ListResult> }
     'skills.enable': { input: { names: string[] }; output: SkillsResponse<ToggleResult> }
     'skills.disable': { input: { names: string[] }; output: SkillsResponse<ToggleResult> }
+    'skills.setAgents': {
+      input: { name: string; agents: AgentId[] }
+      output: SkillsResponse<ToggleResult>
+    }
+    'skills.setGlobalCategory': {
+      input: { category: string; global: boolean }
+      output: SkillsResponse<GlobalResult>
+    }
     'skills.doctor': { input: { fix?: boolean } | undefined; output: SkillsResponse<DoctorResult> }
     'skills.setTags': { input: { name: string; tags: string[] }; output: SkillsResponse<TagsResult> }
     'skills.remove': { input: { name: string; dryRun?: boolean }; output: SkillsResponse<RemoveResult> }

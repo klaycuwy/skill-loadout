@@ -3,20 +3,23 @@
 
 import { SkillSyncError } from './errors'
 import { outputTail, runInWorkspace, type RemoteTarget, type RunOptions } from './remote'
-import type { OrcaSkillResult } from './protocol'
+import { AGENT_IDS, type AgentId, type OrcaSkillResult } from './protocol'
 import { createNonce, hasControlCharacters, posixSingleQuote } from './shell'
 
 export const DEFAULT_SERVER_CLI = '~/.orca-skill-library/bin/orca-skill'
 // A conservative cap: the command is one CLI argument and one shell line.
 const MAX_COMMAND_CHARS = 3500
 const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const AGENT_ID_SET = new Set<string>(AGENT_IDS)
 
 export type SkillCommand =
   | { subcommand: 'list' }
-  | { subcommand: 'enable' | 'disable'; names: readonly string[] }
+  | { subcommand: 'enable'; names: readonly string[]; agents?: readonly AgentId[] }
+  | { subcommand: 'disable'; names: readonly string[] }
   | { subcommand: 'doctor'; fix?: boolean }
   | { subcommand: 'tags'; name: string; tags: readonly string[] }
   | { subcommand: 'remove'; name: string; dryRun?: boolean }
+  | { subcommand: 'global'; action: 'set'; category: string; global: boolean }
 
 export type BuildOptions = {
   workspacePath: string
@@ -51,22 +54,47 @@ export function validateSkillNames(names: unknown): string[] {
   return [...new Set(names as string[])]
 }
 
+export function validateAgentIds(agents: unknown): AgentId[] {
+  if (!Array.isArray(agents)) {
+    throw new SkillSyncError('invalid_agent', 'Agents must be an array of agent ids.')
+  }
+  const seen = new Set<AgentId>()
+  for (const agent of agents) {
+    if (typeof agent !== 'string' || !AGENT_ID_SET.has(agent)) {
+      throw new SkillSyncError('invalid_agent', `Invalid agent id: ${JSON.stringify(agent)}`)
+    }
+    seen.add(agent as AgentId)
+  }
+  return AGENT_IDS.filter((id) => seen.has(id))
+}
+
+export function validateCategory(category: unknown): string {
+  if (typeof category !== 'string') {
+    throw new SkillSyncError('invalid_tag', `Invalid tag: ${JSON.stringify(category)}`)
+  }
+  if (category.length < 1 || Array.from(category).length > 32 || category.trim().length === 0) {
+    throw new SkillSyncError(
+      'invalid_tag',
+      `Tag must be 1–32 non-empty characters: ${JSON.stringify(category)}`
+    )
+  }
+  if (/[,\r\n]/.test(category) || hasControlCharacters(category)) {
+    throw new SkillSyncError(
+      'invalid_tag',
+      `Tag cannot contain commas or newlines: ${JSON.stringify(category)}`
+    )
+  }
+  return category
+}
+
 export function validateTags(tags: unknown): string[] {
   if (!Array.isArray(tags)) {
     throw new SkillSyncError('invalid_tag', 'Tags must be an array of strings.')
   }
   const normalized: string[] = []
   for (const tag of tags) {
-    if (typeof tag !== 'string') {
-      throw new SkillSyncError('invalid_tag', `Invalid tag: ${JSON.stringify(tag)}`)
-    }
-    if (tag.length < 1 || tag.length > 32 || tag.trim().length === 0) {
-      throw new SkillSyncError('invalid_tag', `Tag must be 1–32 non-empty characters: ${JSON.stringify(tag)}`)
-    }
-    if (/[,\r\n]/.test(tag) || hasControlCharacters(tag)) {
-      throw new SkillSyncError('invalid_tag', `Tag cannot contain commas or newlines: ${JSON.stringify(tag)}`)
-    }
-    if (!normalized.includes(tag)) normalized.push(tag)
+    const valid = validateCategory(tag)
+    if (!normalized.includes(valid)) normalized.push(valid)
   }
   if (normalized.length > 20) {
     throw new SkillSyncError('invalid_tag', 'At most 20 tags are allowed per skill.')
@@ -91,8 +119,16 @@ export function serverCliWord(serverCliPath: string | undefined): string {
 
 export function buildSkillCommand(command: SkillCommand, options: BuildOptions): string {
   const words = [serverCliWord(options.serverCliPath), command.subcommand]
+  if (command.subcommand === 'global') words.push(command.action)
   if (command.subcommand === 'doctor' && command.fix) words.push('--fix')
   if (command.subcommand === 'remove' && command.dryRun) words.push('--dry-run')
+  if (command.subcommand === 'enable' && command.agents !== undefined) {
+    const validated = validateAgentIds(command.agents)
+    if (validated.length === 0) {
+      throw new SkillSyncError('invalid_agent', 'Give at least one agent id for enable.')
+    }
+    words.push('--agents', quoteValue(validated.join(',')))
+  }
   words.push('--workspace', quoteValue(options.workspacePath), '--frame', quoteValue(options.nonce))
   if (options.libraryPath) words.push('--library', quoteValue(options.libraryPath))
   if (command.subcommand === 'enable' || command.subcommand === 'disable') {
@@ -101,6 +137,12 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
     words.push('--', quoteValue(validateSkillName(command.name)), ...validateTags(command.tags).map(quoteValue))
   } else if (command.subcommand === 'remove') {
     words.push('--', quoteValue(validateSkillName(command.name)))
+  } else if (command.subcommand === 'global') {
+    words.push(
+      '--',
+      quoteValue(validateCategory(command.category)),
+      quoteValue(command.global ? 'on' : 'off')
+    )
   }
   const text = words.join(' ')
   if (text.length > MAX_COMMAND_CHARS) {

@@ -1,5 +1,11 @@
 // Scenarios for `orca plugin check`. Requests are stubbed so no `orca` process is started.
 import { defineCheck } from 'orca/testing'
+import {
+  makeGlobalLinks,
+  makeListResultFixture,
+  makeProjectLinks,
+  makeSkillFixture
+} from './fakeOrca'
 import type { ListResult, TargetInfo } from './protocol'
 
 const target: TargetInfo = {
@@ -11,69 +17,77 @@ const target: TargetInfo = {
   environmentName: '100.119.10.86'
 }
 
-const targets = [
-  { id: 'claude', dir: '.claude/skills', agents: ['Claude Code'] },
-  { id: 'agents', dir: '.agents/skills', agents: ['Codex', 'Antigravity'] },
-  { id: 'codebuddy', dir: '.codebuddy/skills', agents: ['CodeBuddy'] }
-]
+const LIB = '/home/klaycuwy/.orca-skill-library'
 
-const readyList: ListResult = {
-  ok: true,
-  command: 'list',
-  workspace: target.path,
-  library: '/home/klaycuwy/.orca-skill-library',
-  targets,
-  record: {
-    path: `${target.path}/.orca-skills.json`,
-    exists: true,
-    version: 1,
-    enabled: ['code-review', 'orca-sync']
-  },
-  skills: [
-    {
-      name: 'code-review',
+const readyList: ListResult = makeListResultFixture(
+  target.path,
+  LIB,
+  [
+    makeSkillFixture(target.path, LIB, 'code-review', {
       displayName: '代码审查助手',
       description: '在提交前自动检查代码质量、边界条件与潜在安全问题。',
-      path: '/home/klaycuwy/.orca-skill-library/skills/code-review',
-      enabled: true,
       tags: ['代码审查', '常用'],
       fileCount: 4,
-      links: {
-        '.claude/skills': { status: 'linked', path: `${target.path}/.claude/skills/code-review` },
-        '.agents/skills': { status: 'linked', path: `${target.path}/.agents/skills/code-review` },
-        '.codebuddy/skills': { status: 'linked', path: `${target.path}/.codebuddy/skills/code-review` }
-      }
-    },
-    {
-      name: 'api-docs',
+      agents: ['claude', 'antigravity', 'codebuddy', 'codex']
+    }),
+    makeSkillFixture(target.path, LIB, 'api-docs', {
       displayName: 'API 文档生成',
       description: '根据路由和类型定义生成简洁的接口文档。',
-      path: '/home/klaycuwy/.orca-skill-library/skills/api-docs',
-      enabled: false,
       tags: ['文档', '常用'],
       fileCount: 2,
-      links: {
-        '.claude/skills': { status: 'missing', path: `${target.path}/.claude/skills/api-docs` },
-        '.agents/skills': { status: 'missing', path: `${target.path}/.agents/skills/api-docs` },
-        '.codebuddy/skills': { status: 'missing', path: `${target.path}/.codebuddy/skills/api-docs` }
-      }
-    },
-    {
-      name: 'orca-sync',
+      agents: ['claude', 'antigravity']
+    }),
+    makeSkillFixture(target.path, LIB, 'orca-sync', {
       displayName: '同步冲突示例',
       description: '演示目录存在同名文件夹时的冲突提示。',
-      path: '/home/klaycuwy/.orca-skill-library/skills/orca-sync',
-      enabled: true,
-      links: {
-        '.claude/skills': { status: 'linked', path: `${target.path}/.claude/skills/orca-sync` },
-        '.agents/skills': { status: 'broken', path: `${target.path}/.agents/skills/orca-sync` },
-        '.codebuddy/skills': { status: 'conflict', path: `${target.path}/.codebuddy/skills/orca-sync` }
-      }
-    }
+      tags: ['文档'],
+      agents: ['claude', 'antigravity', 'codebuddy', 'codex'],
+      links: makeProjectLinks(target.path, 'orca-sync', ['claude', 'antigravity', 'codebuddy', 'codex'], {
+        '.agents/skills': { status: 'broken' },
+        '.codebuddy/skills': { status: 'conflict' }
+      })
+    }),
+    makeSkillFixture(target.path, LIB, 'writing-helper', {
+      displayName: '写作润色助手',
+      description: '全局分类中的通用辅助技能，自动安装到所有项目。',
+      tags: ['00 通用辅助'],
+      global: true
+    }),
+    makeSkillFixture(target.path, LIB, 'prompt-craft', {
+      displayName: '提示词优化',
+      description: '演示全局安装遇到同名目录冲突时的提示。',
+      tags: ['00 通用辅助'],
+      global: true,
+      globalLinks: makeGlobalLinks('prompt-craft', true, {
+        '~/.claude/skills': { status: 'conflict', detail: 'existing directory' }
+      })
+    })
   ],
-  missingFromLibrary: [],
-  errors: []
-}
+  { globalCategories: ['00 通用辅助'] }
+)
+
+const perAgentList: ListResult = makeListResultFixture(target.path, LIB, [
+  makeSkillFixture(target.path, LIB, 'claude-only', {
+    displayName: '仅 Claude 启用',
+    description: '只安装到 .claude/skills。',
+    agents: ['claude']
+  }),
+  makeSkillFixture(target.path, LIB, 'antigravity-only', {
+    displayName: '仅 Antigravity 启用',
+    description: '只安装到 .agent/skills。',
+    agents: ['antigravity']
+  }),
+  makeSkillFixture(target.path, LIB, 'codex-coupled', {
+    displayName: 'Codex 与 Antigravity 联动',
+    description: '同时启用 Codex 和 Antigravity（共用 .agents/skills）。',
+    agents: ['antigravity', 'codex']
+  }),
+  makeSkillFixture(target.path, LIB, 'not-enabled', {
+    displayName: '未安装任何 Agent',
+    description: '所有 Agent 按钮均为关闭态。',
+    agents: []
+  })
+])
 
 export default defineCheck({
   ready: {
@@ -93,12 +107,38 @@ export default defineCheck({
       })
     }
   },
+  perAgent: {
+    requests: {
+      'skills.list': () => ({ ok: true, target, result: perAgentList })
+    }
+  },
+  globalCategory: {
+    persisted: {
+      plugin: {
+        previewSelectedTag: '00 通用辅助'
+      }
+    },
+    requests: {
+      'skills.list': () => ({ ok: true, target, result: readyList })
+    }
+  },
+  globalConfirm: {
+    persisted: {
+      plugin: {
+        previewSelectedTag: '文档',
+        previewGlobalConfirm: { category: '文档', targetGlobal: true }
+      }
+    },
+    requests: {
+      'skills.list': () => ({ ok: true, target, result: readyList })
+    }
+  },
   emptyLibrary: {
     requests: {
       'skills.list': () => ({
         ok: true,
         target,
-        result: { ...readyList, skills: [], missingFromLibrary: [] }
+        result: makeListResultFixture(target.path, LIB, [])
       })
     }
   },
@@ -141,7 +181,7 @@ export default defineCheck({
             ok: true,
             command: 'remove',
             workspace: target.path,
-            library: '/home/klaycuwy/.orca-skill-library',
+            library: LIB,
             name: 'code-review',
             dryRun: true,
             workspaces: [

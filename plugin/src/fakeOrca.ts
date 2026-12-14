@@ -1,7 +1,16 @@
 // Test double for the local `orca` CLI: a CliRunner that plays `environment list` and
-// `terminal create/read/close` with scripted terminal output.
+// `terminal create/read/close` with scripted terminal output, plus shared v2 protocol fixtures.
 
 import type { CliRunner } from './orcaCli'
+import {
+  AGENT_IDS,
+  type AgentDef,
+  type AgentId,
+  type GlobalResult,
+  type LinkInfo,
+  type ListResult,
+  type SkillItem
+} from './protocol'
 
 export type ReadStep = {
   tail: string[]
@@ -26,6 +35,141 @@ export type FakeOrca = {
   commands: string[]
   closed: string[]
   verbs(): string[]
+}
+
+export const TARGETS_V2: ListResult['targets'] = [
+  { id: 'claude', dir: '.claude/skills', mode: 'symlink', agents: ['Claude Code'] },
+  { id: 'agents', dir: '.agents/skills', mode: 'mirror', agents: ['Codex', 'Antigravity'] },
+  { id: 'agent', dir: '.agent/skills', mode: 'mirror', agents: ['Antigravity'] },
+  { id: 'codebuddy', dir: '.codebuddy/skills', mode: 'symlink', agents: ['CodeBuddy'] }
+]
+
+export const AGENTS_V2: AgentDef[] = [
+  { id: 'claude', label: 'Claude', dirs: ['.claude/skills'] },
+  { id: 'antigravity', label: 'Antigravity', dirs: ['.agent/skills', '.agents/skills'] },
+  { id: 'codebuddy', label: 'CodeBuddy', dirs: ['.codebuddy/skills'] },
+  { id: 'codex', label: 'Codex', dirs: ['.agents/skills'] }
+]
+
+export function makeProjectLinks(
+  workspace: string,
+  name: string,
+  agents: readonly AgentId[],
+  overrides: Partial<Record<string, Partial<LinkInfo>>> = {}
+): Record<string, LinkInfo> {
+  const active = new Set<AgentId>(agents)
+  if (active.has('codex')) active.add('antigravity')
+  const linkedDirs = new Set<string>()
+  if (active.has('claude')) linkedDirs.add('.claude/skills')
+  if (active.has('codebuddy')) linkedDirs.add('.codebuddy/skills')
+  if (active.has('codex')) linkedDirs.add('.agents/skills')
+  else if (active.has('antigravity')) linkedDirs.add('.agent/skills')
+
+  const links: Record<string, LinkInfo> = {}
+  for (const target of TARGETS_V2) {
+    links[target.dir] = {
+      status: linkedDirs.has(target.dir) ? 'linked' : 'missing',
+      mode: target.mode,
+      path: `${workspace}/${target.dir}/${name}`,
+      ...overrides[target.dir]
+    }
+  }
+  return links
+}
+
+export function makeGlobalLinks(
+  name: string,
+  isGlobal: boolean,
+  overrides: Partial<Record<string, Partial<LinkInfo>>> = {}
+): Record<string, LinkInfo> {
+  const defs = [
+    { dir: '~/.claude/skills', mode: 'symlink' as const },
+    { dir: '~/.codebuddy/skills', mode: 'symlink' as const },
+    { dir: '~/.agents/skills', mode: 'mirror' as const }
+  ]
+  const links: Record<string, LinkInfo> = {}
+  for (const def of defs) {
+    links[def.dir] = {
+      status: isGlobal ? 'linked' : 'missing',
+      mode: def.mode,
+      path: `${def.dir}/${name}`,
+      ...overrides[def.dir]
+    }
+  }
+  return links
+}
+
+export function makeSkillFixture(
+  workspace: string,
+  library: string,
+  name: string,
+  overrides: Partial<SkillItem> = {}
+): SkillItem {
+  const isGlobal = overrides.global === true
+  const agents = isGlobal ? [] : (overrides.agents ?? [])
+  return {
+    name,
+    path: `${library}/skills/${name}`,
+    enabled: agents.length > 0,
+    agents,
+    global: isGlobal,
+    globalLinks: overrides.globalLinks ?? makeGlobalLinks(name, isGlobal),
+    links: overrides.links ?? makeProjectLinks(workspace, name, agents),
+    ...overrides
+  }
+}
+
+export function makeListResultFixture(
+  workspace: string,
+  library: string,
+  skills: SkillItem[],
+  overrides: Partial<ListResult> = {}
+): ListResult {
+  const enabledMap: Record<string, AgentId[]> = {}
+  for (const s of skills) {
+    const ids = AGENT_IDS.filter((id) => (s.agents ?? []).includes(id))
+    if (!s.global && ids.length > 0) enabledMap[s.name] = ids
+  }
+  return {
+    ok: true,
+    command: 'list',
+    workspace,
+    library,
+    targets: TARGETS_V2,
+    agents: AGENTS_V2,
+    globalCategories: [],
+    record: {
+      path: `${workspace}/.orca-skills.json`,
+      exists: true,
+      version: 2,
+      enabled: enabledMap
+    },
+    skills,
+    missingFromLibrary: [],
+    errors: [],
+    ...overrides
+  }
+}
+
+export function makeGlobalResultFixture(
+  workspace: string,
+  library: string,
+  overrides: Partial<GlobalResult> = {}
+): GlobalResult {
+  return {
+    ok: true,
+    command: 'global',
+    action: 'set',
+    workspace,
+    library,
+    globalCategories: [],
+    linked: [],
+    removed: [],
+    conflicts: [],
+    workspacesCleaned: [],
+    errors: [],
+    ...overrides
+  }
 }
 
 export function flag(args: readonly string[], name: string): string | undefined {

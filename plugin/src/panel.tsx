@@ -25,27 +25,39 @@ import {
   type HostError,
   type PanelContext
 } from 'orca'
-import type {
-  CheckUpdateResult,
-  DoctorResult,
-  ListResult,
-  OrcaSkillResult,
-  PluginActionResponse,
-  RemoveResult,
-  SkillError,
-  SkillsResponse,
-  TargetInfo,
-  UpdateCommit,
-  UpdateResult
+import {
+  AGENT_IDS,
+  type AgentId,
+  type CheckUpdateResult,
+  type DoctorResult,
+  type GlobalResult,
+  type ListResult,
+  type OrcaSkillResult,
+  type PluginActionResponse,
+  type RemoveResult,
+  type SkillError,
+  type SkillsResponse,
+  type TargetInfo,
+  type ToggleResult,
+  type UpdateCommit,
+  type UpdateResult
 } from './protocol'
 import {
   collectTagCounts,
+  computeNextAgents,
+  COUPLED_CODEX_ANTIGRAVITY_HINT,
+  DEFAULT_AGENTS,
   formatDoctorIssue,
+  formatGlobalEnableConfirm,
   formatRemoveConfirm,
   formatSkillError,
   formatTargetLine,
   formatToggleConflict,
+  GLOBAL_DISABLE_CONFIRM,
+  GLOBAL_INSTALLED_TEXT,
+  GLOBAL_SWITCH_LABEL,
   parseTagInput,
+  summarizeGlobalLinks,
   summarizeMissingEntry,
   summarizeSkillStatus,
   tagTone,
@@ -61,6 +73,14 @@ const errorAtom = atom<SkillError | null>(null)
 const doctorAtom = atom<DoctorResult | null>(null)
 const skillNoticesAtom = atom<Record<string, string>>({})
 const selectedTagAtom = atom<string | null>(null)
+const previewSelectedTagAtom = atom<string | null>('previewSelectedTag', null, { persist: 'plugin' })
+const pendingGlobalConfirmAtom = atom<{ category: string; targetGlobal: boolean } | null>(null)
+const previewGlobalConfirmAtom = atom<{ category: string; targetGlobal: boolean } | null>(
+  'previewGlobalConfirm',
+  null,
+  { persist: 'plugin' }
+)
+const coupledHintAtom = atom<{ shown: boolean; skill: string | null }>({ shown: false, skill: null })
 const editingTagsAtom = atom<{ name: string; input: string; error: string | null } | null>(null)
 const pendingDeleteAtom = atom<{ name: string; preview: RemoveResult } | null>(null)
 const previewPendingDeleteAtom = atom<{ name: string; preview: RemoveResult } | null>(
@@ -135,6 +155,8 @@ async function refreshList(): Promise<void> {
   set(errorAtom, null)
   set(doctorAtom, null)
   set(skillNoticesAtom, {})
+  set(pendingGlobalConfirmAtom, null)
+  update(coupledHintAtom, (prev) => (prev.skill ? { ...prev, skill: null } : prev))
   try {
     await fetchList(signal)
   } finally {
@@ -148,22 +170,31 @@ async function refreshList(): Promise<void> {
   }
 }
 
-async function toggleSkill(name: string, nextEnabled: boolean): Promise<void> {
+function selectTag(tag: string | null): void {
+  set(selectedTagAtom, tag)
+  set(pendingGlobalConfirmAtom, null)
+}
+
+async function setSkillAgents(
+  name: string,
+  nextAgents: AgentId[],
+  coupled: boolean
+): Promise<void> {
   if (read(busyAtom)) return
   const signal = panelSignal
   set(busyAtom, true)
   set(pendingSkillAtom, name)
   set(errorAtom, null)
 
-  let response: SkillsResponse<Awaited<ReturnType<typeof plugin.request<'skills.enable'>>>>
+  let response: SkillsResponse<ToggleResult>
   try {
     response = await plugin.request(
-      nextEnabled ? 'skills.enable' : 'skills.disable',
-      { names: [name] },
+      'skills.setAgents',
+      { name, agents: nextAgents },
       { signal, timeoutMs: 60_000 }
     )
   } catch (err) {
-    response = failure(err)
+    response = failure<ToggleResult>(err)
   }
   if (signal?.aborted) return
 
@@ -175,11 +206,14 @@ async function toggleSkill(name: string, nextEnabled: boolean): Promise<void> {
   if (response.result && currentList) {
     const updated = response.result.results.find((r) => r.name === name)
     if (updated) {
+      const updatedAgents = updated.agents ?? (updated.enabled ? nextAgents : [])
       set(listAtom, {
         ...currentList,
         record: response.result.record,
         skills: currentList.skills.map((s) =>
-          s.name === name ? { ...s, enabled: updated.enabled, links: updated.links } : s
+          s.name === name
+            ? { ...s, enabled: updated.enabled, agents: updatedAgents, links: updated.links }
+            : s
         )
       })
       const conflictNote = formatToggleConflict(updated, currentList.targets, response.result.errors)
@@ -190,6 +224,12 @@ async function toggleSkill(name: string, nextEnabled: boolean): Promise<void> {
         return next
       })
     }
+    update(coupledHintAtom, (prev) => {
+      if (coupled && !prev.shown) {
+        return { shown: true, skill: name }
+      }
+      return prev.skill ? { ...prev, skill: null } : prev
+    })
     if (response.error && response.error.code !== 'LINK_CONFLICT') {
       set(errorAtom, response.error)
     }
@@ -198,6 +238,49 @@ async function toggleSkill(name: string, nextEnabled: boolean): Promise<void> {
   }
 
   set(pendingSkillAtom, null)
+  set(busyAtom, false)
+  if (queuedRefresh) {
+    queuedRefresh = false
+    void refreshList()
+  }
+}
+
+async function confirmGlobalCategory(category: string, targetGlobal: boolean): Promise<void> {
+  if (read(busyAtom)) return
+  const signal = panelSignal
+  set(busyAtom, true)
+  set(errorAtom, null)
+
+  let response: SkillsResponse<GlobalResult>
+  try {
+    response = await plugin.request(
+      'skills.setGlobalCategory',
+      { category, global: targetGlobal },
+      { signal, timeoutMs: 60_000 }
+    )
+  } catch (err) {
+    response = failure<GlobalResult>(err)
+  }
+  if (signal?.aborted) return
+
+  if (response.target !== undefined) {
+    set(targetAtom, response.target)
+  }
+
+  set(pendingGlobalConfirmAtom, null)
+  if (response.ok) {
+    await fetchList(signal)
+    if (signal?.aborted) return
+  } else if (response.result) {
+    await fetchList(signal)
+    if (signal?.aborted) return
+    if (response.error && response.error.code !== 'LINK_CONFLICT') {
+      set(errorAtom, response.error)
+    }
+  } else if (response.error) {
+    set(errorAtom, response.error)
+  }
+
   set(busyAtom, false)
   if (queuedRefresh) {
     queuedRefresh = false
@@ -603,13 +686,20 @@ export default function Panel() {
   const error = read(errorAtom)
   const doctor = read(doctorAtom)
   const notices = read(skillNoticesAtom)
-  const selectedTag = read(selectedTagAtom)
+  const selectedTag = read(selectedTagAtom) ?? read(previewSelectedTagAtom)
+  const pendingGlobalConfirm = read(pendingGlobalConfirmAtom) ?? read(previewGlobalConfirmAtom)
+  const coupledHint = read(coupledHintAtom)
   const editingTags = read(editingTagsAtom)
   const pendingDelete = read(pendingDeleteAtom) ?? read(previewPendingDeleteAtom)
   const updateCheck = read(updateCheckAtom)
   const updateBusy = read(updateBusyAtom)
   const updateState = read(updateStateAtom)
+
   const targets = list?.targets ?? []
+  const agents = DEFAULT_AGENTS.map((def) => list?.agents?.find((a) => a.id === def.id) ?? def)
+  const globalCategories = list?.globalCategories ?? []
+  const globalCategorySet = new Set(globalCategories)
+  const selectedIsGlobal = selectedTag !== null && globalCategorySet.has(selectedTag)
   const tagCounts = list ? collectTagCounts(list.skills) : []
   const filteredSkills = list
     ? selectedTag
@@ -671,63 +761,200 @@ export default function Panel() {
         ) : (
           <Stack gap="sm">
             {tagCounts.length > 0 || selectedTag !== null ? (
-              <Row gap="xs" align="center" wrap>
-                <Button
-                  size="xs"
-                  variant={selectedTag === null ? 'solid' : 'ghost'}
-                  tone={selectedTag === null ? 'accent' : 'neutral'}
-                  onPress={() => set(selectedTagAtom, null)}
-                >
-                  全部
-                </Button>
-                {tagCounts.map(({ tag, count }) => {
-                  const active = selectedTag === tag
-                  return (
-                    <Button
-                      key={tag}
-                      size="xs"
-                      variant={active ? 'solid' : 'ghost'}
-                      tone={active ? 'accent' : 'neutral'}
-                      onPress={() => set(selectedTagAtom, active ? null : tag)}
-                    >
-                      {`${tag} (${count})`}
-                    </Button>
-                  )
-                })}
-              </Row>
+              <Stack gap="xs">
+                <Row gap="xs" align="center" wrap>
+                  <Button
+                    size="xs"
+                    variant={selectedTag === null ? 'solid' : 'ghost'}
+                    tone={selectedTag === null ? 'accent' : 'neutral'}
+                    onPress={() => selectTag(null)}
+                  >
+                    全部
+                  </Button>
+                  {tagCounts.map(({ tag, count }) => {
+                    const active = selectedTag === tag
+                    const isGlobalCategory = globalCategorySet.has(tag)
+                    return (
+                      <Button
+                        key={tag}
+                        size="xs"
+                        icon={isGlobalCategory ? 'globe' : undefined}
+                        variant={active ? 'solid' : 'ghost'}
+                        tone={active ? 'accent' : 'neutral'}
+                        onPress={() => selectTag(active ? null : tag)}
+                      >
+                        {`${tag} (${count})`}
+                      </Button>
+                    )
+                  })}
+                </Row>
+
+                {selectedTag !== null ? (
+                  <Switch
+                    label={GLOBAL_SWITCH_LABEL}
+                    checked={selectedIsGlobal}
+                    disabled={isBusy}
+                    onChange={(next) =>
+                      set(pendingGlobalConfirmAtom, { category: selectedTag, targetGlobal: next })
+                    }
+                  />
+                ) : null}
+
+                {selectedTag !== null &&
+                pendingGlobalConfirm &&
+                pendingGlobalConfirm.category === selectedTag ? (
+                  <Callout
+                    tone="warning"
+                    title={pendingGlobalConfirm.targetGlobal ? '确认设为全局' : '确认取消全局'}
+                  >
+                    <Stack gap="xs">
+                      <Text size="xs">
+                        {pendingGlobalConfirm.targetGlobal
+                          ? formatGlobalEnableConfirm(selectedTag, filteredSkills.length)
+                          : GLOBAL_DISABLE_CONFIRM}
+                      </Text>
+                      <Row gap="xs">
+                        <Button
+                          size="xs"
+                          variant="solid"
+                          tone={pendingGlobalConfirm.targetGlobal ? 'accent' : 'warning'}
+                          disabled={isBusy}
+                          onPress={() =>
+                            void confirmGlobalCategory(
+                              pendingGlobalConfirm.category,
+                              pendingGlobalConfirm.targetGlobal
+                            )
+                          }
+                        >
+                          {pendingGlobalConfirm.targetGlobal ? '确认设为全局' : '确认取消全局'}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={isBusy}
+                          onPress={() => set(pendingGlobalConfirmAtom, null)}
+                        >
+                          取消
+                        </Button>
+                      </Row>
+                    </Stack>
+                  </Callout>
+                ) : null}
+              </Stack>
             ) : null}
 
             <Stack gap="xs">
               {filteredSkills.map((skill) => {
                 const title = skill.displayName || skill.name
-                const status = summarizeSkillStatus(skill.enabled, skill.links, targets)
+                const isGlobal = skill.global === true
+                const activeAgents: AgentId[] = isGlobal
+                  ? []
+                  : (skill.agents ?? (skill.enabled ? [...AGENT_IDS] : []))
+                const allAgentsOn = !isGlobal && AGENT_IDS.every((id) => activeAgents.includes(id))
+                const status = isGlobal
+                  ? summarizeGlobalLinks(skill.globalLinks)
+                  : summarizeSkillStatus(activeAgents, skill.links, targets)
                 const visibleTags = (skill.tags ?? []).filter((tag) => tag !== selectedTag)
                 const hasMeta = visibleTags.length > 0 || status !== null
                 const notice = notices[skill.name]
+                const showCoupledHint = !isGlobal && coupledHint.skill === skill.name
                 const rowDisabled = isBusy || pendingSkill === skill.name
                 const isEditing = editingTags?.name === skill.name
                 const isConfirmingDelete = pendingDelete?.name === skill.name
                 return (
-                  <Box
-                    key={skill.name}
-                    padding="sm"
-                    border
-                    radius="md"
-                    background="card"
-                    gap="xs"
-                  >
-                    <Switch
-                      label={title}
-                      checked={skill.enabled}
-                      disabled={rowDisabled}
-                      onChange={(next) => void toggleSkill(skill.name, next)}
-                    />
-                    {skill.description ? (
-                      <Text size="sm" muted truncate>
-                        {truncateDescription(skill.description)}
-                      </Text>
-                    ) : null}
-                    <Row justify={hasMeta ? 'between' : 'end'} align="center" gap="xs">
+                  <Stack key={skill.name} gap="xs">
+                    <Box
+                      padding="sm"
+                      border
+                      radius="md"
+                      background="card"
+                      gap="xs"
+                    >
+                      <Row justify="between" align="center" gap="xs">
+                        <Text weight="semibold" truncate>
+                          {title}
+                        </Text>
+                        {isGlobal ? (
+                          <Badge tone="accent">全局</Badge>
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant={allAgentsOn ? 'solid' : 'ghost'}
+                            tone={allAgentsOn ? 'accent' : 'neutral'}
+                            tooltip={allAgentsOn ? '全部取消' : '给所有 Agent 安装'}
+                            disabled={rowDisabled}
+                            onPress={() =>
+                              void setSkillAgents(
+                                skill.name,
+                                allAgentsOn ? [] : [...AGENT_IDS],
+                                false
+                              )
+                            }
+                          >
+                            全部
+                          </Button>
+                        )}
+                      </Row>
+
+                      {skill.description ? (
+                        <Text size="sm" muted truncate>
+                          {truncateDescription(skill.description)}
+                        </Text>
+                      ) : null}
+
+                      <Row justify="between" align="center" gap="xs" wrap>
+                        {isGlobal ? (
+                          <Text size="xs" muted>
+                            {GLOBAL_INSTALLED_TEXT}
+                          </Text>
+                        ) : (
+                          <Row gap="xs" align="center" wrap>
+                            {agents.map((agent) => {
+                              const on = activeAgents.includes(agent.id)
+                              return (
+                                <Button
+                                  key={agent.id}
+                                  size="xs"
+                                  variant={on ? 'solid' : 'ghost'}
+                                  tone={on ? 'accent' : 'neutral'}
+                                  tooltip={on ? `从 ${agent.label} 移除` : `安装到 ${agent.label}`}
+                                  disabled={rowDisabled}
+                                  onPress={() => {
+                                    const { next, coupled } = computeNextAgents(
+                                      activeAgents,
+                                      agent.id
+                                    )
+                                    void setSkillAgents(skill.name, next, coupled)
+                                  }}
+                                >
+                                  {agent.label}
+                                </Button>
+                              )
+                            })}
+                          </Row>
+                        )}
+                        <Row gap="xs" align="center">
+                          <IconButton
+                            icon="edit"
+                            label="改分类"
+                            tooltip="改分类"
+                            variant="ghost"
+                            size="xs"
+                            disabled={rowDisabled}
+                            onPress={() => openTagEditor(skill.name, skill.tags ?? [])}
+                          />
+                          <IconButton
+                            icon="delete"
+                            label="删除"
+                            tooltip="删除"
+                            variant="ghost"
+                            size="xs"
+                            disabled={rowDisabled}
+                            onPress={() => void startDelete(skill.name)}
+                          />
+                        </Row>
+                      </Row>
+
                       {hasMeta ? (
                         <Row gap="xs" align="center" wrap>
                           {visibleTags.map((tag) => (
@@ -742,98 +969,87 @@ export default function Panel() {
                           ) : null}
                         </Row>
                       ) : null}
-                      <Row gap="xs" align="center">
-                        <IconButton
-                          icon="edit"
-                          label="改分类"
-                          tooltip="改分类"
-                          variant="ghost"
-                          size="xs"
-                          disabled={rowDisabled}
-                          onPress={() => openTagEditor(skill.name, skill.tags ?? [])}
-                        />
-                        <IconButton
-                          icon="delete"
-                          label="删除"
-                          tooltip="删除"
-                          variant="ghost"
-                          size="xs"
-                          disabled={rowDisabled}
-                          onPress={() => void startDelete(skill.name)}
-                        />
-                      </Row>
-                    </Row>
-                    {isEditing && editingTags ? (
-                      <Stack gap="xs">
-                        <Input
-                          label={`修改 ${title} 的分类`}
-                          labelHidden
-                          value={editingTags.input}
-                          placeholder="分类名，例如：04 网页与界面（多个用逗号分隔）"
-                          disabled={isBusy}
-                          onChange={(val) => updateTagInput(val)}
-                          onSubmit={() => void saveTags(skill.name)}
-                        />
-                        {editingTags.error ? (
-                          <Text size="xs" tone="danger">
-                            {editingTags.error}
-                          </Text>
-                        ) : null}
-                        <Row gap="xs">
-                          <Button
-                            size="xs"
-                            variant="solid"
-                            tone="accent"
-                            disabled={isBusy}
-                            onPress={() => void saveTags(skill.name)}
-                          >
-                            保存
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={isBusy}
-                            onPress={cancelTagEditor}
-                          >
-                            取消
-                          </Button>
-                        </Row>
-                      </Stack>
-                    ) : null}
-                    {isConfirmingDelete && pendingDelete ? (
-                      <Callout tone="warning" title="确认删除">
+
+                      {isEditing && editingTags ? (
                         <Stack gap="xs">
-                          <Text size="xs">
-                            {formatRemoveConfirm(skill.name, pendingDelete.preview)}
-                          </Text>
+                          <Input
+                            label={`修改 ${title} 的分类`}
+                            labelHidden
+                            value={editingTags.input}
+                            placeholder="分类名，例如：04 网页与界面（多个用逗号分隔）"
+                            disabled={isBusy}
+                            onChange={(val) => updateTagInput(val)}
+                            onSubmit={() => void saveTags(skill.name)}
+                          />
+                          {editingTags.error ? (
+                            <Text size="xs" tone="danger">
+                              {editingTags.error}
+                            </Text>
+                          ) : null}
                           <Row gap="xs">
                             <Button
                               size="xs"
                               variant="solid"
-                              tone="danger"
+                              tone="accent"
                               disabled={isBusy}
-                              onPress={() => void confirmDelete(skill.name)}
+                              onPress={() => void saveTags(skill.name)}
                             >
-                              确认删除
+                              保存
                             </Button>
                             <Button
                               size="xs"
                               variant="outline"
                               disabled={isBusy}
-                              onPress={cancelDelete}
+                              onPress={cancelTagEditor}
                             >
                               取消
                             </Button>
                           </Row>
                         </Stack>
-                      </Callout>
-                    ) : null}
-                    {notice ? (
-                      <Text size="xs" tone="warning">
-                        {notice}
+                      ) : null}
+
+                      {isConfirmingDelete && pendingDelete ? (
+                        <Callout tone="warning" title="确认删除">
+                          <Stack gap="xs">
+                            <Text size="xs">
+                              {formatRemoveConfirm(skill.name, pendingDelete.preview)}
+                            </Text>
+                            <Row gap="xs">
+                              <Button
+                                size="xs"
+                                variant="solid"
+                                tone="danger"
+                                disabled={isBusy}
+                                onPress={() => void confirmDelete(skill.name)}
+                              >
+                                确认删除
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={isBusy}
+                                onPress={cancelDelete}
+                              >
+                                取消
+                              </Button>
+                            </Row>
+                          </Stack>
+                        </Callout>
+                      ) : null}
+
+                      {notice ? (
+                        <Text size="xs" tone="warning">
+                          {notice}
+                        </Text>
+                      ) : null}
+                    </Box>
+
+                    {showCoupledHint ? (
+                      <Text size="xs" muted>
+                        {COUPLED_CODEX_ANTIGRAVITY_HINT}
                       </Text>
                     ) : null}
-                  </Box>
+                  </Stack>
                 )
               })}
             </Stack>

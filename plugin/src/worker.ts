@@ -21,6 +21,8 @@ import { createSerialQueue } from './remote'
 import { checkUpdate, runUpdate, type SelfUpdateOptions } from './selfUpdate'
 import {
   runSkillCommand,
+  validateAgentIds,
+  validateCategory,
   validateSkillName,
   validateSkillNames,
   validateTags,
@@ -130,6 +132,27 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         )
       )
     }
+    orca.panels.handle('skills.setAgents', (input, { signal }) =>
+      handle(() => {
+        const raw = (input ?? {}) as { name?: unknown; agents?: unknown }
+        const name = validateSkillName(raw.name)
+        const agents = validateAgentIds(raw.agents)
+        if (agents.length === 0) {
+          return { subcommand: 'disable', names: [name] }
+        }
+        return { subcommand: 'enable', names: [name], agents }
+      }, signal)
+    )
+    orca.panels.handle('skills.setGlobalCategory', (input, { signal }) =>
+      handle(() => {
+        const raw = (input ?? {}) as { category?: unknown; global?: unknown }
+        const category = validateCategory(raw.category)
+        if (typeof raw.global !== 'boolean') {
+          throw new SkillSyncError('invalid_input', 'global must be a boolean.')
+        }
+        return { subcommand: 'global', action: 'set', category, global: raw.global }
+      }, signal)
+    )
     orca.panels.handle('skills.doctor', (input, { signal }) =>
       handle(
         () => ({ subcommand: 'doctor', fix: (input as { fix?: unknown } | null)?.fix === true }),
