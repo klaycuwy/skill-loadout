@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "skill-sync",
   "name": "Skill Sync",
-  "version": "0.1.0",
-  "description": "Proof of concept for running commands in a focused Orca workspace via terminal APIs.",
+  "version": "0.2.0",
+  "description": "Turns shared skills on or off per workspace by running orca-skill on the server through your local orca CLI.",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -19,20 +19,34 @@
         "entry": "src/panel.tsx",
         "ui": "components"
       }
+    ],
+    "settings": [
+      {
+        "key": "environment",
+        "title": "Server environment",
+        "description": "Name or id from `orca environment list`. Leave empty when only one server is saved.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "orcaCliPath",
+        "title": "Orca CLI path",
+        "description": "Full path of the local orca executable (orca.exe on Windows). Leave empty to find it automatically.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "serverCliPath",
+        "title": "Server orca-skill path",
+        "description": "Path of orca-skill on the server. Empty means ~/.orca-skill-library/bin/orca-skill.",
+        "type": "string",
+        "default": "~/.orca-skill-library/bin/orca-skill"
+      }
     ]
   },
   "capabilities": [
-    {
-      "kind": "workspace:read"
-    },
-    {
-      "kind": "terminal:send"
-    },
-    {
-      "kind": "terminal:read"
-    },
-    {
-      "kind": "storage:own"
-    }
+    { "kind": "workspace:read" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
   ]
 }

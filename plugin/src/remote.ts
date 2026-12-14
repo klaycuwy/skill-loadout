@@ -1,0 +1,245 @@
+// Runs one shell command in a workspace through `orca terminal create/read/close`.
+
+import { cancelledError, errorMessageOf, SkillSyncError } from './errors'
+import type { OrcaCli } from './orcaCli'
+import { cleanTerminalLines, createNonce } from './shell'
+
+export type RemoteTarget = {
+  workspaceId: string
+  path: string
+  /** Saved `orca environment` selector, or null for this machine's own Orca. */
+  environment: string | null
+}
+
+export type SerialQueue = <T>(task: () => Promise<T>, signal?: AbortSignal) => Promise<T>
+
+export type RunOptions = {
+  cli: OrcaCli
+  timeoutMs: number
+  signal?: AbortSignal
+  nonce?: string
+  pollIntervalMs?: number
+  queue?: SerialQueue
+  log?: (message: string) => void
+}
+
+export type RemoteOutput = {
+  exitCode: number
+  /** Cleaned terminal lines up to and including the completion sentinel. */
+  lines: string[]
+  /** True when the terminal dropped its oldest output before it could be read. */
+  truncated: boolean
+}
+
+export const TERMINAL_TITLE = 'skill-sync'
+export const DEFAULT_POLL_INTERVAL_MS = 300
+
+const SENTINEL_PREFIX = 'OSK_DONE'
+const READ_LIMIT = '2000'
+// Create is never aborted part-way: its answer is the only way to learn the handle to close.
+const CREATE_TIMEOUT_MS = 30_000
+const READ_TIMEOUT_MS = 15_000
+const CLOSE_TIMEOUT_MS = 15_000
+
+/** Runs tasks one at a time. A task whose signal aborts while it waits is never started. */
+export function createSerialQueue(): SerialQueue {
+  let tail: Promise<void> = Promise.resolve()
+  return <T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(cancelledError())
+        return
+      }
+      const onAbort = (): void => reject(cancelledError())
+      signal?.addEventListener('abort', onAbort, { once: true })
+      tail = tail.then(async () => {
+        signal?.removeEventListener('abort', onAbort)
+        if (signal?.aborted) return
+        try {
+          resolve(await task())
+        } catch (err) {
+          reject(err)
+        }
+      })
+    })
+}
+
+const defaultQueue = createSerialQueue()
+
+/** The command typed into the terminal. Its echo never contains the joined sentinel. */
+export function withSentinel(shellCommand: string, nonce: string): string {
+  return `${shellCommand}; printf '%s_%s:%d\\n' ${SENTINEL_PREFIX} ${nonce} $?`
+}
+
+export function outputTail(lines: readonly string[], count = 15): string {
+  return lines
+    .filter((line) => line.trim() !== '')
+    .slice(-count)
+    .map((line) => (line.length > 300 ? `${line.slice(0, 300)}...` : line))
+    .join('\n')
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve()
+      return
+    }
+    const done = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener('abort', done, { once: true })
+  })
+}
+
+type TerminalRead = {
+  tail?: string[]
+  status?: string
+  truncated?: boolean
+  limited?: boolean
+  nextCursor?: string | number | null
+  latestCursor?: string | number | null
+}
+
+async function createTerminal(
+  target: RemoteTarget,
+  environmentArgs: readonly string[],
+  command: string,
+  options: RunOptions
+): Promise<string> {
+  const create = async (selector: string): Promise<string> => {
+    const result = (await options.cli.call(
+      [
+        'terminal',
+        'create',
+        ...environmentArgs,
+        '--worktree',
+        selector,
+        '--title',
+        TERMINAL_TITLE,
+        '--command',
+        command
+      ],
+      { timeoutMs: CREATE_TIMEOUT_MS }
+    )) as { terminal?: { handle?: unknown } } | null
+    const handle = result?.terminal?.handle
+    if (typeof handle !== 'string' || handle === '') {
+      throw new SkillSyncError('orca_cli_failed', '`orca terminal create` returned no handle.')
+    }
+    return handle
+  }
+
+  try {
+    return await create(`id:${target.workspaceId}`)
+  } catch (err) {
+    // Only an explicit refusal is retried: after a timeout a terminal may already exist.
+    if (!(err instanceof SkillSyncError) || !err.rejected || options.signal?.aborted) throw err
+    return create(`path:${target.path}`)
+  }
+}
+
+async function runNow(
+  target: RemoteTarget,
+  shellCommand: string,
+  options: RunOptions
+): Promise<RemoteOutput> {
+  const { cli, signal, timeoutMs } = options
+  const nonce = options.nonce ?? createNonce()
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
+  const environmentArgs = target.environment ? ['--environment', target.environment] : []
+  const sentinel = new RegExp(`${SENTINEL_PREFIX}_${nonce}:(\\d+)\\s*$`)
+  const deadline = Date.now() + timeoutMs
+
+  if (signal?.aborted) throw cancelledError()
+  const handle = await createTerminal(
+    target,
+    environmentArgs,
+    withSentinel(shellCommand, nonce),
+    options
+  )
+
+  let lines: string[] = []
+  try {
+    let cursor = '0'
+    let truncated = false
+    let exitedReads = 0
+    while (true) {
+      if (signal?.aborted) throw cancelledError()
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        throw new SkillSyncError('timeout', `The command did not finish within ${timeoutMs} ms.`, {
+          output: outputTail(lines)
+        })
+      }
+
+      const result = (await cli.call(
+        [
+          'terminal',
+          'read',
+          ...environmentArgs,
+          '--terminal',
+          handle,
+          '--cursor',
+          cursor,
+          '--limit',
+          READ_LIMIT
+        ],
+        { timeoutMs: Math.min(READ_TIMEOUT_MS, Math.max(remaining, 2000)), signal }
+      )) as { terminal?: TerminalRead } | null
+      const read = result?.terminal ?? {}
+      const fresh = cleanTerminalLines(read.tail ?? [])
+      if (read.truncated) truncated = true
+
+      let advanced = false
+      if (read.nextCursor === null || read.nextCursor === undefined) {
+        // A host without line cursors: each read is a whole snapshot.
+        lines = fresh
+      } else {
+        for (const line of fresh) lines.push(line)
+        advanced = String(read.nextCursor) !== cursor
+        cursor = String(read.nextCursor)
+      }
+
+      for (let i = 0; i < lines.length; i++) {
+        const match = sentinel.exec(lines[i])
+        if (match) {
+          return { exitCode: Number(match[1]), lines: lines.slice(0, i + 1), truncated }
+        }
+      }
+
+      // More retained output is waiting: page on without sleeping.
+      if (advanced && read.limited && String(read.latestCursor) !== cursor) continue
+
+      // One extra read after exit, in case the last lines arrived late.
+      if (read.status === 'exited' && ++exitedReads >= 2) {
+        throw new SkillSyncError('terminal_exited', 'The terminal exited before the command finished.', {
+          output: outputTail(lines)
+        })
+      }
+      await sleep(Math.min(pollIntervalMs, remaining), signal)
+    }
+  } catch (err) {
+    if (err instanceof SkillSyncError && err.output === undefined) err.output = outputTail(lines)
+    throw err
+  } finally {
+    try {
+      await cli.call(['terminal', 'close', ...environmentArgs, '--terminal', handle], {
+        timeoutMs: CLOSE_TIMEOUT_MS
+      })
+    } catch (err) {
+      options.log?.(`skill-sync: could not close terminal ${handle}: ${errorMessageOf(err)}`)
+    }
+  }
+}
+
+export function runInWorkspace(
+  target: RemoteTarget,
+  shellCommand: string,
+  options: RunOptions
+): Promise<RemoteOutput> {
+  const queue = options.queue ?? defaultQueue
+  return queue(() => runNow(target, shellCommand, options), options.signal)
+}
