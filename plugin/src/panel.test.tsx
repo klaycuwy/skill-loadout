@@ -1,5 +1,6 @@
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
+import type { DoctorResult, ListResult, TargetInfo, ToggleResult } from './protocol'
 
 let view: TestPanel | undefined
 afterEach(async () => {
@@ -7,47 +8,469 @@ afterEach(async () => {
   view = undefined
 })
 
-const target = {
+const remoteTarget: TargetInfo = {
   workspaceId: 'r::/srv/w',
   name: 'orca skill',
   path: '/srv/w',
-  location: 'remote' as const,
+  location: 'remote',
   environment: 'env-1',
   environmentName: '100.119.10.86'
 }
 
-test('shows the resolved target, then the raw skills.list result', async () => {
+const localTarget: TargetInfo = {
+  workspaceId: 'l::/home/user/proj',
+  name: 'local-proj',
+  path: '/home/user/proj',
+  location: 'local',
+  environment: null,
+  environmentName: null
+}
+
+const targets = [
+  { id: 'claude', dir: '.claude/skills', agents: ['Claude Code'] },
+  { id: 'agents', dir: '.agents/skills', agents: ['Codex', 'Antigravity'] },
+  { id: 'codebuddy', dir: '.codebuddy/skills', agents: ['CodeBuddy'] }
+]
+
+function makeList(overrides: Partial<ListResult> = {}): ListResult {
+  return {
+    ok: true,
+    command: 'list',
+    workspace: '/srv/w',
+    library: '/home/u/.orca-skill-library',
+    targets,
+    record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha'] },
+    skills: [
+      {
+        name: 'alpha',
+        displayName: 'Alpha 助手',
+        description: '用于测试的第一个技能描述',
+        path: '/home/u/.orca-skill-library/skills/alpha',
+        enabled: true,
+        links: {
+          '.claude/skills': { status: 'linked', path: '/srv/w/.claude/skills/alpha' },
+          '.agents/skills': { status: 'linked', path: '/srv/w/.agents/skills/alpha' },
+          '.codebuddy/skills': { status: 'linked', path: '/srv/w/.codebuddy/skills/alpha' }
+        }
+      },
+      {
+        name: 'beta',
+        description: '第二个技能，当前未开启',
+        path: '/home/u/.orca-skill-library/skills/beta',
+        enabled: false,
+        links: {
+          '.claude/skills': { status: 'missing', path: '/srv/w/.claude/skills/beta' },
+          '.agents/skills': { status: 'missing', path: '/srv/w/.agents/skills/beta' },
+          '.codebuddy/skills': { status: 'missing', path: '/srv/w/.codebuddy/skills/beta' }
+        }
+      },
+      {
+        name: 'gamma',
+        displayName: 'Gamma 工具',
+        description: '存在部分冲突和失效链接',
+        path: '/home/u/.orca-skill-library/skills/gamma',
+        enabled: true,
+        links: {
+          '.claude/skills': { status: 'linked', path: '/srv/w/.claude/skills/gamma' },
+          '.agents/skills': { status: 'broken', path: '/srv/w/.agents/skills/gamma' },
+          '.codebuddy/skills': { status: 'conflict', path: '/srv/w/.codebuddy/skills/gamma' }
+        }
+      }
+    ],
+    missingFromLibrary: [],
+    errors: [],
+    ...overrides
+  }
+}
+
+test('renders header, remote target, skill rows, statuses, and footer hint', async () => {
   const host = mockHost({
     requests: {
-      'skills.target': () => ({ ok: true, target }),
-      'skills.list': () => ({
-        ok: true,
-        target,
-        result: { ok: true, command: 'list', workspace: '/srv/w', library: '/lib', errors: [] }
-      })
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() })
     }
   })
   view = await mount(panel, { host })
-  assert.ok(view.find({ text: /100\.119\.10\.86/ }))
-  assert.equal(view.find({ type: 'CodeView' }), null)
 
-  await view.press({ text: 'List skills' })
-  assert.ok(view.find({ type: 'CodeView' }))
+  assert.ok(view.find({ type: 'Heading', text: 'Skill 同步' }))
+  assert.ok(view.find({ text: 'orca skill' }))
+  assert.ok(view.find({ text: /服务器 100\.119\.10\.86/ }))
+  assert.ok(view.find({ text: 'Alpha 助手' }))
+  assert.ok(view.find({ text: '已同步到 3 个目录' }))
+  assert.ok(view.find({ text: 'beta' }))
+  assert.ok(view.find({ text: '未开启' }))
+  assert.ok(view.find({ text: /CodeBuddy 有同名文件冲突/ }))
+  assert.ok(view.find({ text: /Codex\/Antigravity 链接已失效/ }))
+  assert.ok(view.find({ text: '开关后，新开的对话才会生效。' }))
   assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
 })
 
-test('shows the error code and message', async () => {
+test('renders local target badge as 本机', async () => {
   const host = mockHost({
     requests: {
-      'skills.target': () => ({
+      'skills.list': () => ({ ok: true, target: localTarget, result: makeList() })
+    }
+  })
+  view = await mount(panel, { host })
+  assert.ok(view.find({ text: '本机' }))
+  assert.deepEqual(view.errors, [])
+})
+
+test('toggle on sends skills.enable with name, disables switch while pending, and updates row', async () => {
+  const received: unknown[] = []
+  let resolveEnable!: (value: unknown) => void
+  const enablePromise = new Promise((resolve) => {
+    resolveEnable = resolve
+  })
+
+  const host = mockHost({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'skills.enable': (input) => {
+        received.push(input)
+        return enablePromise
+      }
+    }
+  })
+  view = await mount(panel, { host })
+
+  const toggleDone = view.toggle({ label: '开关 beta' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  const pendingSwitch = view.find({ type: 'Switch', label: '开关 beta' })
+  assert.equal(pendingSwitch?.props.disabled, true)
+
+  const toggleResult: ToggleResult = {
+    ok: true,
+    command: 'enable',
+    workspace: '/srv/w',
+    library: '/home/u/.orca-skill-library',
+    record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha', 'beta'] },
+    results: [
+      {
+        name: 'beta',
+        ok: true,
+        enabled: true,
+        links: {
+          '.claude/skills': { status: 'linked', action: 'created', path: '/srv/w/.claude/skills/beta' },
+          '.agents/skills': { status: 'linked', action: 'created', path: '/srv/w/.agents/skills/beta' },
+          '.codebuddy/skills': { status: 'linked', action: 'created', path: '/srv/w/.codebuddy/skills/beta' }
+        }
+      }
+    ],
+    errors: []
+  }
+  resolveEnable({ ok: true, target: remoteTarget, result: toggleResult })
+  await toggleDone
+
+  assert.deepEqual(received, [{ names: ['beta'] }])
+  assert.equal(view.valueOf({ label: '开关 beta' }), true)
+  assert.equal(view.findAll({ text: '已同步到 3 个目录' }).length, 2)
+  assert.deepEqual(view.errors, [])
+})
+
+test('shows conflict notice when enable encounters a real folder in the way', async () => {
+  const host = mockHost({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'skills.enable': () => ({
         ok: false,
-        target: null,
-        error: { code: 'no_focused_workspace', message: 'No workspace is focused in Orca.' }
+        target: remoteTarget,
+        result: {
+          ok: false,
+          command: 'enable',
+          workspace: '/srv/w',
+          library: '/home/u/.orca-skill-library',
+          record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha', 'beta'] },
+          results: [
+            {
+              name: 'beta',
+              ok: false,
+              enabled: true,
+              links: {
+                '.claude/skills': { status: 'linked', action: 'created', path: '/srv/w/.claude/skills/beta' },
+                '.agents/skills': { status: 'linked', action: 'created', path: '/srv/w/.agents/skills/beta' },
+                '.codebuddy/skills': {
+                  status: 'conflict',
+                  action: 'conflict',
+                  path: '/srv/w/.codebuddy/skills/beta',
+                  detail: 'existing directory'
+                }
+              }
+            }
+          ],
+          errors: [{ code: 'LINK_CONFLICT', message: 'existing directory', name: 'beta' }]
+        },
+        error: { code: 'LINK_CONFLICT', message: 'existing directory' }
       })
     }
   })
   view = await mount(panel, { host })
-  assert.ok(view.find({ type: 'Callout', text: /No workspace is focused/ }))
+  await view.toggle({ label: '开关 beta' })
+
+  assert.ok(view.find({ text: /已存在同名文件或文件夹，已保留原样未覆盖/ }))
   assert.deepEqual(view.errors, [])
+})
+
+test('missingFromLibrary section allows disabling leftover links', async () => {
+  const disabledNames: unknown[] = []
+  const listWithMissing = makeList({
+    missingFromLibrary: [
+      {
+        name: 'old-skill',
+        enabled: true,
+        links: {
+          '.claude/skills': { status: 'broken', path: '/srv/w/.claude/skills/old-skill' },
+          '.agents/skills': { status: 'missing', path: '/srv/w/.agents/skills/old-skill' },
+          '.codebuddy/skills': { status: 'missing', path: '/srv/w/.codebuddy/skills/old-skill' }
+        }
+      }
+    ]
+  })
+  const host = mockHost({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: listWithMissing }),
+      'skills.disable': (input) => {
+        disabledNames.push(input)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'disable',
+            workspace: '/srv/w',
+            library: '/home/u/.orca-skill-library',
+            record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha'] },
+            results: [
+              {
+                name: 'old-skill',
+                ok: true,
+                wasEnabled: true,
+                enabled: false,
+                links: {
+                  '.claude/skills': { status: 'missing', action: 'removed', path: '/srv/w/.claude/skills/old-skill' },
+                  '.agents/skills': { status: 'missing', action: 'absent', path: '/srv/w/.agents/skills/old-skill' },
+                  '.codebuddy/skills': { status: 'missing', action: 'absent', path: '/srv/w/.codebuddy/skills/old-skill' }
+                }
+              }
+            ],
+            errors: []
+          }
+        }
+      }
+    }
+  })
+  view = await mount(panel, { host })
+
+  assert.ok(view.find({ type: 'Heading', text: '仓库里已不存在' }))
+  assert.ok(view.find({ text: 'old-skill' }))
+
+  await view.press({ text: '停用' })
+  assert.deepEqual(disabledNames, [{ names: ['old-skill'] }])
+  assert.equal(view.find({ text: 'old-skill' }), null)
+  assert.equal(view.find({ type: 'Heading', text: '仓库里已不存在' }), null)
+})
+
+test('doctor and fix flow shows issues, runs fix, and refreshes list', async () => {
+  const doctorInputs: unknown[] = []
+  let listCalls = 0
+  const host = mockHost({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: remoteTarget, result: makeList() }
+      },
+      'skills.doctor': (input) => {
+        doctorInputs.push(input)
+        if ((input as { fix?: boolean } | undefined)?.fix) {
+          const fixedResult: DoctorResult = {
+            ok: true,
+            command: 'doctor',
+            workspace: '/srv/w',
+            library: '/home/u/.orca-skill-library',
+            fix: true,
+            healthy: true,
+            record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha'] },
+            issues: [],
+            fixed: [
+              {
+                action: 'created_link',
+                name: 'alpha',
+                target: '.claude/skills',
+                path: '/srv/w/.claude/skills/alpha'
+              }
+            ],
+            errors: []
+          }
+          return { ok: true, target: remoteTarget, result: fixedResult }
+        }
+        const issueResult: DoctorResult = {
+          ok: false,
+          command: 'doctor',
+          workspace: '/srv/w',
+          library: '/home/u/.orca-skill-library',
+          fix: false,
+          healthy: false,
+          record: { path: '/srv/w/.orca-skills.json', exists: true, version: 1, enabled: ['alpha'] },
+          issues: [
+            {
+              type: 'missing_link',
+              name: 'alpha',
+              target: '.claude/skills',
+              path: '/srv/w/.claude/skills/alpha',
+              message: 'missing link',
+              fixable: true
+            }
+          ],
+          fixed: [],
+          errors: []
+        }
+        return { ok: true, target: remoteTarget, result: issueResult }
+      }
+    }
+  })
+
+  view = await mount(panel, { host })
+  assert.equal(listCalls, 1)
+
+  await view.press({ text: '体检' })
+  assert.ok(view.find({ type: 'Callout', text: /缺少链接：alpha \[Claude\]/ }))
+  assert.ok(view.find({ type: 'Button', text: '修复' }))
+
+  await view.press({ text: '修复' })
+  assert.deepEqual(doctorInputs, [undefined, { fix: true }])
+  assert.equal(listCalls, 2)
+  assert.ok(view.find({ type: 'Callout', text: /已自动修复 1 项问题/ }))
+})
+
+test('renders Chinese empty state when skill library is empty', async () => {
+  const host = mockHost({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeList({ skills: [], missingFromLibrary: [] })
+      })
+    }
+  })
+  view = await mount(panel, { host })
+  assert.ok(view.find({ type: 'EmptyState', text: /~\/\.orca-skill-library\/skills\// }))
+  assert.ok(view.find({ type: 'EmptyState', text: /orca-skill import/ }))
+})
+
+test('renders Chinese hints for each known error code and expandable details for terminal errors', async () => {
+  const cases: {
+    code: string
+    message: string
+    output?: string
+    expected: RegExp
+    expectDetails?: boolean
+  }[] = [
+    {
+      code: 'no_focused_workspace',
+      message: 'No workspace is focused.',
+      expected: /请先在 Orca 中打开或选中一个工作区/
+    },
+    {
+      code: 'server_cli_not_installed',
+      message: 'orca-skill missing',
+      expected: /docs\/INSTALL\.md/
+    },
+    {
+      code: 'environment_ambiguous',
+      message: 'Several Orca servers are saved (srv-a, srv-b).',
+      expected: /srv-a, srv-b.*Server environment/
+    },
+    {
+      code: 'environment_not_found',
+      message: 'No saved environment.',
+      expected: /Server environment/
+    },
+    {
+      code: 'orca_cli_not_found',
+      message: 'orca not found',
+      expected: /Orca CLI path/
+    },
+    {
+      code: 'unsupported_workspace',
+      message: 'Windows folder not supported',
+      output: 'win32 detail line',
+      expected: /unsupported_workspace/,
+      expectDetails: true
+    },
+    {
+      code: 'timeout',
+      message: 'Timed out after 45s',
+      output: 'last terminal line',
+      expected: /timeout/,
+      expectDetails: true
+    },
+    {
+      code: 'output_truncated',
+      message: 'Frame truncated',
+      output: 'truncated tail',
+      expected: /output_truncated/,
+      expectDetails: true
+    }
+  ]
+
+  for (const c of cases) {
+    const host = mockHost({
+      requests: {
+        'skills.list': () => ({
+          ok: false,
+          target: null,
+          error: { code: c.code, message: c.message, ...(c.output ? { output: c.output } : {}) }
+        })
+      }
+    })
+    view = await mount(panel, { host })
+    assert.ok(view.find({ type: 'Callout', text: c.expected }), `missing hint for ${c.code}`)
+    if (c.expectDetails) {
+      assert.ok(view.find({ type: 'Collapsible', title: '详细信息' }) || view.find({ type: 'Collapsible', text: /详细信息/ }), `missing details for ${c.code}`)
+      await view.toggle({ type: 'Collapsible' })
+      const codeView = view.find({ type: 'CodeView' })
+      assert.ok(codeView, `missing CodeView for ${c.code}`)
+      assert.equal(codeView.props.code, c.output)
+    }
+    await view.unmount()
+    view = undefined
+  }
+})
+
+test('workspace.changed refreshes only when workspaceId actually changes', async () => {
+  let listCalls = 0
+  const host = mockHost({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: remoteTarget, result: makeList() }
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  assert.equal(listCalls, 1)
+
+  // Terminal opened in the same workspace -> should not refresh
+  await view.emit('workspace.changed', {
+    context: {
+      workspaceId: remoteTarget.workspaceId,
+      branch: 'main',
+      displayName: 'orca skill',
+      terminals: [{ id: 't1', title: 'bash' }]
+    }
+  })
+  assert.equal(listCalls, 1)
+
+  // Switched to another workspace -> should refresh
+  await view.emit('workspace.changed', {
+    context: {
+      workspaceId: 'r::/srv/other',
+      branch: 'main',
+      displayName: 'other',
+      terminals: []
+    }
+  })
+  assert.equal(listCalls, 2)
 })
