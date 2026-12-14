@@ -68,9 +68,10 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     const recordOnDisk = JSON.parse(fs.readFileSync(path.join(workspace, '.orca-skills.json'), 'utf8'));
     assert.deepEqual(recordOnDisk, { version: 1, enabled: ['alpha', 'beta'] });
 
-    // Symlinks must use ABSOLUTE targets pointing to library
+    // Symlink targets (.claude/skills, .codebuddy/skills) use ABSOLUTE symlinks;
+    // mirror target (.agents/skills) uses a real directory with hard-linked files + marker.
     const realAlphaDir = fs.realpathSync(alphaDir);
-    for (const dir of TARGET_DIRS) {
+    for (const dir of ['.claude/skills', '.codebuddy/skills']) {
       const linkPath = path.join(workspace, dir, 'alpha');
       const lst = fs.lstatSync(linkPath);
       assert.equal(lst.isSymbolicLink(), true);
@@ -78,8 +79,15 @@ describe('orca-skill core commands (list / enable / disable)', () => {
       assert.equal(path.isAbsolute(rawTarget), true);
       assert.equal(rawTarget, realAlphaDir);
     }
+    const mirrorPath = path.join(workspace, '.agents/skills', 'alpha');
+    assert.equal(fs.lstatSync(mirrorPath).isSymbolicLink(), false);
+    assert.equal(fs.lstatSync(mirrorPath).isDirectory(), true);
+    assert.equal(
+      fs.lstatSync(path.join(mirrorPath, 'SKILL.md')).ino,
+      fs.lstatSync(path.join(realAlphaDir, 'SKILL.md')).ino
+    );
 
-    // 3. List shows enabled + linked
+    // 3. List shows enabled + linked with mode and hardlinked metadata
     const list2 = runCliJson(['list', '--workspace', workspace], { library });
     assert.equal(list2.status, 0);
     const alphaEntry = list2.json.skills.find((s) => s.name === 'alpha');
@@ -87,8 +95,12 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     for (const dir of TARGET_DIRS) {
       assert.equal(alphaEntry.links[dir].status, 'linked');
     }
+    assert.equal(alphaEntry.links['.claude/skills'].mode, 'symlink');
+    assert.equal(alphaEntry.links['.codebuddy/skills'].mode, 'symlink');
+    assert.equal(alphaEntry.links['.agents/skills'].mode, 'mirror');
+    assert.equal(alphaEntry.links['.agents/skills'].hardlinked, true);
 
-    // 4. Disable alpha — removes symlinks, leaves beta intact, NEVER deletes library content
+    // 4. Disable alpha — removes symlinks & mirror, leaves beta intact, NEVER deletes library content
     const dis = runCliJson(['disable', 'alpha', '--workspace', workspace], { library });
     assert.equal(dis.status, 0);
     assert.equal(dis.json.ok, true);
@@ -96,8 +108,10 @@ describe('orca-skill core commands (list / enable / disable)', () => {
 
     for (const dir of TARGET_DIRS) {
       assert.equal(fs.existsSync(path.join(workspace, dir, 'alpha')), false);
-      assert.equal(fs.lstatSync(path.join(workspace, dir, 'beta')).isSymbolicLink(), true);
     }
+    assert.equal(fs.lstatSync(path.join(workspace, '.claude/skills', 'beta')).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(workspace, '.codebuddy/skills', 'beta')).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(workspace, '.agents/skills', 'beta')).isDirectory(), true);
 
     // Library content MUST remain completely intact
     assert.equal(fs.existsSync(path.join(alphaDir, 'SKILL.md')), true);

@@ -13,10 +13,12 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const CLI_VERSION = '0.1.0';
+export const CLI_VERSION = '0.2.0';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 1;
 export const SKILL_FILENAME = 'SKILL.md';
+export const MIRROR_MARKER_FILENAME = '.orca-skill-managed.json';
+export const MIRROR_MARKER_VERSION = 1;
 
 export const IMPORT_MAX_FILES = 2000;
 export const IMPORT_MAX_BYTES = 50 * 1024 * 1024; // 50 MiB
@@ -26,11 +28,13 @@ export const GIT_EXCLUDE_END = '# <<< orca-skill (managed)';
 
 /**
  * Single editable table of target project-level skill directories.
+ * mode: 'symlink' creates a directory symlink; 'mirror' creates a real directory
+ * with hard-linked (or copied on EXDEV/EPERM) files and an ownership marker.
  */
 export const TARGETS = Object.freeze([
-  Object.freeze({ id: 'claude', dir: '.claude/skills', agents: Object.freeze(['Claude Code']) }),
-  Object.freeze({ id: 'agents', dir: '.agents/skills', agents: Object.freeze(['Codex', 'Antigravity']) }),
-  Object.freeze({ id: 'codebuddy', dir: '.codebuddy/skills', agents: Object.freeze(['CodeBuddy']) }),
+  Object.freeze({ id: 'claude', dir: '.claude/skills', mode: 'symlink', agents: Object.freeze(['Claude Code']) }),
+  Object.freeze({ id: 'agents', dir: '.agents/skills', mode: 'mirror', agents: Object.freeze(['Codex', 'Antigravity']) }),
+  Object.freeze({ id: 'codebuddy', dir: '.codebuddy/skills', mode: 'symlink', agents: Object.freeze(['CodeBuddy']) }),
 ]);
 
 export const EXIT_CODES = Object.freeze({
@@ -481,23 +485,346 @@ function writeRecord(workspace, enabledList) {
   return { path: recordPath, exists: true, ...record };
 }
 
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  const data = fs.readFileSync(filePath);
+  hash.update(data);
+  return hash.digest('hex');
+}
+
+function sha256String(str) {
+  return crypto.createHash('sha256').update(str, 'utf8').digest('hex');
+}
+
+function getTargetByDir(dir) {
+  return TARGETS.find((t) => t.dir === dir) || null;
+}
+
 // ---------------------------------------------------------------------------
-// Symlink inspection & ownership checks
+// Mirror directory helpers (hardlink/copy, ownership marker, safe swap/remove)
 // ---------------------------------------------------------------------------
 
 /**
- * Inspect a single target link path for a given skill name.
- *
- * Returns:
- *   {
- *     status: 'linked' | 'missing' | 'conflict' | 'broken',
- *     owned: boolean,       // true iff this is a symlink pointing to expectedSkillDir
- *     path: string,         // absolute link path in workspace
- *     target?: string,      // raw symlink target if symlink
- *     detail?: string,      // explanation for conflict or broken
- *   }
+ * Recursively remove a real directory without ever following symlinks out of it.
  */
-function inspectLink(workspace, libraryRoot, targetDir, skillName) {
+function safeRemoveDirectory(dirPath) {
+  const rootStat = fs.lstatSync(dirPath);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`Refusing safeRemoveDirectory on non-directory: ${dirPath}`);
+  }
+
+  function walkRemove(curDir) {
+    const entries = fs.readdirSync(curDir, { withFileTypes: true });
+    for (const d of entries) {
+      const childPath = path.join(curDir, d.name);
+      const lst = fs.lstatSync(childPath);
+      if (lst.isSymbolicLink()) {
+        fs.unlinkSync(childPath);
+      } else if (lst.isDirectory()) {
+        walkRemove(childPath);
+        fs.rmdirSync(childPath);
+      } else {
+        fs.unlinkSync(childPath);
+      }
+    }
+  }
+
+  walkRemove(dirPath);
+  fs.rmdirSync(dirPath);
+}
+
+/**
+ * Hard-link srcFile to dstFile; fall back to copy on EXDEV/EPERM/etc.
+ * Supports ORCA_SKILL_TEST_FORCE_EXDEV=1 for deterministic EXDEV fallback testing.
+ */
+function hardlinkOrCopy(srcFile, dstFile, mode) {
+  try {
+    if (process.env.ORCA_SKILL_TEST_FORCE_EXDEV === '1') {
+      const simErr = new Error('EXDEV: cross-device link not permitted (simulated)');
+      simErr.code = 'EXDEV';
+      throw simErr;
+    }
+    fs.linkSync(srcFile, dstFile);
+    return { hardlink: true };
+  } catch (err) {
+    if (
+      err &&
+      (err.code === 'EXDEV' ||
+        err.code === 'EPERM' ||
+        err.code === 'EACCES' ||
+        err.code === 'ENOTSUP' ||
+        err.code === 'EOPNOTSUPP' ||
+        err.code === 'EMLINK' ||
+        err.code === 'EROFS')
+    ) {
+      fs.copyFileSync(srcFile, dstFile);
+      try {
+        fs.chmodSync(dstFile, mode);
+      } catch {
+        // ignore chmod failures
+      }
+      return { hardlink: false };
+    }
+    throw err;
+  }
+}
+
+/**
+ * Scan a library skill directory for mirror creation or verification.
+ * Returns { dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mode, dev, ino }>, symlinks: Map<relPosix, linkTarget> }.
+ */
+function scanLibrarySkillTree(libSkillDir) {
+  const libReal = fs.realpathSync(libSkillDir);
+  const dirs = new Map();
+  const files = new Map();
+  const symlinks = new Map();
+
+  function walk(curDir, relPrefix) {
+    const dirents = fs.readdirSync(curDir, { withFileTypes: true });
+    dirents.sort((a, b) => cmpAscii(a.name, b.name));
+
+    for (const d of dirents) {
+      if (!relPrefix && d.name === MIRROR_MARKER_FILENAME) {
+        continue;
+      }
+      const absPath = path.join(curDir, d.name);
+      const relPosix = relPrefix ? `${relPrefix}/${d.name}` : d.name;
+      const lst = fs.lstatSync(absPath);
+
+      if (lst.isSymbolicLink()) {
+        const rawTarget = fs.readlinkSync(absPath);
+        const lexicalTarget = canonicalPath(path.resolve(path.dirname(absPath), rawTarget));
+        if (!isPathInside(libReal, lexicalTarget)) {
+          throw new Error(`Library skill symlink "${relPosix}" escapes skill directory (${rawTarget})`);
+        }
+        let linkTarget = rawTarget;
+        try {
+          const realTarget = fs.realpathSync(absPath);
+          if (!isPathInside(libReal, realTarget)) {
+            throw new Error(`Library skill symlink "${relPosix}" resolves outside skill directory (${rawTarget})`);
+          }
+          if (path.isAbsolute(rawTarget)) {
+            linkTarget = toPosixPath(path.relative(path.dirname(absPath), realTarget));
+          }
+        } catch (err) {
+          if (err && err.message && err.message.includes('resolves outside')) {
+            throw err;
+          }
+          if (path.isAbsolute(rawTarget)) {
+            linkTarget = toPosixPath(path.relative(path.dirname(absPath), lexicalTarget));
+          }
+        }
+        symlinks.set(relPosix, linkTarget);
+        continue;
+      }
+
+      if (lst.isDirectory()) {
+        dirs.set(relPosix, lst.mode & 0o777);
+        walk(absPath, relPosix);
+        continue;
+      }
+
+      if (lst.isFile()) {
+        files.set(relPosix, {
+          absPath,
+          size: lst.size,
+          mode: lst.mode & 0o777,
+          dev: lst.dev,
+          ino: lst.ino,
+        });
+      }
+    }
+  }
+
+  walk(libReal, '');
+  return { libReal, dirs, files, symlinks };
+}
+
+function readMirrorMarker(mirrorDir) {
+  const markerPath = path.join(mirrorDir, MIRROR_MARKER_FILENAME);
+  let lst;
+  try {
+    lst = fs.lstatSync(markerPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { exists: false, valid: false };
+    }
+    return { exists: true, valid: false };
+  }
+  if (!lst.isFile() || lst.isSymbolicLink()) {
+    return { exists: true, valid: false };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+  } catch {
+    return { exists: true, valid: false };
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.managedBy !== 'orca-skill' ||
+    parsed.version !== MIRROR_MARKER_VERSION ||
+    typeof parsed.skill !== 'string' ||
+    typeof parsed.library !== 'string' ||
+    !parsed.files ||
+    typeof parsed.files !== 'object' ||
+    Array.isArray(parsed.files)
+  ) {
+    return { exists: true, valid: false };
+  }
+  return { exists: true, valid: true, marker: parsed };
+}
+
+function isMarkerAllHardlinked(marker) {
+  for (const entry of Object.values(marker.files)) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.symlink !== undefined) continue;
+    if (entry.hardlink !== true) return false;
+  }
+  return true;
+}
+
+/**
+ * Build a fresh mirror in a hidden temp sibling dir inside targetDirAbs, then
+ * atomically swap it into `<targetDirAbs>/<skillName>` and safely remove any old entry.
+ */
+function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
+  fs.mkdirSync(targetDirAbs, { recursive: true });
+  const destPath = path.join(targetDirAbs, skillName);
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tmpNew = path.join(targetDirAbs, `.${skillName}.orca-skill-tmp-${rand}`);
+  const tmpOld = path.join(targetDirAbs, `.${skillName}.orca-skill-old-${rand}`);
+
+  const tree = scanLibrarySkillTree(libSkillDir);
+  const markerFiles = {};
+  let allRegularHardlinked = true;
+
+  try {
+    fs.mkdirSync(tmpNew, { recursive: true });
+
+    // Create subdirectories first (sorted ensures parents before children)
+    for (const [relPosix, mode] of tree.dirs.entries()) {
+      const dstDir = path.join(tmpNew, ...relPosix.split('/'));
+      fs.mkdirSync(dstDir, { recursive: true, mode });
+    }
+
+    // Hardlink (or copy on EXDEV/EPERM) regular files
+    const sortedFileKeys = Array.from(tree.files.keys()).sort(cmpAscii);
+    for (const relPosix of sortedFileKeys) {
+      const meta = tree.files.get(relPosix);
+      const dstFile = path.join(tmpNew, ...relPosix.split('/'));
+      fs.mkdirSync(path.dirname(dstFile), { recursive: true });
+      const { hardlink } = hardlinkOrCopy(meta.absPath, dstFile, meta.mode);
+      if (!hardlink) allRegularHardlinked = false;
+      markerFiles[relPosix] = {
+        size: meta.size,
+        sha256: sha256File(meta.absPath),
+        hardlink,
+      };
+    }
+
+    // Reproduce internal relative symlinks
+    const sortedSymlinkKeys = Array.from(tree.symlinks.keys()).sort(cmpAscii);
+    for (const relPosix of sortedSymlinkKeys) {
+      const linkTarget = tree.symlinks.get(relPosix);
+      const dstLink = path.join(tmpNew, ...relPosix.split('/'));
+      fs.mkdirSync(path.dirname(dstLink), { recursive: true });
+      fs.symlinkSync(linkTarget, dstLink);
+      markerFiles[relPosix] = {
+        size: Buffer.byteLength(linkTarget, 'utf8'),
+        sha256: sha256String(linkTarget),
+        hardlink: false,
+        symlink: linkTarget,
+      };
+    }
+
+    // Sort keys deterministically in marker
+    const sortedMarkerFiles = {};
+    for (const k of Object.keys(markerFiles).sort(cmpAscii)) {
+      sortedMarkerFiles[k] = markerFiles[k];
+    }
+
+    const marker = {
+      managedBy: 'orca-skill',
+      version: MIRROR_MARKER_VERSION,
+      skill: skillName,
+      library: tree.libReal,
+      files: sortedMarkerFiles,
+    };
+    writeFileAtomic(
+      path.join(tmpNew, MIRROR_MARKER_FILENAME),
+      JSON.stringify(marker, null, 2) + '\n'
+    );
+
+    // Swap into place
+    let hadExisting = false;
+    try {
+      fs.lstatSync(destPath);
+      hadExisting = true;
+    } catch {
+      hadExisting = false;
+    }
+
+    if (!hadExisting) {
+      fs.renameSync(tmpNew, destPath);
+    } else {
+      fs.renameSync(destPath, tmpOld);
+      try {
+        fs.renameSync(tmpNew, destPath);
+      } catch (swapErr) {
+        try {
+          if (!fs.existsSync(destPath)) {
+            fs.renameSync(tmpOld, destPath);
+          }
+        } catch {
+          // ignore rollback error
+        }
+        throw swapErr;
+      }
+
+      // Safely remove old entry (either legacy symlink or old mirror directory)
+      try {
+        const oldStat = fs.lstatSync(tmpOld);
+        if (oldStat.isSymbolicLink() || !oldStat.isDirectory()) {
+          fs.unlinkSync(tmpOld);
+        } else {
+          safeRemoveDirectory(tmpOld);
+        }
+      } catch {
+        // best-effort cleanup of swapped-out temp dir
+      }
+    }
+  } catch (err) {
+    try {
+      const st = fs.lstatSync(tmpNew);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        safeRemoveDirectory(tmpNew);
+      } else {
+        fs.unlinkSync(tmpNew);
+      }
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+
+  return {
+    status: 'linked',
+    owned: true,
+    mode: 'mirror',
+    hardlinked: allRegularHardlinked,
+    path: destPath,
+    target: tree.libReal,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Symlink & Mirror inspection / ownership checks
+// ---------------------------------------------------------------------------
+
+function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
   const linkPath = path.join(workspace, targetDir, skillName);
   const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, skillName));
 
@@ -506,12 +833,13 @@ function inspectLink(workspace, libraryRoot, targetDir, skillName) {
     lstat = fs.lstatSync(linkPath);
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return { status: 'missing', owned: false, path: linkPath };
+      return { status: 'missing', owned: false, mode: 'symlink', path: linkPath };
     }
     if (err && err.code === 'ENOTDIR') {
       return {
         status: 'conflict',
         owned: false,
+        mode: 'symlink',
         path: linkPath,
         detail: 'parent path component is not a directory',
       };
@@ -521,7 +849,7 @@ function inspectLink(workspace, libraryRoot, targetDir, skillName) {
 
   if (!lstat.isSymbolicLink()) {
     const kind = lstat.isDirectory() ? 'existing directory' : lstat.isFile() ? 'existing file' : 'existing non-symlink entry';
-    return { status: 'conflict', owned: false, path: linkPath, detail: kind };
+    return { status: 'conflict', owned: false, mode: 'symlink', path: linkPath, detail: kind };
   }
 
   const rawTarget = fs.readlinkSync(linkPath);
@@ -537,6 +865,7 @@ function inspectLink(workspace, libraryRoot, targetDir, skillName) {
       return {
         status: 'broken',
         owned: true,
+        mode: 'symlink',
         path: linkPath,
         target: rawTarget,
         detail: 'dangling symlink to library skill',
@@ -545,6 +874,7 @@ function inspectLink(workspace, libraryRoot, targetDir, skillName) {
     return {
       status: 'conflict',
       owned: false,
+      mode: 'symlink',
       path: linkPath,
       target: rawTarget,
       detail: 'foreign broken symlink',
@@ -563,6 +893,7 @@ function inspectLink(workspace, libraryRoot, targetDir, skillName) {
       return {
         status: 'broken',
         owned: true,
+        mode: 'symlink',
         path: linkPath,
         target: rawTarget,
         detail: 'library skill target is not a directory',
@@ -575,6 +906,7 @@ function inspectLink(workspace, libraryRoot, targetDir, skillName) {
         return {
           status: 'broken',
           owned: true,
+          mode: 'symlink',
           path: linkPath,
           target: rawTarget,
           detail: 'library skill missing SKILL.md',
@@ -584,21 +916,358 @@ function inspectLink(workspace, libraryRoot, targetDir, skillName) {
       return {
         status: 'broken',
         owned: true,
+        mode: 'symlink',
         path: linkPath,
         target: rawTarget,
         detail: 'library skill missing SKILL.md',
       };
     }
-    return { status: 'linked', owned: true, path: linkPath, target: rawTarget };
+    return { status: 'linked', owned: true, mode: 'symlink', path: linkPath, target: rawTarget };
   }
 
   return {
     status: 'conflict',
     owned: false,
+    mode: 'symlink',
     path: linkPath,
     target: rawTarget,
     detail: 'foreign symlink',
   };
+}
+
+function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
+  const linkPath = path.join(workspace, targetDir, skillName);
+  const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, skillName));
+
+  let lstat;
+  try {
+    lstat = fs.lstatSync(linkPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { status: 'missing', owned: false, mode: 'mirror', path: linkPath };
+    }
+    if (err && err.code === 'ENOTDIR') {
+      return {
+        status: 'conflict',
+        owned: false,
+        mode: 'mirror',
+        path: linkPath,
+        detail: 'parent path component is not a directory',
+      };
+    }
+    throw err;
+  }
+
+  // Legacy symlink migration or foreign symlink detection
+  if (lstat.isSymbolicLink()) {
+    const rawTarget = fs.readlinkSync(linkPath);
+    const resolvedLexical = canonicalPath(path.resolve(path.dirname(linkPath), rawTarget));
+    let isDangling = false;
+    let realTarget = resolvedLexical;
+    try {
+      fs.statSync(linkPath);
+      realTarget = fs.realpathSync(linkPath);
+    } catch {
+      isDangling = true;
+    }
+
+    const targetToCheck = isDangling ? resolvedLexical : realTarget;
+    if (targetToCheck === expectedTarget) {
+      return {
+        status: 'broken',
+        owned: true,
+        legacySymlink: true,
+        mode: 'mirror',
+        path: linkPath,
+        target: rawTarget,
+        detail: isDangling ? 'dangling legacy symlink to library skill' : 'legacy symlink, needs mirror',
+      };
+    }
+    return {
+      status: 'conflict',
+      owned: false,
+      mode: 'mirror',
+      path: linkPath,
+      target: rawTarget,
+      detail: isDangling ? 'foreign broken symlink' : 'foreign symlink',
+    };
+  }
+
+  if (!lstat.isDirectory()) {
+    const kind = lstat.isFile() ? 'existing file' : 'existing non-directory entry';
+    return { status: 'conflict', owned: false, mode: 'mirror', path: linkPath, detail: kind };
+  }
+
+  // Real directory: check ownership marker
+  const markerRes = readMirrorMarker(linkPath);
+  if (!markerRes.valid) {
+    return {
+      status: 'conflict',
+      owned: false,
+      mode: 'mirror',
+      path: linkPath,
+      detail: markerRes.exists ? 'invalid ownership marker' : 'existing directory',
+    };
+  }
+
+  const marker = markerRes.marker;
+  if (marker.skill !== skillName || canonicalPath(marker.library) !== expectedTarget) {
+    return {
+      status: 'conflict',
+      owned: false,
+      mode: 'mirror',
+      path: linkPath,
+      detail: 'marker belongs to different skill or library',
+    };
+  }
+
+  const hardlinked = isMarkerAllHardlinked(marker);
+
+  // Inspect library skill tree if present
+  const libValid = hasValidSkillInLibrary(libraryRoot, skillName);
+  let libTree = null;
+  if (libValid) {
+    try {
+      libTree = scanLibrarySkillTree(expectedTarget);
+    } catch {
+      libTree = null;
+    }
+  }
+
+  // Precompute ancestor directories of marker.files keys
+  const markerAncestors = new Set();
+  for (const rel of Object.keys(marker.files)) {
+    const parts = rel.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      markerAncestors.add(parts.slice(0, i).join('/'));
+    }
+  }
+
+  // Walk mirror directory without following symlinks
+  const mirrorDirs = new Set();
+  const mirrorFiles = new Map(); // relPosix -> { absPath, size, dev, ino, sha256 }
+  const mirrorSymlinks = new Map(); // relPosix -> rawTarget
+  let userModified = false;
+
+  function walkMirror(curDir, relPrefix) {
+    const dirents = fs.readdirSync(curDir, { withFileTypes: true });
+    for (const d of dirents) {
+      if (!relPrefix && d.name === MIRROR_MARKER_FILENAME) {
+        continue;
+      }
+      const absPath = path.join(curDir, d.name);
+      const relPosix = relPrefix ? `${relPrefix}/${d.name}` : d.name;
+      const lst = fs.lstatSync(absPath);
+
+      if (lst.isSymbolicLink()) {
+        const rawTarget = fs.readlinkSync(absPath);
+        mirrorSymlinks.set(relPosix, rawTarget);
+        const rec = marker.files[relPosix];
+        if (!rec || rec.symlink === undefined || rec.symlink !== rawTarget) {
+          userModified = true;
+        }
+        continue;
+      }
+
+      if (lst.isDirectory()) {
+        mirrorDirs.add(relPosix);
+        walkMirror(absPath, relPosix);
+        const inLibDirs = libTree ? libTree.dirs.has(relPosix) : false;
+        if (!inLibDirs && !markerAncestors.has(relPosix)) {
+          userModified = true;
+        }
+        continue;
+      }
+
+      if (lst.isFile()) {
+        const mSha = sha256File(absPath);
+        mirrorFiles.set(relPosix, {
+          absPath,
+          size: lst.size,
+          dev: lst.dev,
+          ino: lst.ino,
+          sha256: mSha,
+        });
+        const rec = marker.files[relPosix];
+        if (!rec || rec.symlink !== undefined) {
+          userModified = true;
+          continue;
+        }
+        const matchesRecordedHash = lst.size === rec.size && mSha === rec.sha256;
+        const libFile = libTree ? libTree.files.get(relPosix) : null;
+        const stillHardlinkedToLib =
+          rec.hardlink === true && libFile != null && libFile.dev === lst.dev && libFile.ino === lst.ino;
+        if (!matchesRecordedHash && !stillHardlinkedToLib) {
+          userModified = true;
+        }
+        continue;
+      }
+
+      // Unexpected special file inside mirror
+      userModified = true;
+    }
+  }
+
+  walkMirror(linkPath, '');
+
+  if (userModified) {
+    return {
+      status: 'conflict',
+      owned: false,
+      userModified: true,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: 'mirror modified by user',
+    };
+  }
+
+  if (!libValid || !libTree) {
+    return {
+      status: 'broken',
+      owned: true,
+      userModified: false,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: 'library skill missing',
+    };
+  }
+
+  // Compare mirror against current library skill tree
+  let missingFiles = false;
+  let outOfDate = false;
+
+  for (const relPosix of libTree.files.keys()) {
+    if (!mirrorFiles.has(relPosix)) {
+      missingFiles = true;
+      break;
+    }
+  }
+  if (!missingFiles) {
+    for (const relPosix of libTree.symlinks.keys()) {
+      if (!mirrorSymlinks.has(relPosix)) {
+        missingFiles = true;
+        break;
+      }
+    }
+  }
+  if (!missingFiles) {
+    for (const relPosix of libTree.dirs.keys()) {
+      if (!mirrorDirs.has(relPosix)) {
+        missingFiles = true;
+        break;
+      }
+    }
+  }
+
+  // Check for stale files removed from library
+  for (const relPosix of mirrorFiles.keys()) {
+    if (!libTree.files.has(relPosix)) {
+      outOfDate = true;
+      break;
+    }
+  }
+  if (!outOfDate) {
+    for (const relPosix of mirrorSymlinks.keys()) {
+      if (!libTree.symlinks.has(relPosix)) {
+        outOfDate = true;
+        break;
+      }
+    }
+  }
+  if (!outOfDate) {
+    for (const relPosix of mirrorDirs.keys()) {
+      if (!libTree.dirs.has(relPosix)) {
+        outOfDate = true;
+        break;
+      }
+    }
+  }
+
+  // Check file identity (same inode for hardlink; same sha256 for copy)
+  if (!missingFiles && !outOfDate) {
+    for (const [relPosix, lFile] of libTree.files.entries()) {
+      const mFile = mirrorFiles.get(relPosix);
+      const rec = marker.files[relPosix];
+      if (!mFile || !rec) {
+        missingFiles = true;
+        break;
+      }
+      if (rec.hardlink === true) {
+        if (mFile.dev !== lFile.dev || mFile.ino !== lFile.ino) {
+          outOfDate = true;
+          break;
+        }
+      } else {
+        if (mFile.size !== lFile.size || mFile.sha256 !== sha256File(lFile.absPath)) {
+          outOfDate = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!missingFiles && !outOfDate) {
+    for (const [relPosix, libLinkTarget] of libTree.symlinks.entries()) {
+      if (mirrorSymlinks.get(relPosix) !== libLinkTarget) {
+        outOfDate = true;
+        break;
+      }
+    }
+  }
+
+  if (missingFiles) {
+    return {
+      status: 'broken',
+      owned: true,
+      userModified: false,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: 'mirror missing files',
+    };
+  }
+
+  if (outOfDate) {
+    return {
+      status: 'broken',
+      owned: true,
+      userModified: false,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: 'mirror out of date',
+    };
+  }
+
+  return {
+    status: 'linked',
+    owned: true,
+    userModified: false,
+    mode: 'mirror',
+    hardlinked,
+    path: linkPath,
+    target: expectedTarget,
+  };
+}
+
+/**
+ * Inspect a single target entry for a given skill name.
+ * `targetOrDir` may be a TARGETS entry or its `dir` string.
+ */
+function inspectLink(workspace, libraryRoot, targetOrDir, skillName) {
+  const target = typeof targetOrDir === 'string' ? getTargetByDir(targetOrDir) : targetOrDir;
+  const mode = target ? target.mode : 'symlink';
+  const dir = target ? target.dir : targetOrDir;
+  if (mode === 'mirror') {
+    return inspectMirrorLink(workspace, libraryRoot, dir, skillName);
+  }
+  return inspectSymlinkLink(workspace, libraryRoot, dir, skillName);
 }
 
 /**
@@ -634,8 +1303,69 @@ function isSymlinkIntoLibrary(entryPath, libraryRoot) {
   return { isLibraryLink: false, broken, target: rawTarget };
 }
 
+/**
+ * Determine whether an arbitrary entry in a target folder is managed by orca-skill
+ * for the given libraryRoot (either a symlink into `<lib>/skills/` or a mirror
+ * directory carrying our ownership marker pointing into `<lib>/skills/`).
+ */
+function inspectManagedTargetEntry(workspace, libraryRoot, target, entryName) {
+  const entryPath = path.join(workspace, target.dir, entryName);
+  const symCheck = isSymlinkIntoLibrary(entryPath, libraryRoot);
+  if (symCheck.isLibraryLink) {
+    return {
+      managed: true,
+      isMirror: false,
+      legacySymlink: target.mode === 'mirror',
+      broken: symCheck.broken || target.mode === 'mirror',
+      userModified: false,
+      mode: target.mode,
+      path: entryPath,
+    };
+  }
+
+  if (target.mode !== 'mirror') {
+    return { managed: false };
+  }
+
+  let lst;
+  try {
+    lst = fs.lstatSync(entryPath);
+  } catch {
+    return { managed: false };
+  }
+  if (!lst.isDirectory() || lst.isSymbolicLink()) {
+    return { managed: false };
+  }
+
+  const markerRes = readMirrorMarker(entryPath);
+  if (!markerRes.valid) {
+    return { managed: false };
+  }
+
+  const libSkillsPrefix = canonicalPath(getLibrarySkillsDir(libraryRoot)) + path.sep;
+  const markerLibCanonical = canonicalPath(markerRes.marker.library);
+  if (!markerLibCanonical.startsWith(libSkillsPrefix)) {
+    return { managed: false };
+  }
+
+  // Run full mirror inspection under marker's skill name to check user modifications / broken state
+  const info = inspectMirrorLink(workspace, libraryRoot, target.dir, entryName);
+  return {
+    managed: true,
+    isMirror: true,
+    legacySymlink: false,
+    broken: info.status === 'broken',
+    userModified: Boolean(info.userModified),
+    hardlinked: info.hardlinked,
+    detail: info.detail,
+    mode: 'mirror',
+    path: entryPath,
+  };
+}
+
 function serializeLinkInfo(info, action) {
-  const obj = { status: info.status, path: info.path };
+  const obj = { status: info.status, mode: info.mode || 'symlink', path: info.path };
+  if (info.hardlinked !== undefined) obj.hardlinked = info.hardlinked;
   if (action !== undefined) obj.action = action;
   if (info.target !== undefined) obj.target = info.target;
   if (info.detail !== undefined) obj.detail = info.detail;
@@ -683,7 +1413,7 @@ function updateGitExclude(workspace, libraryRoot) {
   // Always list /.orca-skills.json when managing excludes
   entries.push(`${prefix}${RECORD_FILENAME}`);
 
-  // Collect every symlink we own across all target folders
+  // Collect every managed entry (symlink or mirror dir) we own across all target folders
   const ownedLinks = [];
   for (const target of TARGETS) {
     const dirPath = path.join(workspace, target.dir);
@@ -694,9 +1424,9 @@ function updateGitExclude(workspace, libraryRoot) {
       continue;
     }
     for (const d of dirents) {
-      const fullPath = path.join(dirPath, d.name);
-      const check = isSymlinkIntoLibrary(fullPath, libraryRoot);
-      if (check.isLibraryLink) {
+      if (d.name.startsWith('.')) continue;
+      const check = inspectManagedTargetEntry(workspace, libraryRoot, target, d.name);
+      if (check.managed) {
         ownedLinks.push(`${prefix}${target.dir}/${d.name}`);
       }
     }
@@ -926,7 +1656,7 @@ function cmdEnable({ workspace, library, names }) {
 
     for (const target of TARGETS) {
       const targetDirAbs = path.join(workspace, target.dir);
-      const info = inspectLink(workspace, library, target.dir, name);
+      const info = inspectLink(workspace, library, target, name);
 
       if (info.status === 'linked') {
         links[target.dir] = serializeLinkInfo(info, 'unchanged');
@@ -935,12 +1665,17 @@ function cmdEnable({ workspace, library, names }) {
 
       if (info.status === 'missing') {
         try {
-          fs.mkdirSync(targetDirAbs, { recursive: true });
-          fs.symlinkSync(expectedTarget, info.path, 'dir');
-          links[target.dir] = serializeLinkInfo(
-            { status: 'linked', owned: true, path: info.path, target: expectedTarget },
-            'created'
-          );
+          if (target.mode === 'mirror') {
+            const created = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+            links[target.dir] = serializeLinkInfo(created, 'created');
+          } else {
+            fs.mkdirSync(targetDirAbs, { recursive: true });
+            fs.symlinkSync(expectedTarget, info.path, 'dir');
+            links[target.dir] = serializeLinkInfo(
+              { status: 'linked', owned: true, mode: 'symlink', path: info.path, target: expectedTarget },
+              'created'
+            );
+          }
         } catch (err) {
           skillHadError = true;
           const isConflict = err && (err.code === 'EEXIST' || err.code === 'ENOTDIR');
@@ -952,14 +1687,32 @@ function cmdEnable({ workspace, library, names }) {
             })
           );
           links[target.dir] = serializeLinkInfo(
-            { status: 'conflict', owned: false, path: info.path, detail: err.message },
+            { status: 'conflict', owned: false, mode: target.mode, path: info.path, detail: err.message },
             'conflict'
           );
         }
         continue;
       }
 
-      // Conflict (real file/dir or foreign symlink) or unexpected broken state: NEVER touch
+      // Mirror re-sync / legacy symlink migration when owned & broken (never if userModified/conflict)
+      if (target.mode === 'mirror' && info.status === 'broken' && info.owned && !info.userModified) {
+        try {
+          const synced = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+          links[target.dir] = serializeLinkInfo(synced, 'created');
+        } catch (err) {
+          skillHadError = true;
+          errors.push(
+            makeError('IO_ERROR', `Failed to sync mirror for ${name} at ${info.path}: ${err.message}`, {
+              name,
+              path: info.path,
+            })
+          );
+          links[target.dir] = serializeLinkInfo(info, 'error');
+        }
+        continue;
+      }
+
+      // Conflict (real file/dir, user-modified mirror, or foreign symlink): NEVER touch
       skillHadError = true;
       errors.push(
         makeError(
@@ -1074,32 +1827,46 @@ function cmdDisable({ workspace, library, names }) {
     let skillHadError = false;
 
     for (const target of TARGETS) {
-      const info = inspectLink(workspace, library, target.dir, name);
+      const info = inspectLink(workspace, library, target, name);
 
       if (info.status === 'missing') {
         links[target.dir] = serializeLinkInfo(info, 'absent');
         continue;
       }
 
-      // ONLY unlink if it is OUR symlink resolving to <lib>/skills/<name>
-      if (info.owned && (info.status === 'linked' || info.status === 'broken')) {
+      // ONLY remove if it is OUR managed symlink or OUR unmodified mirror directory
+      if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
         try {
-          // Double-check lstat is symlink right before unlink; never unlink library contents
           const lst = fs.lstatSync(info.path);
-          if (!lst.isSymbolicLink()) {
-            throw new Error('target changed to non-symlink');
+          if (target.mode === 'mirror' && !info.legacySymlink) {
+            if (lst.isSymbolicLink() || !lst.isDirectory()) {
+              throw new Error('mirror target changed to non-directory');
+            }
+            safeRemoveDirectory(info.path);
+          } else {
+            if (!lst.isSymbolicLink()) {
+              throw new Error('target changed to non-symlink');
+            }
+            fs.unlinkSync(info.path);
           }
-          fs.unlinkSync(info.path);
-          links[target.dir] = serializeLinkInfo({ status: 'missing', owned: false, path: info.path }, 'removed');
+          links[target.dir] = serializeLinkInfo(
+            { status: 'missing', owned: false, mode: target.mode, path: info.path },
+            'removed'
+          );
         } catch (err) {
           skillHadError = true;
-          errors.push(makeError('IO_ERROR', `Failed to remove symlink ${info.path}: ${err.message}`, { name, path: info.path }));
+          errors.push(
+            makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+              name,
+              path: info.path,
+            })
+          );
           links[target.dir] = serializeLinkInfo(info, 'error');
         }
         continue;
       }
 
-      // Real file/dir or foreign symlink: NEVER touch, report it
+      // Real file/dir, user-modified mirror, or foreign symlink: NEVER touch, report it
       skillHadError = true;
       errors.push(
         makeError(
@@ -1582,7 +2349,10 @@ function scanDoctorIssues(workspace, library, record) {
     }
 
     for (const target of TARGETS) {
-      const info = inspectLink(workspace, library, target.dir, name);
+      const info = inspectLink(workspace, library, target, name);
+      const modeFields = { mode: target.mode };
+      if (info.hardlinked !== undefined) modeFields.hardlinked = info.hardlinked;
+
       if (inLibrary) {
         if (info.status === 'linked') continue;
         if (info.status === 'missing') {
@@ -1591,6 +2361,7 @@ function scanDoctorIssues(workspace, library, record) {
             code: 'MISSING_LINK',
             name,
             target: target.dir,
+            ...modeFields,
             path: info.path,
             message: `Skill "${name}" is enabled in record but link is missing at ${info.path}`,
             fixable: true,
@@ -1601,9 +2372,12 @@ function scanDoctorIssues(workspace, library, record) {
             code: 'BROKEN_LINK',
             name,
             target: target.dir,
+            ...modeFields,
             path: info.path,
-            message: `Broken library symlink for "${name}" at ${info.path} (${info.detail || 'broken'})`,
-            fixable: info.owned,
+            detail: info.detail,
+            message: `Broken ${target.mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
+            fixable: Boolean(info.owned && !info.userModified),
+            inRecord: true,
           });
         } else if (info.status === 'conflict') {
           issues.push({
@@ -1611,21 +2385,25 @@ function scanDoctorIssues(workspace, library, record) {
             code: 'LINK_CONFLICT',
             name,
             target: target.dir,
+            ...modeFields,
             path: info.path,
+            detail: info.detail,
             message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
             fixable: false,
           });
         }
       } else {
-        // Skill missing from library: report dangling/conflict links if any
+        // Skill missing from library: report dangling/broken/conflict links if any
         if (info.status === 'broken') {
           issues.push({
             type: 'broken_link',
             code: 'BROKEN_LINK',
             name,
             target: target.dir,
+            ...modeFields,
             path: info.path,
-            message: `Broken symlink for removed skill "${name}" at ${info.path}`,
+            detail: info.detail,
+            message: `Broken ${target.mode} for removed skill "${name}" at ${info.path}`,
             fixable: false,
           });
         } else if (info.status === 'conflict') {
@@ -1634,7 +2412,9 @@ function scanDoctorIssues(workspace, library, record) {
             code: 'LINK_CONFLICT',
             name,
             target: target.dir,
+            ...modeFields,
             path: info.path,
+            detail: info.detail,
             message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
             fixable: false,
           });
@@ -1643,7 +2423,7 @@ function scanDoctorIssues(workspace, library, record) {
     }
   }
 
-  // 2. Scan target directories for OUR symlinks not listed in record.enabled
+  // 2. Scan target directories for OUR managed entries (symlinks or mirrors) not listed in record.enabled
   for (const target of TARGETS) {
     const dirPath = path.join(workspace, target.dir);
     let dirents;
@@ -1655,20 +2435,38 @@ function scanDoctorIssues(workspace, library, record) {
     dirents.sort((a, b) => cmpAscii(a.name, b.name));
 
     for (const d of dirents) {
+      if (d.name.startsWith('.')) continue;
       if (enabledSet.has(d.name)) continue;
-      const fullPath = path.join(dirPath, d.name);
-      const check = isSymlinkIntoLibrary(fullPath, library);
-      if (!check.isLibraryLink) continue;
+      const check = inspectManagedTargetEntry(workspace, library, target, d.name);
+      if (!check.managed) continue;
 
-      if (check.broken) {
+      const modeFields = { mode: target.mode };
+      if (check.hardlinked !== undefined) modeFields.hardlinked = check.hardlinked;
+
+      if (check.userModified) {
+        issues.push({
+          type: 'conflict',
+          code: 'LINK_CONFLICT',
+          name: d.name,
+          target: target.dir,
+          ...modeFields,
+          path: check.path,
+          detail: check.detail || 'mirror modified by user',
+          message: `Unrecorded mirror at ${check.path} was modified by user; left untouched`,
+          fixable: false,
+        });
+      } else if (check.broken) {
         issues.push({
           type: 'broken_link',
           code: 'BROKEN_LINK',
           name: d.name,
           target: target.dir,
-          path: fullPath,
-          message: `Broken unrecorded library symlink at ${fullPath}`,
+          ...modeFields,
+          path: check.path,
+          detail: check.detail,
+          message: `Broken unrecorded library ${target.mode} at ${check.path}`,
           fixable: true,
+          inRecord: false,
         });
       } else {
         issues.push({
@@ -1676,9 +2474,11 @@ function scanDoctorIssues(workspace, library, record) {
           code: 'UNRECORDED_LINK',
           name: d.name,
           target: target.dir,
-          path: fullPath,
-          message: `Library symlink at ${fullPath} is not listed in ${RECORD_FILENAME}`,
+          ...modeFields,
+          path: check.path,
+          message: `Library ${target.mode} at ${check.path} is not listed in ${RECORD_FILENAME}`,
           fixable: true,
+          inRecord: false,
         });
       }
     }
@@ -1715,34 +2515,74 @@ function cmdDoctor({ workspace, library, fix }) {
     const initialIssues = scanDoctorIssues(workspace, library, rec.record);
     for (const issue of initialIssues) {
       if (!issue.fixable) continue;
+      const target = getTargetByDir(issue.target);
+      if (!target) continue;
+
       if (issue.type === 'missing_link') {
         const expectedTarget = canonicalPath(getExpectedSkillDir(library, issue.name));
         try {
-          fs.mkdirSync(path.dirname(issue.path), { recursive: true });
-          fs.symlinkSync(expectedTarget, issue.path, 'dir');
-          fixed.push({
-            action: 'created_link',
-            name: issue.name,
-            target: issue.target,
-            path: issue.path,
-          });
+          if (target.mode === 'mirror') {
+            const created = buildAndInstallMirror(path.dirname(issue.path), issue.name, expectedTarget);
+            fixed.push({
+              action: 'created_link',
+              name: issue.name,
+              target: issue.target,
+              mode: 'mirror',
+              hardlinked: created.hardlinked,
+              path: issue.path,
+            });
+          } else {
+            fs.mkdirSync(path.dirname(issue.path), { recursive: true });
+            fs.symlinkSync(expectedTarget, issue.path, 'dir');
+            fixed.push({
+              action: 'created_link',
+              name: issue.name,
+              target: issue.target,
+              mode: 'symlink',
+              path: issue.path,
+            });
+          }
         } catch (err) {
-          runtimeErrors.push(makeError('IO_ERROR', `Failed to create symlink ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+          runtimeErrors.push(makeError('IO_ERROR', `Failed to create ${target.mode} ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+        }
+      } else if (issue.type === 'broken_link' && issue.inRecord) {
+        // Re-sync mirror or migrate legacy symlink for an enabled skill
+        const expectedTarget = canonicalPath(getExpectedSkillDir(library, issue.name));
+        const info = inspectLink(workspace, library, target, issue.name);
+        if (target.mode === 'mirror' && info.owned && !info.userModified) {
+          try {
+            const synced = buildAndInstallMirror(path.dirname(issue.path), issue.name, expectedTarget);
+            fixed.push({
+              action: 'recreated_link',
+              name: issue.name,
+              target: issue.target,
+              mode: 'mirror',
+              hardlinked: synced.hardlinked,
+              path: issue.path,
+            });
+          } catch (err) {
+            runtimeErrors.push(makeError('IO_ERROR', `Failed to sync mirror ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+          }
         }
       } else if (issue.type === 'unrecorded_link' || issue.type === 'broken_link') {
-        // Double check it is still our symlink before unlinking
-        const check = isSymlinkIntoLibrary(issue.path, library);
-        if (check.isLibraryLink) {
+        // Double-check it is still managed and unmodified before removing
+        const check = inspectManagedTargetEntry(workspace, library, target, issue.name);
+        if (check.managed && !check.userModified) {
           try {
-            fs.unlinkSync(issue.path);
+            if (check.isMirror) {
+              safeRemoveDirectory(issue.path);
+            } else {
+              fs.unlinkSync(issue.path);
+            }
             fixed.push({
               action: 'removed_link',
               name: issue.name,
               target: issue.target,
+              mode: target.mode,
               path: issue.path,
             });
           } catch (err) {
-            runtimeErrors.push(makeError('IO_ERROR', `Failed to remove symlink ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+            runtimeErrors.push(makeError('IO_ERROR', `Failed to remove ${target.mode} ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
           }
         }
       }
@@ -1787,7 +2627,7 @@ function cmdDoctor({ workspace, library, fix }) {
         version: rec.record.version,
         enabled: rec.record.enabled,
       },
-      issues: remainingIssues.map(({ code: _code, ...rest }) => rest),
+      issues: remainingIssues.map(({ code: _code, inRecord: _inRecord, ...rest }) => rest),
       fixed,
       gitExclude,
       errors,
@@ -1912,9 +2752,9 @@ function parseArgs(argv) {
 // ---------------------------------------------------------------------------
 
 function formatUsageText() {
-  const targetList = TARGETS.map((t) => `${t.dir} (${t.agents.join(', ')})`).join(', ');
+  const targetList = TARGETS.map((t) => `${t.dir} [${t.mode}] (${t.agents.join(', ')})`).join(', ');
   return [
-    `orca-skill ${CLI_VERSION} — manage workspace skill symlinks across AI agents`,
+    `orca-skill ${CLI_VERSION} — manage workspace skill links/mirrors across AI agents`,
     '',
     'Usage:',
     '  orca-skill [global-options] <command> [args]',

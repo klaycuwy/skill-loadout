@@ -52,8 +52,8 @@ describe('orca-skill doctor command', () => {
     // 1. Delete one of skill-a's links -> missing_link
     fs.unlinkSync(path.join(workspace, '.claude/skills/skill-a'));
 
-    // 2. Replace another of skill-a's links with a real directory -> conflict
-    fs.unlinkSync(path.join(workspace, '.agents/skills/skill-a'));
+    // 2. Replace another of skill-a's links (mirror dir) with an unmanaged real directory -> conflict
+    fs.rmSync(path.join(workspace, '.agents/skills/skill-a'), { recursive: true, force: true });
     const realConflictDir = path.join(workspace, '.agents/skills/skill-a');
     fs.mkdirSync(realConflictDir, { recursive: true });
     fs.writeFileSync(path.join(realConflictDir, 'keep.txt'), 'do not touch\n');
