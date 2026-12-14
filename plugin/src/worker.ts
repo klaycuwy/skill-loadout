@@ -11,7 +11,13 @@ import {
 } from './orcaCli'
 import type { SkillError, SkillsResponse, TargetInfo } from './protocol'
 import { createSerialQueue } from './remote'
-import { runSkillCommand, validateSkillNames, type SkillCommand } from './skills'
+import {
+  runSkillCommand,
+  validateSkillName,
+  validateSkillNames,
+  validateTags,
+  type SkillCommand
+} from './skills'
 import { resolveTarget } from './target'
 
 export type WorkerDeps = {
@@ -119,6 +125,26 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         () => ({ subcommand: 'doctor', fix: (input as { fix?: unknown } | null)?.fix === true }),
         signal
       )
+    )
+    orca.panels.handle('skills.setTags', (input, { signal }) =>
+      handle(() => {
+        const raw = (input ?? {}) as { name?: unknown; tags?: unknown }
+        return {
+          subcommand: 'tags',
+          name: validateSkillName(raw.name),
+          tags: validateTags(raw.tags)
+        }
+      }, signal)
+    )
+    orca.panels.handle('skills.remove', (input, { signal }) =>
+      handle(() => {
+        const raw = (input ?? {}) as { name?: unknown; dryRun?: unknown }
+        return {
+          subcommand: 'remove',
+          name: validateSkillName(raw.name),
+          dryRun: raw.dryRun === true
+        }
+      }, signal)
     )
   }
 }

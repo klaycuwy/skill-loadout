@@ -36,6 +36,8 @@ const readyList: ListResult = {
       description: '在提交前自动检查代码质量、边界条件与潜在安全问题。',
       path: '/home/klaycuwy/.orca-skill-library/skills/code-review',
       enabled: true,
+      tags: ['代码审查', '常用'],
+      fileCount: 4,
       links: {
         '.claude/skills': { status: 'linked', path: `${target.path}/.claude/skills/code-review` },
         '.agents/skills': { status: 'linked', path: `${target.path}/.agents/skills/code-review` },
@@ -48,6 +50,8 @@ const readyList: ListResult = {
       description: '根据路由和类型定义生成简洁的接口文档。',
       path: '/home/klaycuwy/.orca-skill-library/skills/api-docs',
       enabled: false,
+      tags: ['文档', '常用'],
+      fileCount: 2,
       links: {
         '.claude/skills': { status: 'missing', path: `${target.path}/.claude/skills/api-docs` },
         '.agents/skills': { status: 'missing', path: `${target.path}/.agents/skills/api-docs` },
@@ -112,6 +116,32 @@ export default defineCheck({
   },
   busy: {
     persisted: { plugin: { previewBusy: true } },
+    requests: {
+      'skills.list': () => ({ ok: true, target, result: readyList })
+    }
+  },
+  pendingDelete: {
+    persisted: {
+      plugin: {
+        previewPendingDelete: {
+          name: 'code-review',
+          preview: {
+            ok: true,
+            command: 'remove',
+            workspace: target.path,
+            library: '/home/klaycuwy/.orca-skill-library',
+            name: 'code-review',
+            dryRun: true,
+            workspaces: [
+              { path: '/home/klaycuwy/orca/projects/orca skill', present: true, action: 'would_disable' },
+              { path: '/home/klaycuwy/orca/projects/web-app', present: true, action: 'would_disable' }
+            ],
+            trashedTo: null,
+            errors: []
+          }
+        }
+      }
+    },
     requests: {
       'skills.list': () => ({ ok: true, target, result: readyList })
     }

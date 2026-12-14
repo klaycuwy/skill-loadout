@@ -1,4 +1,12 @@
-import type { DoctorResult, LinkInfo, ListResult, SkillError, TargetInfo, ToggleResult } from '../protocol'
+import type {
+  DoctorResult,
+  LinkInfo,
+  ListResult,
+  RemoveResult,
+  SkillError,
+  TargetInfo,
+  ToggleResult
+} from '../protocol'
 
 export type TargetDef = ListResult['targets'][number]
 
@@ -203,6 +211,27 @@ export function formatSkillError(error: SkillError): FormattedError {
         showDetails: true,
         detailsText: error.output || error.message
       }
+    case 'REMOVE_BLOCKED':
+      return {
+        title: '无法删除 Skill (REMOVE_BLOCKED)',
+        message: `删除被阻止，服务器仓库中的文件未做改动。${error.message}`,
+        showDetails: true,
+        detailsText: error.output || `${error.code}: ${error.message}`
+      }
+    case 'invalid_tag':
+    case 'INVALID_TAG':
+      return {
+        title: `标签格式无效 (${error.code})`,
+        message: '标签规则：每个标签 1–32 个字符，不能包含逗号或换行，最多 20 个标签。',
+        showDetails: false
+      }
+    case 'invalid_name':
+    case 'INVALID_NAME':
+      return {
+        title: `Skill 名称无效 (${error.code})`,
+        message: error.message,
+        showDetails: false
+      }
     default:
       return {
         title: `操作失败 (${error.code})`,
@@ -211,4 +240,65 @@ export function formatSkillError(error: SkillError): FormattedError {
         detailsText: error.output || `${error.code}: ${error.message}`
       }
   }
+}
+
+const TAG_PALETTE = ['accent', 'success', 'warning', 'neutral'] as const
+
+export function tagTone(tag: string): (typeof TAG_PALETTE)[number] {
+  let hash = 2166136261
+  for (let i = 0; i < tag.length; i += 1) {
+    hash ^= tag.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return TAG_PALETTE[(hash >>> 0) % TAG_PALETTE.length]
+}
+
+export function collectTagCounts(
+  skills: readonly { tags?: readonly string[] }[]
+): { tag: string; count: number }[] {
+  const counts = new Map<string, number>()
+  for (const skill of skills) {
+    for (const tag of skill.tags ?? []) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1)
+    }
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-Hans-CN'))
+}
+
+export const TAG_RULES_HINT = '标签规则：每个标签 1–32 个字符，不能包含逗号或换行，最多 20 个标签。'
+
+export function parseTagInput(raw: string): { tags: string[]; error: string | null } {
+  const parts = raw
+    .split(/[\s,，]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const tags: string[] = []
+  for (const part of parts) {
+    if (part.length < 1 || part.length > 32 || /[\r\n,，]/.test(part)) {
+      return { tags: [], error: TAG_RULES_HINT }
+    }
+    if (!tags.includes(part)) tags.push(part)
+  }
+  if (tags.length > 20) {
+    return { tags: [], error: TAG_RULES_HINT }
+  }
+  return { tags, error: null }
+}
+
+function folderNameOf(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || path
+}
+
+export function formatRemoveConfirm(name: string, result: RemoveResult): string {
+  const affected = result.workspaces.filter(
+    (w) => w.action === 'would_disable' || w.action === 'disabled' || w.present
+  )
+  if (affected.length === 0) {
+    return `删除 ${name}？当前没有工作区启用它，将移到服务器的回收目录 ~/.orca-skill-library/.trash/。`
+  }
+  const names = affected.map((w) => folderNameOf(w.path))
+  return `删除 ${name}？它会从 ${affected.length} 个工作区中移除（${names.join('、')}），并移到服务器的回收目录 ~/.orca-skill-library/.trash/。`
 }

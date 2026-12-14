@@ -15,6 +15,8 @@ export type SkillCommand =
   | { subcommand: 'list' }
   | { subcommand: 'enable' | 'disable'; names: readonly string[] }
   | { subcommand: 'doctor'; fix?: boolean }
+  | { subcommand: 'tags'; name: string; tags: readonly string[] }
+  | { subcommand: 'remove'; name: string; dryRun?: boolean }
 
 export type BuildOptions = {
   workspacePath: string
@@ -31,6 +33,13 @@ export function isValidSkillName(name: unknown): name is string {
   )
 }
 
+export function validateSkillName(name: unknown): string {
+  if (!isValidSkillName(name)) {
+    throw new SkillSyncError('invalid_name', `Invalid skill name: ${JSON.stringify(name)}`)
+  }
+  return name
+}
+
 export function validateSkillNames(names: unknown): string[] {
   if (!Array.isArray(names) || names.length === 0) {
     throw new SkillSyncError('invalid_name', 'Give at least one skill name.')
@@ -40,6 +49,29 @@ export function validateSkillNames(names: unknown): string[] {
     throw new SkillSyncError('invalid_name', `Invalid skill name: ${JSON.stringify(bad)}`)
   }
   return [...new Set(names as string[])]
+}
+
+export function validateTags(tags: unknown): string[] {
+  if (!Array.isArray(tags)) {
+    throw new SkillSyncError('invalid_tag', 'Tags must be an array of strings.')
+  }
+  const normalized: string[] = []
+  for (const tag of tags) {
+    if (typeof tag !== 'string') {
+      throw new SkillSyncError('invalid_tag', `Invalid tag: ${JSON.stringify(tag)}`)
+    }
+    if (tag.length < 1 || tag.length > 32 || tag.trim().length === 0) {
+      throw new SkillSyncError('invalid_tag', `Tag must be 1–32 non-empty characters: ${JSON.stringify(tag)}`)
+    }
+    if (/[,\r\n]/.test(tag) || hasControlCharacters(tag)) {
+      throw new SkillSyncError('invalid_tag', `Tag cannot contain commas or newlines: ${JSON.stringify(tag)}`)
+    }
+    if (!normalized.includes(tag)) normalized.push(tag)
+  }
+  if (normalized.length > 20) {
+    throw new SkillSyncError('invalid_tag', 'At most 20 tags are allowed per skill.')
+  }
+  return normalized
 }
 
 function quoteValue(value: string): string {
@@ -60,10 +92,15 @@ export function serverCliWord(serverCliPath: string | undefined): string {
 export function buildSkillCommand(command: SkillCommand, options: BuildOptions): string {
   const words = [serverCliWord(options.serverCliPath), command.subcommand]
   if (command.subcommand === 'doctor' && command.fix) words.push('--fix')
+  if (command.subcommand === 'remove' && command.dryRun) words.push('--dry-run')
   words.push('--workspace', quoteValue(options.workspacePath), '--frame', quoteValue(options.nonce))
   if (options.libraryPath) words.push('--library', quoteValue(options.libraryPath))
   if (command.subcommand === 'enable' || command.subcommand === 'disable') {
     words.push('--', ...validateSkillNames(command.names).map(quoteValue))
+  } else if (command.subcommand === 'tags') {
+    words.push('--', quoteValue(validateSkillName(command.name)), ...validateTags(command.tags).map(quoteValue))
+  } else if (command.subcommand === 'remove') {
+    words.push('--', quoteValue(validateSkillName(command.name)))
   }
   const text = words.join(' ')
   if (text.length > MAX_COMMAND_CHARS) {

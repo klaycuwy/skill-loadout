@@ -48,6 +48,8 @@ export type ListResult = OrcaSkillResult & {
     path: string
     enabled: boolean
     links: Record<string, LinkInfo>
+    tags?: string[]
+    fileCount?: number
   }[]
   missingFromLibrary: { name: string; enabled: boolean; links: Record<string, LinkInfo> }[]
 }
@@ -78,6 +80,27 @@ export type DoctorResult = OrcaSkillResult & {
   fixed: { action: string; name: string; target?: string; path?: string }[]
 }
 
+export type TagsResult = OrcaSkillResult & {
+  name: string
+  tags: string[]
+}
+
+export type RemoveWorkspaceAction = 'disabled' | 'would_disable' | 'not_present' | 'missing' | 'error'
+
+export type RemoveWorkspaceEntry = {
+  path: string
+  present: boolean
+  action: RemoveWorkspaceAction
+  errors?: CliError[]
+}
+
+export type RemoveResult = OrcaSkillResult & {
+  name: string
+  dryRun: boolean
+  workspaces: RemoveWorkspaceEntry[]
+  trashedTo: string | null
+}
+
 /** `result` is present whenever orca-skill replied, also when `ok` is false (e.g. conflicts). */
 export type SkillsResponse<T extends OrcaSkillResult = OrcaSkillResult> = {
   ok: boolean
@@ -93,5 +116,7 @@ declare module 'orca' {
     'skills.enable': { input: { names: string[] }; output: SkillsResponse<ToggleResult> }
     'skills.disable': { input: { names: string[] }; output: SkillsResponse<ToggleResult> }
     'skills.doctor': { input: { fix?: boolean } | undefined; output: SkillsResponse<DoctorResult> }
+    'skills.setTags': { input: { name: string; tags: string[] }; output: SkillsResponse<TagsResult> }
+    'skills.remove': { input: { name: string; dryRun?: boolean }; output: SkillsResponse<RemoveResult> }
   }
 }
