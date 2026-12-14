@@ -120,6 +120,10 @@ test('renders local target badge as 本机', async () => {
 test('toggle on sends skills.enable with name, disables switch while pending, and updates row', async () => {
   const received: unknown[] = []
   let resolveEnable!: (value: unknown) => void
+  let markStarted!: () => void
+  const enableStarted = new Promise<void>((resolve) => {
+    markStarted = resolve
+  })
   const enablePromise = new Promise((resolve) => {
     resolveEnable = resolve
   })
@@ -129,6 +133,7 @@ test('toggle on sends skills.enable with name, disables switch while pending, an
       'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
       'skills.enable': (input) => {
         received.push(input)
+        markStarted()
         return enablePromise
       }
     }
@@ -136,7 +141,8 @@ test('toggle on sends skills.enable with name, disables switch while pending, an
   view = await mount(panel, { host })
 
   const toggleDone = view.toggle({ label: '开关 beta' })
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await enableStarted
+  await new Promise((resolve) => setTimeout(resolve, 15))
 
   const pendingSwitch = view.find({ type: 'Switch', label: '开关 beta' })
   assert.equal(pendingSwitch?.props.disabled, true)
@@ -473,4 +479,179 @@ test('workspace.changed refreshes only when workspaceId actually changes', async
     }
   })
   assert.equal(listCalls, 2)
+})
+
+test('renders tags and fileCount, and tag filter narrows, clears, and survives refresh', async () => {
+  const listWithTags = makeList({
+    skills: [
+      { ...makeList().skills[0], tags: ['代码审查', '常用'], fileCount: 4 },
+      { ...makeList().skills[1], tags: ['常用'] },
+      { ...makeList().skills[2], tags: [] }
+    ]
+  })
+  const host = mockHost({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: listWithTags })
+    }
+  })
+  view = await mount(panel, { host })
+
+  assert.ok(view.find({ text: '4 个文件' }))
+  assert.ok(view.find({ type: 'Badge', text: '代码审查' }))
+  assert.ok(view.find({ type: 'Badge', text: '常用' }))
+  assert.ok(view.find({ text: '共 3 个' }))
+
+  await view.press({ type: 'Button', text: '代码审查 (1)' })
+  assert.ok(view.find({ text: '共 1 个' }))
+  assert.ok(view.find({ text: 'Alpha 助手' }))
+  assert.equal(view.find({ text: 'beta' }), null)
+
+  // Survives refresh
+  await view.press({ type: 'Button', text: '刷新' })
+  assert.ok(view.find({ text: '共 1 个' }))
+  assert.equal(view.find({ text: 'beta' }), null)
+
+  // Clicking active tag again clears filter
+  await view.press({ type: 'Button', text: '代码审查 (1)' })
+  assert.ok(view.find({ text: '共 3 个' }))
+  assert.ok(view.find({ text: 'beta' }))
+})
+
+test('edit tags normalises Chinese/English commas and spaces, validates rules, and saves', async () => {
+  const sent: unknown[] = []
+  let listCalls = 0
+  const host = mockHost({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: makeList({
+            skills: [{ ...makeList().skills[0], tags: ['旧标签'] }]
+          })
+        }
+      },
+      'skills.setTags': (input) => {
+        sent.push(input)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'tags',
+            workspace: '/srv/w',
+            library: '/home/u/.orca-skill-library',
+            name: 'alpha',
+            tags: ['前端', '后端', '工具'],
+            errors: []
+          }
+        }
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  assert.equal(listCalls, 1)
+
+  await view.press({ type: 'Button', text: '编辑标签' })
+  // Invalid tag (>32 chars) shows rule and sends nothing
+  await view.type({ label: '编辑 Alpha 助手 的标签' }, 'a'.repeat(33), { replace: true })
+  await view.press({ type: 'Button', text: '保存' })
+  assert.ok(view.find({ text: /标签规则：每个标签 1–32 个字符/ }))
+  assert.equal(sent.length, 0)
+
+  // Valid tags separated by Chinese comma, English comma, and spaces
+  await view.type({ label: '编辑 Alpha 助手 的标签' }, '前端，后端, 工具 前端', { replace: true })
+  await view.press({ type: 'Button', text: '保存' })
+
+  assert.deepEqual(sent, [{ name: 'alpha', tags: ['前端', '后端', '工具'] }])
+  assert.equal(listCalls, 2)
+})
+
+test('delete flow runs dry-run, shows confirmation, cancels cleanly, or confirms and refreshes', async () => {
+  const removeCalls: unknown[] = []
+  let listCalls = 0
+  const host = mockHost({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: makeList({
+            skills: [makeList().skills[0]]
+          })
+        }
+      },
+      'skills.remove': (input) => {
+        removeCalls.push(input)
+        const dryRun = Boolean((input as { dryRun?: boolean } | undefined)?.dryRun)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'remove',
+            workspace: '/srv/w',
+            library: '/home/u/.orca-skill-library',
+            name: 'alpha',
+            dryRun,
+            workspaces: [
+              { path: '/srv/proj-a', present: true, action: dryRun ? 'would_disable' : 'disabled' },
+              { path: '/srv/proj-b', present: true, action: dryRun ? 'would_disable' : 'disabled' },
+              { path: '/srv/proj-c', present: false, action: 'not_present' }
+            ],
+            trashedTo: dryRun ? null : '/home/u/.orca-skill-library/.trash/alpha-1',
+            errors: []
+          }
+        }
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  assert.equal(listCalls, 1)
+
+  await view.press({ label: '删除 Alpha 助手' })
+  assert.deepEqual(removeCalls, [{ name: 'alpha', dryRun: true }])
+  assert.ok(view.find({ type: 'Callout', text: /删除 alpha？它会从 2 个工作区中移除（proj-a、proj-b）/ }))
+
+  // Cancel does not call remove again
+  await view.press({ type: 'Button', text: '取消' })
+  assert.equal(removeCalls.length, 1)
+  assert.equal(view.find({ type: 'Callout', text: /确认删除/ }), null)
+
+  // Confirm calls real remove and refreshes
+  await view.press({ label: '删除 Alpha 助手' })
+  await view.press({ type: 'Button', text: '确认删除' })
+  assert.deepEqual(removeCalls, [
+    { name: 'alpha', dryRun: true },
+    { name: 'alpha', dryRun: true },
+    { name: 'alpha' }
+  ])
+  assert.equal(listCalls, 2)
+})
+
+test('shows REMOVE_BLOCKED error in Chinese with details', async () => {
+  const host = mockHost({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeList({ skills: [makeList().skills[0]] })
+      }),
+      'skills.remove': () => ({
+        ok: false,
+        target: remoteTarget,
+        error: {
+          code: 'REMOVE_BLOCKED',
+          message: 'Workspace proj-a has a conflict.',
+          output: 'conflict at /srv/proj-a/.claude/skills/alpha'
+        }
+      })
+    }
+  })
+  view = await mount(panel, { host })
+  await view.press({ label: '删除 Alpha 助手' })
+  assert.ok(view.find({ type: 'Callout', text: /无法删除 Skill \(REMOVE_BLOCKED\)/ }))
+  assert.ok(view.find({ type: 'Collapsible', title: '详细信息' }))
 })

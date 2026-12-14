@@ -303,3 +303,63 @@ test('concurrent requests run one terminal at a time', async () => {
   const one = ['terminal create', 'terminal read', 'terminal read', 'terminal close']
   assert.deepEqual(terminalVerbs, [...one, ...one, ...one])
 })
+
+test('skills.setTags quotes Chinese tags and tags with spaces or apostrophes, and empty clears', async () => {
+  const { fake, worker } = await start(
+    answers({ ok: true, command: 'tags', workspace: PATH, library: '/lib', name: 'alpha', tags: [], errors: [] })
+  )
+  await worker.request('skills.setTags', {
+    name: 'alpha',
+    tags: ['代码审查', 'my tag', "bob's", '代码审查']
+  })
+  await worker.request('skills.setTags', { name: 'alpha', tags: [] })
+
+  assert.match(fake.commands[0], / tags --workspace /)
+  assert.match(fake.commands[0], / -- 'alpha' '代码审查' 'my tag' 'bob'\\''s'; printf /)
+  assert.match(fake.commands[1], / -- 'alpha'; printf /)
+})
+
+test('skills.setTags and skills.remove validate name and tags before running anything', async () => {
+  const { fake, host, worker } = await start()
+
+  assert.equal((await worker.request('skills.setTags', { name: '../bad', tags: ['ok'] })).error?.code, 'invalid_name')
+  assert.equal((await worker.request('skills.remove', { name: 'bad/name' })).error?.code, 'invalid_name')
+
+  for (const tags of [
+    'not-an-array',
+    [''],
+    ['   '],
+    ['x'.repeat(33)],
+    ['a,b'],
+    ['a\nb'],
+    Array.from({ length: 21 }, (_, i) => `t${i}`)
+  ]) {
+    const res = await worker.request('skills.setTags', { name: 'alpha', tags: tags as string[] })
+    assert.equal(res.error?.code, 'invalid_tag', JSON.stringify(tags))
+  }
+  assert.deepEqual(fake.calls, [])
+  assert.deepEqual(host.calls, [])
+})
+
+test('skills.remove passes --dry-run only when requested', async () => {
+  const { fake, worker } = await start(
+    answers({
+      ok: true,
+      command: 'remove',
+      workspace: PATH,
+      library: '/lib',
+      name: 'alpha',
+      dryRun: true,
+      workspaces: [],
+      trashedTo: null,
+      errors: []
+    })
+  )
+  await worker.request('skills.remove', { name: 'alpha', dryRun: true })
+  await worker.request('skills.remove', { name: 'alpha' })
+
+  assert.match(fake.commands[0], / remove --dry-run --workspace /)
+  assert.match(fake.commands[0], / -- 'alpha'; printf /)
+  assert.match(fake.commands[1], / remove --workspace /)
+  assert.match(fake.commands[1], / -- 'alpha'; printf /)
+})

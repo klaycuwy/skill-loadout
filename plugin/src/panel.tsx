@@ -8,6 +8,8 @@ import {
   Collapsible,
   EmptyState,
   Heading,
+  IconButton,
+  Input,
   on,
   plugin,
   read,
@@ -26,17 +28,22 @@ import type {
   DoctorResult,
   ListResult,
   OrcaSkillResult,
+  RemoveResult,
   SkillError,
   SkillsResponse,
   TargetInfo
 } from './protocol'
 import {
+  collectTagCounts,
   formatDoctorIssue,
+  formatRemoveConfirm,
   formatSkillError,
   formatTargetLine,
   formatToggleConflict,
+  parseTagInput,
   summarizeMissingEntry,
   summarizeSkillStatus,
+  tagTone,
   truncateDescription
 } from './ui/messages'
 
@@ -48,6 +55,14 @@ const listAtom = atom<ListResult | null>(null)
 const errorAtom = atom<SkillError | null>(null)
 const doctorAtom = atom<DoctorResult | null>(null)
 const skillNoticesAtom = atom<Record<string, string>>({})
+const selectedTagAtom = atom<string | null>(null)
+const editingTagsAtom = atom<{ name: string; input: string; error: string | null } | null>(null)
+const pendingDeleteAtom = atom<{ name: string; preview: RemoveResult } | null>(null)
+const previewPendingDeleteAtom = atom<{ name: string; preview: RemoveResult } | null>(
+  'previewPendingDelete',
+  null,
+  { persist: 'plugin' }
+)
 
 let panelSignal: AbortSignal | undefined
 let knownWorkspaceId: string | null | undefined
@@ -250,6 +265,138 @@ async function runDoctor(fix: boolean): Promise<void> {
   }
 }
 
+function openTagEditor(name: string, tags: readonly string[]): void {
+  if (read(busyAtom)) return
+  set(pendingDeleteAtom, null)
+  set(editingTagsAtom, { name, input: tags.join(', '), error: null })
+}
+
+function updateTagInput(value: string): void {
+  update(editingTagsAtom, (prev) => (prev ? { ...prev, input: value, error: null } : null))
+}
+
+function cancelTagEditor(): void {
+  set(editingTagsAtom, null)
+}
+
+async function saveTags(name: string): Promise<void> {
+  if (read(busyAtom)) return
+  const current = read(editingTagsAtom)
+  if (!current || current.name !== name) return
+
+  const parsed = parseTagInput(current.input)
+  if (parsed.error) {
+    set(editingTagsAtom, { ...current, error: parsed.error })
+    return
+  }
+
+  const signal = panelSignal
+  set(busyAtom, true)
+  set(pendingSkillAtom, name)
+  set(errorAtom, null)
+
+  let response: SkillsResponse<Awaited<ReturnType<typeof plugin.request<'skills.setTags'>>>>
+  try {
+    response = await plugin.request(
+      'skills.setTags',
+      { name, tags: parsed.tags },
+      { signal, timeoutMs: 60_000 }
+    )
+  } catch (err) {
+    response = failure(err)
+  }
+  if (signal?.aborted) return
+
+  if (response.target !== undefined) set(targetAtom, response.target)
+  if (response.ok) {
+    set(editingTagsAtom, null)
+    await fetchList(signal)
+    if (signal?.aborted) return
+  } else if (response.error) {
+    set(errorAtom, response.error)
+  }
+
+  set(pendingSkillAtom, null)
+  set(busyAtom, false)
+  if (queuedRefresh) {
+    queuedRefresh = false
+    void refreshList()
+  }
+}
+
+async function startDelete(name: string): Promise<void> {
+  if (read(busyAtom)) return
+  const signal = panelSignal
+  set(busyAtom, true)
+  set(pendingSkillAtom, name)
+  set(editingTagsAtom, null)
+  set(pendingDeleteAtom, null)
+  set(errorAtom, null)
+
+  let response: SkillsResponse<RemoveResult>
+  try {
+    response = await plugin.request(
+      'skills.remove',
+      { name, dryRun: true },
+      { signal, timeoutMs: 60_000 }
+    )
+  } catch (err) {
+    response = failure<RemoveResult>(err)
+  }
+  if (signal?.aborted) return
+
+  if (response.target !== undefined) set(targetAtom, response.target)
+  if (response.ok && response.result) {
+    set(pendingDeleteAtom, { name, preview: response.result })
+  } else if (response.error) {
+    set(errorAtom, response.error)
+  }
+
+  set(pendingSkillAtom, null)
+  set(busyAtom, false)
+  if (queuedRefresh) {
+    queuedRefresh = false
+    void refreshList()
+  }
+}
+
+function cancelDelete(): void {
+  set(pendingDeleteAtom, null)
+}
+
+async function confirmDelete(name: string): Promise<void> {
+  if (read(busyAtom)) return
+  const signal = panelSignal
+  set(busyAtom, true)
+  set(pendingSkillAtom, name)
+  set(errorAtom, null)
+
+  let response: SkillsResponse<RemoveResult>
+  try {
+    response = await plugin.request('skills.remove', { name }, { signal, timeoutMs: 60_000 })
+  } catch (err) {
+    response = failure<RemoveResult>(err)
+  }
+  if (signal?.aborted) return
+
+  if (response.target !== undefined) set(targetAtom, response.target)
+  if (response.ok) {
+    set(pendingDeleteAtom, null)
+    await fetchList(signal)
+    if (signal?.aborted) return
+  } else {
+    set(pendingDeleteAtom, null)
+    if (response.error) set(errorAtom, response.error)
+  }
+
+  set(pendingSkillAtom, null)
+  set(busyAtom, false)
+  if (queuedRefresh) {
+    queuedRefresh = false
+    void refreshList()
+  }
+}
+
 export function setup(ctx: PanelContext): () => void {
   panelSignal = ctx.signal
   knownWorkspaceId = undefined
@@ -354,7 +501,16 @@ export default function Panel() {
   const error = read(errorAtom)
   const doctor = read(doctorAtom)
   const notices = read(skillNoticesAtom)
+  const selectedTag = read(selectedTagAtom)
+  const editingTags = read(editingTagsAtom)
+  const pendingDelete = read(pendingDeleteAtom) ?? read(previewPendingDeleteAtom)
   const targets = list?.targets ?? []
+  const tagCounts = list ? collectTagCounts(list.skills) : []
+  const filteredSkills = list
+    ? selectedTag
+      ? list.skills.filter((s) => s.tags?.includes(selectedTag))
+      : list.skills
+    : []
 
   return (
     <Stack gap="md">
@@ -409,11 +565,43 @@ export default function Panel() {
           />
         ) : (
           <Stack gap="sm">
-            {list.skills.map((skill) => {
+            <Row justify="between" align="center" gap="xs" wrap>
+              <Row gap="xs" align="center" wrap>
+                <Button
+                  size="xs"
+                  variant={selectedTag === null ? 'solid' : 'outline'}
+                  tone={selectedTag === null ? 'accent' : 'neutral'}
+                  onPress={() => set(selectedTagAtom, null)}
+                >
+                  全部
+                </Button>
+                {tagCounts.map(({ tag, count }) => {
+                  const active = selectedTag === tag
+                  return (
+                    <Button
+                      key={tag}
+                      size="xs"
+                      variant={active ? 'solid' : 'outline'}
+                      tone={active ? 'accent' : 'neutral'}
+                      onPress={() => set(selectedTagAtom, active ? null : tag)}
+                    >
+                      {`${tag} (${count})`}
+                    </Button>
+                  )
+                })}
+              </Row>
+              <Text size="xs" muted>
+                {`共 ${filteredSkills.length} 个`}
+              </Text>
+            </Row>
+
+            {filteredSkills.map((skill) => {
               const title = skill.displayName || skill.name
               const status = summarizeSkillStatus(skill.enabled, skill.links, targets)
               const notice = notices[skill.name]
-              const switchDisabled = isBusy || pendingSkill === skill.name
+              const rowDisabled = isBusy || pendingSkill === skill.name
+              const isEditing = editingTags?.name === skill.name
+              const isConfirmingDelete = pendingDelete?.name === skill.name
               return (
                 <Box
                   key={skill.name}
@@ -424,24 +612,126 @@ export default function Panel() {
                   gap="xs"
                 >
                   <Row justify="between" align="center" gap="sm">
-                    <Text weight="semibold" truncate>
-                      {title}
-                    </Text>
-                    <Switch
-                      label={`开关 ${title}`}
-                      checked={skill.enabled}
-                      disabled={switchDisabled}
-                      onChange={(next) => void toggleSkill(skill.name, next)}
-                    />
+                    <Row gap="xs" align="center" wrap>
+                      <Text weight="semibold" truncate>
+                        {title}
+                      </Text>
+                      {typeof skill.fileCount === 'number' ? (
+                        <Text size="xs" muted>
+                          {`${skill.fileCount} 个文件`}
+                        </Text>
+                      ) : null}
+                    </Row>
+                    <Row gap="xs" align="center">
+                      <IconButton
+                        icon="delete"
+                        label={`删除 ${title}`}
+                        tooltip="删除"
+                        variant="ghost"
+                        size="sm"
+                        disabled={rowDisabled}
+                        onPress={() => void startDelete(skill.name)}
+                      />
+                      <Switch
+                        label={`开关 ${title}`}
+                        checked={skill.enabled}
+                        disabled={rowDisabled}
+                        onChange={(next) => void toggleSkill(skill.name, next)}
+                      />
+                    </Row>
                   </Row>
                   {skill.description ? (
                     <Text size="sm" muted truncate>
                       {truncateDescription(skill.description)}
                     </Text>
                   ) : null}
-                  <Text size="xs" tone={status.tone}>
-                    {status.text}
-                  </Text>
+                  {skill.tags && skill.tags.length > 0 ? (
+                    <Row gap="xs" wrap>
+                      {skill.tags.map((tag) => (
+                        <Badge key={tag} tone={tagTone(tag)}>
+                          {tag}
+                        </Badge>
+                      ))}
+                    </Row>
+                  ) : null}
+                  <Row justify="between" align="center" gap="xs">
+                    <Text size="xs" tone={status.tone}>
+                      {status.text}
+                    </Text>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={rowDisabled}
+                      onPress={() => openTagEditor(skill.name, skill.tags ?? [])}
+                    >
+                      编辑标签
+                    </Button>
+                  </Row>
+                  {isEditing && editingTags ? (
+                    <Stack gap="xs">
+                      <Input
+                        label={`编辑 ${title} 的标签`}
+                        labelHidden
+                        value={editingTags.input}
+                        placeholder="用逗号或空格分隔标签"
+                        disabled={isBusy}
+                        onChange={(val) => updateTagInput(val)}
+                        onSubmit={() => void saveTags(skill.name)}
+                      />
+                      {editingTags.error ? (
+                        <Text size="xs" tone="danger">
+                          {editingTags.error}
+                        </Text>
+                      ) : null}
+                      <Row gap="xs">
+                        <Button
+                          size="xs"
+                          variant="solid"
+                          tone="accent"
+                          disabled={isBusy}
+                          onPress={() => void saveTags(skill.name)}
+                        >
+                          保存
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={isBusy}
+                          onPress={cancelTagEditor}
+                        >
+                          取消
+                        </Button>
+                      </Row>
+                    </Stack>
+                  ) : null}
+                  {isConfirmingDelete && pendingDelete ? (
+                    <Callout tone="warning" title="确认删除">
+                      <Stack gap="xs">
+                        <Text size="xs">
+                          {formatRemoveConfirm(skill.name, pendingDelete.preview)}
+                        </Text>
+                        <Row gap="xs">
+                          <Button
+                            size="xs"
+                            variant="solid"
+                            tone="danger"
+                            disabled={isBusy}
+                            onPress={() => void confirmDelete(skill.name)}
+                          >
+                            确认删除
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={isBusy}
+                            onPress={cancelDelete}
+                          >
+                            取消
+                          </Button>
+                        </Row>
+                      </Stack>
+                    </Callout>
+                  ) : null}
                   {notice ? (
                     <Text size="xs" tone="warning">
                       {notice}
