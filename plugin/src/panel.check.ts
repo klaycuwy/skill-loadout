@@ -1,65 +1,29 @@
-// Scenarios for `orca plugin check` covering initial, success, error, and timeout states.
+// Scenarios for `orca plugin check`. Requests are stubbed so no `orca` process is started.
 import { defineCheck } from 'orca/testing'
 
+const target = {
+  workspaceId: 'r::/home/klaycuwy/orca/projects/orca skill',
+  name: 'orca skill',
+  path: '/home/klaycuwy/orca/projects/orca skill',
+  location: 'remote',
+  environment: '07275649-590d-4845-b861-a9623e026425',
+  environmentName: '100.119.10.86'
+} as const
+
 export default defineCheck({
-  fresh: {},
-  succeeded: {
-    storage: {
-      lastProbeResult: {
-        ok: true,
-        status: 'ok',
-        workspace: {
-          id: 'ws-remote-1',
-          name: 'orca skill',
-          hostId: 'runtime:linux-server',
-          path: '/home/klaycuwy/orca/projects/orca skill'
-        },
-        elapsedMs: 412,
-        output:
-          '/home/klaycuwy/orca/projects/orca skill\nv24.24.0\nklaycuwy-QiTianM520-D198',
-        exitCode: 0
-      }
+  ready: {
+    requests: { 'skills.target': () => ({ ok: true, target }) }
+  },
+  ambiguous: {
+    requests: {
+      'skills.target': () => ({
+        ok: false,
+        target: { ...target, environment: null, environmentName: null },
+        error: { code: 'environment_ambiguous', message: 'Several Orca servers are saved (a, b).' }
+      })
     }
   },
-  failed: {
-    storage: {
-      lastProbeResult: {
-        ok: false,
-        status: 'error',
-        workspace: {
-          id: 'ws-remote-1',
-          name: 'orca skill',
-          hostId: 'runtime:linux-server',
-          path: '/home/klaycuwy/orca/projects/orca skill'
-        },
-        elapsedMs: 120,
-        output: 'bash: cd: /missing: No such file or directory',
-        exitCode: 1,
-        error: {
-          code: 'command_failed',
-          message: 'Probe command exited with status 1.'
-        }
-      }
-    }
-  },
-  timedOut: {
-    storage: {
-      lastProbeResult: {
-        ok: false,
-        status: 'timeout',
-        workspace: {
-          id: 'ws-remote-1',
-          name: 'orca skill',
-          hostId: 'runtime:linux-server',
-          path: '/home/klaycuwy/orca/projects/orca skill'
-        },
-        elapsedMs: 20001,
-        output: 'OSK_BEGIN_abc123\n/home/klaycuwy/orca/projects/orca skill',
-        error: {
-          code: 'timeout',
-          message: 'Timed out after 20000 ms waiting for probe output.'
-        }
-      }
-    }
+  noWorkspace: {
+    results: { 'workspace.readContext': null }
   }
 })

@@ -1,314 +1,305 @@
-// Unit tests for Skill Sync T0 probe worker and shell/marker helpers.
-import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
-import {
-  buildProbeCommand,
-  cleanTerminalText,
-  extractProbeOutput,
-  posixSingleQuote
-} from './probe'
-import * as main from './worker'
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { createFakeOrca, flag, frameLines, sentinel, type FakeOrcaOptions } from './fakeOrca'
+import { createActivate, type WorkerDeps } from './worker'
+import { pathFromWorkspaceId } from './target'
 
-const WORKSPACE_PATH = '/home/klaycuwy/orca/projects/orca skill'
+const PATH = "/home/klaycuwy/orca/projects/bob's orca skill"
+const REPO = '429bc7e6-4094-491c-b608-ec89900df349'
+const ID = `${REPO}::${PATH}`
+const LIST = { ok: true, command: 'list', skills: [{ name: 'alpha', enabled: false }], errors: [] }
 
-function extractNonceFromCommand(command: string): string {
-  const match = /\bn='([^']+)'/.exec(command)
-  assert.ok(match, `Expected nonce assignment in command: ${command}`)
-  return match[1]
+type Row = { id: string; path: string; hostId: string | null }
+
+async function start(
+  fakeOptions: FakeOrcaOptions = {},
+  setup: {
+    rows?: Row[]
+    focused?: string | null
+    settings?: Record<string, string>
+    deps?: WorkerDeps
+  } = {}
+) {
+  const fake = createFakeOrca({ environments: [{ id: 'env-1', name: 'server' }], ...fakeOptions })
+  const focused = setup.focused === undefined ? ID : setup.focused
+  const host = mockHost({
+    settings: setup.settings ?? {},
+    results: {
+      'workspace.readContext':
+        focused === null
+          ? null
+          : { workspaceId: focused, branch: 'main', displayName: 'orca skill', terminals: [] },
+      'workspace.list': {
+        workspaces: (setup.rows ?? []).map((row) => ({
+          ...row,
+          kind: 'folder',
+          name: 'row',
+          branch: null
+        })),
+        truncated: false
+      }
+    }
+  })
+  const module = {
+    default: createActivate({ createRunner: () => fake.runner, pollIntervalMs: 5, ...setup.deps })
+  }
+  const worker = await mountWorker(module, { host })
+  return { fake, host, worker }
 }
 
-test('posixSingleQuote and buildProbeCommand quote spaces/apostrophes and keep markers out of echo', () => {
-  assert.equal(posixSingleQuote(WORKSPACE_PATH), `'/home/klaycuwy/orca/projects/orca skill'`)
-  assert.equal(posixSingleQuote(`/tmp/user's dir`), `'/tmp/user'\\''s dir'`)
-
-  const nonce = 'deadbeef12345678'
-  const cmd = buildProbeCommand(WORKSPACE_PATH, nonce)
-  assert.ok(cmd.includes(`cd '/home/klaycuwy/orca/projects/orca skill'`))
-  assert.equal(cmd.includes(`OSK_BEGIN_${nonce}`), false)
-  assert.equal(cmd.includes(`OSK_END_${nonce}`), false)
+/** A well-behaved server: echo, frame and sentinel in one read. */
+const answers = (payload: unknown, status = 0): FakeOrcaOptions => ({
+  script: ({ command, nonce }) => [
+    { tail: [`$ ${command}`, ...frameLines(nonce, payload, status), sentinel(nonce, status)] }
+  ]
 })
 
-test('marker extraction ignores echoed command and strips ANSI noise and CR', () => {
-  const nonce = 'a1b2c3d4e5f60708'
-  const cmd = buildProbeCommand(WORKSPACE_PATH, nonce)
-  const raw = [
-    `\x1b[36muser@server\x1b[0m:~$ ${cmd}\r`,
-    `\x1b]0;skill-sync probe\x07\x1b[32mOSK_BEGIN_${nonce}\x1b[0m\r`,
-    `\x1b[1m${WORKSPACE_PATH}\x1b[0m\r`,
-    `v24.24.0\r`,
-    `klaycuwy-QiTianM520-D198\r`,
-    `\x1b[32mOSK_END_${nonce}:0:END\x1b[0m\r`,
-    `user@server:~$ `
-  ].join('\n')
+test('skills.list sends the documented argument arrays and returns the decoded JSON', async () => {
+  const { fake, worker } = await start(answers(LIST))
+  const response = await worker.request('skills.list')
 
-  const cleaned = cleanTerminalText(raw)
-  const extracted = extractProbeOutput(cleaned, nonce)
-  assert.deepEqual(extracted, {
-    found: true,
-    output: `${WORKSPACE_PATH}\nv24.24.0\nklaycuwy-QiTianM520-D198`,
-    exitCode: 0
-  })
-})
-
-test('probe succeeds across two reads, quotes space in path, ignores echo/ANSI, and closes terminal', async () => {
-  let createdCommand = ''
-  let readCount = 0
-
-  const host = mockHost({
-    results: {
-      'workspace.readContext': {
-        workspaceId: 'ws-remote-1',
-        branch: 'main',
-        displayName: 'orca skill',
-        terminals: []
-      },
-      'workspace.list': {
-        workspaces: [
-          {
-            id: 'ws-remote-1',
-            kind: 'folder',
-            name: 'orca skill',
-            path: WORKSPACE_PATH,
-            branch: null,
-            hostId: 'runtime:linux-server'
-          }
-        ],
-        truncated: false
-      },
-      'terminal.create': (params: { workspaceId: string; title?: string; command?: string }) => {
-        assert.equal(params.workspaceId, 'ws-remote-1')
-        assert.equal(params.title, 'skill-sync probe')
-        assert.ok(typeof params.command === 'string')
-        createdCommand = params.command
-        return { terminalId: 'term-42' }
-      },
-      'terminal.read': (params: { terminalId: string; maxLines?: number }) => {
-        assert.equal(params.terminalId, 'term-42')
-        readCount += 1
-        const nonce = extractNonceFromCommand(createdCommand)
-        if (readCount === 1) {
-          return {
-            lines: [
-              `\x1b[35muser@server\x1b[0m:~$ ${createdCommand}\r`,
-              `\x1b[32mOSK_BEGIN_${nonce}\x1b[0m\r`,
-              `${WORKSPACE_PATH}\r`
-            ],
-            truncated: false
-          }
-        }
-        return {
-          lines: [
-            `\x1b[35muser@server\x1b[0m:~$ ${createdCommand}\r`,
-            `\x1b[32mOSK_BEGIN_${nonce}\x1b[0m\r`,
-            `\x1b[1m${WORKSPACE_PATH}\x1b[0m\r`,
-            `v24.24.0\r`,
-            `klaycuwy-QiTianM520-D198\r`,
-            `\x1b[32mOSK_END_${nonce}:0:END\x1b[0m\r`,
-            `user@server:~$ `
-          ],
-          truncated: false
-        }
-      },
-      'terminal.close': { closed: true }
-    }
-  })
-
-  const worker = await mountWorker(main, { host })
-  const result = await worker.request('probe', { pollIntervalMs: 10, timeoutMs: 2000 })
-
-  assert.equal(result.ok, true)
-  assert.equal(result.status, 'ok')
-  assert.deepEqual(result.workspace, {
-    id: 'ws-remote-1',
+  assert.equal(response.ok, true)
+  assert.deepEqual(response.result, LIST)
+  assert.deepEqual(response.target, {
+    workspaceId: ID,
     name: 'orca skill',
-    hostId: 'runtime:linux-server',
-    path: WORKSPACE_PATH
+    path: PATH,
+    location: 'remote',
+    environment: 'env-1',
+    environmentName: 'server'
   })
-  assert.equal(result.output, `${WORKSPACE_PATH}\nv24.24.0\nklaycuwy-QiTianM520-D198`)
-  assert.equal(result.exitCode, 0)
-  assert.equal(result.error, undefined)
-  assert.equal(typeof result.elapsedMs, 'number')
-  assert.ok(createdCommand.includes(`cd '${WORKSPACE_PATH}'`))
-  assert.equal(readCount, 2)
-  assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'term-42' }])
+  const command = fake.commands[0]
+  const nonce = /--frame '([0-9a-f]{24})'/.exec(command)?.[1] ?? ''
+  assert.equal(
+    command,
+    `"$HOME/.orca-skill-library/bin/orca-skill" list --workspace '/home/klaycuwy/orca/projects/bob'\\''s orca skill' --frame '${nonce}'; printf '%s_%s:%d\\n' OSK_DONE ${nonce} $?`
+  )
+  const env = ['--environment', 'env-1']
+  assert.deepEqual(fake.calls, [
+    ['environment', 'list', '--json'],
+    ['terminal', 'create', ...env, '--worktree', `id:${ID}`, '--title', 'skill-sync', '--command', command, '--json'],
+    ['terminal', 'read', ...env, '--terminal', 'term_1', '--cursor', '0', '--limit', '2000', '--json'],
+    ['terminal', 'close', ...env, '--terminal', 'term_1', '--json']
+  ])
   assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
 })
 
-test('timeout path returns timeout status with last output and still calls terminal.close', async () => {
-  const host = mockHost({
-    results: {
-      'workspace.readContext': {
-        workspaceId: 'ws-remote-1',
-        branch: 'main',
-        displayName: 'orca skill',
-        terminals: []
-      },
-      'workspace.list': {
-        workspaces: [
-          {
-            id: 'ws-remote-1',
-            kind: 'folder',
-            name: 'orca skill',
-            path: WORKSPACE_PATH,
-            branch: null,
-            hostId: 'runtime:linux-server'
-          }
-        ],
-        truncated: false
-      },
-      'terminal.create': { terminalId: 'term-timeout' },
-      'terminal.read': {
-        lines: ['\x1b[33mstill starting shell...\x1b[0m\r'],
-        truncated: false
-      },
-      'terminal.close': { closed: true }
+test('collects a reply that arrives over several reads and cursor pages, with terminal noise', async () => {
+  const payload = { ...LIST, skills: [{ name: 'alpha', description: 'x'.repeat(400) }] }
+  const { fake, worker } = await start({
+    script: ({ command, nonce }) => {
+      const frame = frameLines(nonce, payload)
+      return [
+        { tail: [] },
+        { tail: [`\x1b]0;title\x07\x1b[32muser@server\x1b[0m:~$ ${command}\r`] },
+        { tail: [`${frame[0]}\r`, frame[1]], limited: true, latestCursor: '99' },
+        { tail: [`\x1b[1m${frame[2]}\x1b[0m`, ...frame.slice(3, 5)] },
+        { tail: [...frame.slice(5), `${sentinel(nonce)}\r`, 'user@server:~$ '] }
+      ]
     }
   })
+  const response = await worker.request('skills.list')
 
-  const worker = await mountWorker(main, { host })
-  const result = await worker.request('probe', { pollIntervalMs: 10, timeoutMs: 50 })
-
-  assert.equal(result.ok, false)
-  assert.equal(result.status, 'timeout')
-  assert.equal(result.error?.code, 'timeout')
-  assert.equal(result.output, 'still starting shell...')
-  assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'term-timeout' }])
-  assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
+  assert.equal(response.ok, true)
+  assert.deepEqual(response.result, payload)
+  const cursors = fake.calls.filter((a) => a[1] === 'read').map((a) => flag(a, '--cursor'))
+  assert.deepEqual(cursors, ['0', '0', '1', '3', '6'])
+  assert.deepEqual(fake.closed, ['term_1'])
 })
 
-test('terminal.read error still calls terminal.close', async () => {
-  const host = mockHost({
-    results: {
-      'workspace.readContext': {
-        workspaceId: 'ws-remote-1',
-        branch: 'main',
-        displayName: 'orca skill',
-        terminals: []
-      },
-      'workspace.list': {
-        workspaces: [
-          {
-            id: 'ws-remote-1',
-            kind: 'folder',
-            name: 'orca skill',
-            path: WORKSPACE_PATH,
-            branch: null,
-            hostId: 'runtime:linux-server'
-          }
-        ],
-        truncated: false
-      },
-      'terminal.create': { terminalId: 'term-err' },
-      'terminal.read': () => {
-        throw hostError('action_failed', 'terminal disconnected')
-      },
-      'terminal.close': { closed: true }
-    }
+test('a sentinel with exit 127 and no frame means the server CLI is not installed', async () => {
+  const { fake, worker } = await start({
+    script: ({ nonce }) => [
+      { tail: ['bash: /home/x/.orca-skill-library/bin/orca-skill: No such file', sentinel(nonce, 127)] }
+    ]
   })
+  const response = await worker.request('skills.list')
 
-  const worker = await mountWorker(main, { host })
-  const result = await worker.request('probe', { pollIntervalMs: 10, timeoutMs: 500 })
-
-  assert.equal(result.ok, false)
-  assert.equal(result.status, 'error')
-  assert.equal(result.error?.code, 'action_failed')
-  assert.match(result.error?.message ?? '', /terminal disconnected/)
-  assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'term-err' }])
-  assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
+  assert.equal(response.ok, false)
+  assert.equal(response.error?.code, 'server_cli_not_installed')
+  assert.match(response.error?.output ?? '', /No such file/)
+  assert.equal(response.target?.path, PATH)
+  assert.deepEqual(fake.closed, ['term_1'])
 })
 
-test('no focused workspace returns a clear error without opening a terminal', async () => {
-  const host = mockHost({
-    results: {
-      'workspace.readContext': null
-    }
+test('other frameless exits report the status and last lines', async () => {
+  const { worker } = await start({
+    script: ({ nonce }) => [{ tail: ['SyntaxError: boom', sentinel(nonce, 1)] }]
   })
-
-  const worker = await mountWorker(main, { host })
-  const result = await worker.request('probe')
-
-  assert.equal(result.ok, false)
-  assert.equal(result.status, 'error')
-  assert.equal(result.workspace, null)
-  assert.equal(result.error?.code, 'no_focused_workspace')
-  assert.equal(host.callsOf('terminal.create').length, 0)
-  assert.equal(host.callsOf('terminal.close').length, 0)
-  assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
+  const response = await worker.request('skills.list')
+  assert.equal(response.error?.code, 'remote_command_failed')
+  assert.match(response.error?.message ?? '', /status 1/)
+  assert.match(response.error?.output ?? '', /SyntaxError: boom/)
 })
 
-test('non-zero exit status returns command_failed error with captured output and closes terminal', async () => {
-  let createdCommand = ''
-  const host = mockHost({
-    results: {
-      'workspace.readContext': {
-        workspaceId: 'ws-remote-1',
-        branch: 'main',
-        displayName: 'orca skill',
-        terminals: []
-      },
-      'workspace.list': {
-        workspaces: [
-          {
-            id: 'ws-remote-1',
-            kind: 'folder',
-            name: 'orca skill',
-            path: '/nonexistent/path',
-            branch: null,
-            hostId: 'runtime:linux-server'
-          }
-        ],
-        truncated: false
-      },
-      'terminal.create': (params: { command?: string }) => {
-        createdCommand = params.command ?? ''
-        return { terminalId: 'term-exit1' }
-      },
-      'terminal.read': () => {
-        const nonce = extractNonceFromCommand(createdCommand)
-        return {
-          lines: [
-            `OSK_BEGIN_${nonce}`,
-            `sh: cd: /nonexistent/path: No such file or directory`,
-            `OSK_END_${nonce}:1:END`
-          ],
-          truncated: false
-        }
-      },
-      'terminal.close': { closed: true }
-    }
+test('a frame whose beginning was dropped by the terminal is reported as truncated', async () => {
+  const { worker } = await start({
+    script: ({ nonce }) => [
+      { tail: [...frameLines(nonce, LIST).slice(1), sentinel(nonce)], truncated: true }
+    ]
   })
-
-  const worker = await mountWorker(main, { host })
-  const result = await worker.request('probe', { pollIntervalMs: 10, timeoutMs: 500 })
-
-  assert.equal(result.ok, false)
-  assert.equal(result.status, 'error')
-  assert.equal(result.exitCode, 1)
-  assert.equal(result.error?.code, 'command_failed')
-  assert.equal(result.output, 'sh: cd: /nonexistent/path: No such file or directory')
-  assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'term-exit1' }])
-  assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
+  assert.equal((await worker.request('skills.list')).error?.code, 'output_truncated')
 })
 
-test('matchWorkspace falls back from id to path carried in the id', () => {
-  const focused = '429bc7e6-4094-491c-b608-ec89900df349::/home/klaycuwy/orca/projects/orca skill'
-  const remote = {
-    id: 'runtime:env1:429bc7e6-4094-491c-b608-ec89900df349::/home/klaycuwy/orca/projects/orca skill',
-    name: 'main',
-    path: WORKSPACE_PATH,
-    hostId: 'runtime:env1'
+test('timeout closes the terminal and reports the last lines', async () => {
+  const { fake, worker } = await start(
+    { script: () => [{ tail: ['still starting shell...'] }] },
+    { deps: { timeoutMs: 40 } }
+  )
+  const response = await worker.request('skills.list')
+  assert.equal(response.error?.code, 'timeout')
+  assert.equal(response.error?.output, 'still starting shell...')
+  assert.deepEqual(fake.closed, ['term_1'])
+})
+
+test('a terminal that exits early is reported and closed', async () => {
+  const { fake, worker } = await start({
+    script: () => [{ tail: ['logout'], status: 'exited' }, { tail: [], status: 'exited' }]
+  })
+  assert.equal((await worker.request('skills.list')).error?.code, 'terminal_exited')
+  assert.deepEqual(fake.closed, ['term_1'])
+})
+
+test('a refused id: selector is retried once with path:', async () => {
+  const { fake, worker } = await start({
+    ...answers(LIST),
+    rejectCreate: (selector) => (selector.startsWith('id:') ? 'selector_not_found' : undefined)
+  })
+  assert.equal((await worker.request('skills.list')).ok, true)
+  const selectors = fake.calls.filter((a) => a[1] === 'create').map((a) => flag(a, '--worktree'))
+  assert.deepEqual(selectors, [`id:${ID}`, `path:${PATH}`])
+  assert.deepEqual(fake.closed, ['term_1'])
+})
+
+test('terminal create failure is returned after the one retry, with nothing to close', async () => {
+  const { fake, worker } = await start({ rejectCreate: () => 'runtime_unavailable' })
+  const response = await worker.request('skills.list')
+  assert.equal(response.error?.code, 'runtime_unavailable')
+  assert.deepEqual(fake.verbs(), ['environment list', 'terminal create', 'terminal create'])
+})
+
+test('the environment setting is used without listing environments', async () => {
+  const { fake, worker } = await start(answers(LIST), {
+    settings: { environment: ' 100.119.10.86 ' }
+  })
+  const response = await worker.request('skills.list')
+  assert.equal(response.target?.environment, '100.119.10.86')
+  assert.ok(!fake.verbs().includes('environment list'))
+  assert.equal(flag(fake.calls[0], '--environment'), '100.119.10.86')
+})
+
+test('several or no saved environments are errors that open no terminal', async () => {
+  const many = await start({ environments: [{ id: 'a', name: 'alpha' }, { id: 'b', name: 'beta' }] })
+  const ambiguous = await many.worker.request('skills.list')
+  assert.equal(ambiguous.error?.code, 'environment_ambiguous')
+  assert.match(ambiguous.error?.message ?? '', /alpha, beta/)
+  assert.equal(ambiguous.target?.path, PATH)
+  assert.deepEqual(many.fake.verbs(), ['environment list'])
+  await many.worker.deactivate()
+
+  const none = await start({ environments: [] })
+  assert.equal((await none.worker.request('skills.target')).error?.code, 'environment_not_found')
+})
+
+test('a local workspace runs without --environment, using the listed path', async () => {
+  const { fake, worker } = await start(answers(LIST), {
+    focused: 'ws-local',
+    rows: [{ id: 'ws-local', path: '/home/me/project', hostId: 'local' }]
+  })
+  const response = await worker.request('skills.list')
+  assert.equal(response.ok, true)
+  assert.equal(response.target?.location, 'local')
+  assert.equal(response.target?.environment, null)
+  assert.ok(fake.calls.every((args) => !args.includes('--environment')))
+  assert.equal(flag(fake.calls[0], '--worktree'), 'id:ws-local')
+  assert.ok(fake.commands[0].includes("--workspace '/home/me/project'"))
+})
+
+test('a listed runtime: workspace is remote; a local Windows folder is unsupported', async () => {
+  const remote = await start(answers(LIST), {
+    rows: [{ id: ID, path: PATH, hostId: 'runtime:env-1' }]
+  })
+  assert.equal((await remote.worker.request('skills.target')).target?.environment, 'env-1')
+  await remote.worker.deactivate()
+
+  const windows = await start(
+    {},
+    { focused: 'w1', rows: [{ id: 'w1', path: 'C:\\Users\\lenovo\\x', hostId: null }] }
+  )
+  const response = await windows.worker.request('skills.list')
+  assert.equal(response.error?.code, 'unsupported_workspace')
+  assert.deepEqual(windows.fake.calls, [])
+})
+
+test('no focused workspace, and an id without a path, are clear errors', async () => {
+  const none = await start({}, { focused: null })
+  const response = await none.worker.request('skills.list')
+  assert.equal(response.error?.code, 'no_focused_workspace')
+  assert.equal(response.target, null)
+  await none.worker.deactivate()
+
+  const folder = await start({}, { focused: 'folder:5de15df3' })
+  assert.equal((await folder.worker.request('skills.list')).error?.code, 'workspace_path_unknown')
+  assert.equal(pathFromWorkspaceId(ID), PATH)
+  assert.equal(pathFromWorkspaceId('folder:5de15df3'), null)
+})
+
+test('enable, disable and doctor pass quoted arguments and the server CLI override', async () => {
+  const toggled = { ok: true, command: 'enable', results: [], errors: [] }
+  const { fake, worker } = await start(answers(toggled), {
+    settings: { serverCliPath: "~/tools/o'skill" }
+  })
+  assert.equal((await worker.request('skills.enable', { names: ['a.b', 'a.b', 'c_d-1'] })).ok, true)
+  await worker.request('skills.disable', { names: ['alpha'] })
+  await worker.request('skills.doctor', { fix: true })
+  await worker.request('skills.doctor')
+
+  const starts = fake.commands.map((c) => c.split(' --workspace ')[0])
+  const cli = `"$HOME"'/tools/o'\\''skill'`
+  assert.deepEqual(starts, [`${cli} enable`, `${cli} disable`, `${cli} doctor --fix`, `${cli} doctor`])
+  assert.match(fake.commands[0], / -- 'a\.b' 'c_d-1'; printf /)
+  assert.match(fake.commands[1], / -- 'alpha'; printf /)
+  assert.equal(fake.closed.length, 4)
+})
+
+test('a failed orca-skill reply keeps the result and surfaces its errors', async () => {
+  const conflict = {
+    ok: false,
+    command: 'enable',
+    results: [],
+    errors: [{ code: 'LINK_CONFLICT', message: 'existing directory' }]
   }
-  const other = { id: 'x::/tmp/other', name: 'other', path: '/tmp/other', hostId: 'local' }
-  assert.equal(main.pathFromWorkspaceId(focused), WORKSPACE_PATH)
-  assert.equal(main.pathFromWorkspaceId('folder:5de15df3'), null)
-  assert.equal(main.matchWorkspace(focused, [other, remote]).how, 'id suffix')
-  const byPath = main.matchWorkspace(focused, [other, { ...remote, id: 'renamed-id' }])
-  assert.equal(byPath.how, 'path from id')
-  assert.equal(byPath.found?.id, 'renamed-id')
-  assert.equal(main.matchWorkspace(focused, [other]).found, null)
-  assert.ok(main.describeMatch(focused, main.matchWorkspace(focused, [other]), [other], false).includes('x::/tmp/other'))
+  const { worker } = await start(answers(conflict, 2))
+  const response = await worker.request('skills.enable', { names: ['alpha'] })
+  assert.equal(response.ok, false)
+  assert.deepEqual(response.result, conflict)
+  assert.deepEqual(response.error, { code: 'LINK_CONFLICT', message: 'existing directory' })
+})
+
+test('invalid skill names are refused before anything runs', async () => {
+  const { fake, host, worker } = await start()
+  for (const names of [[], ['-x'], ['a..b'], ['a/b'], ['a b'], ['$(x)'], ["a'"], ['x'.repeat(256)], [5]]) {
+    const response = await worker.request('skills.enable', { names: names as string[] })
+    assert.equal(response.error?.code, 'invalid_name', JSON.stringify(names))
+  }
+  assert.equal((await worker.request('skills.disable')).error?.code, 'invalid_name')
+  assert.deepEqual(fake.calls, [])
+  assert.deepEqual(host.calls, [])
+})
+
+test('concurrent requests run one terminal at a time', async () => {
+  const { fake, worker } = await start({
+    script: ({ nonce }) => [
+      { tail: [] },
+      { tail: [...frameLines(nonce, LIST), sentinel(nonce)] }
+    ]
+  })
+  const responses = await Promise.all([
+    worker.request('skills.list'),
+    worker.request('skills.list'),
+    worker.request('skills.list')
+  ])
+  assert.ok(responses.every((r) => r.ok))
+  const terminalVerbs = fake.verbs().filter((v) => v.startsWith('terminal'))
+  const one = ['terminal create', 'terminal read', 'terminal read', 'terminal close']
+  assert.deepEqual(terminalVerbs, [...one, ...one, ...one])
 })

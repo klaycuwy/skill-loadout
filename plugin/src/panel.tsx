@@ -1,11 +1,9 @@
-// Components panel for the Skill Sync T0 probe plugin.
+// Minimal Skill Sync panel: shows the resolved target and the raw `skills.list` answer.
 import {
   atom,
-  Badge,
   Button,
   Callout,
   CodeView,
-  EmptyState,
   Heading,
   KeyValue,
   plugin,
@@ -14,148 +12,105 @@ import {
   set,
   Spinner,
   Stack,
-  Text,
   type HostError,
-  type PanelContext,
-  type Tone
+  type PanelContext
 } from 'orca'
-import type { ProbeResult, ProbeStatus } from './protocol'
+import type { SkillsResponse } from './protocol'
 
-const running = atom<boolean>(false)
-const lastResult = atom<ProbeResult | null>('lastProbeResult', null, { persist: 'storage' })
+const busy = atom<boolean>(false)
+const latest = atom<SkillsResponse | null>(null)
+const listing = atom<SkillsResponse | null>(null)
 
 let panelSignal: AbortSignal | undefined
 
-function statusTone(status: ProbeStatus): Tone {
-  if (status === 'ok') return 'success'
-  if (status === 'timeout') return 'warning'
-  return 'danger'
-}
-
-async function runProbe(): Promise<void> {
-  if (read(running)) return
-  set(running, true)
-  try {
-    const result = await plugin.request('probe', undefined, {
-      signal: panelSignal,
-      timeoutMs: 25_000
-    })
-    if (!panelSignal?.aborted) {
-      set(lastResult, result)
-    }
-  } catch (err) {
-    if (!panelSignal?.aborted) {
-      const hostErr = err as Partial<HostError>
-      const code = typeof hostErr?.code === 'string' ? hostErr.code : 'request_failed'
-      const message = err instanceof Error ? err.message : String(err)
-      set(lastResult, {
-        ok: false,
-        status: code === 'timeout' ? 'timeout' : 'error',
-        workspace: null,
-        elapsedMs: 0,
-        output: '',
-        error: { code, message }
-      })
-    }
-  } finally {
-    if (!panelSignal?.aborted) {
-      set(running, false)
+function failure(err: unknown): SkillsResponse {
+  const code = (err as Partial<HostError>)?.code
+  return {
+    ok: false,
+    target: null,
+    error: {
+      code: typeof code === 'string' ? code : 'request_failed',
+      message: err instanceof Error ? err.message : String(err)
     }
   }
 }
 
+async function request(name: 'skills.target' | 'skills.list'): Promise<void> {
+  if (read(busy)) return
+  const signal = panelSignal
+  set(busy, true)
+  let response: SkillsResponse
+  try {
+    // The worker gives up on a command after 45 s and then closes its terminal.
+    response = await plugin.request(name, undefined, { signal, timeoutMs: 60_000 })
+  } catch (err) {
+    response = failure(err)
+  }
+  if (signal?.aborted) return
+  set(latest, response)
+  if (name === 'skills.list') set(listing, response)
+  set(busy, false)
+}
+
 export function setup(ctx: PanelContext): () => void {
   panelSignal = ctx.signal
+  void request('skills.target')
   return () => {
     panelSignal = undefined
   }
 }
 
 export default function Panel() {
-  const isRunning = read(running)
-  const result = read(lastResult)
+  const isBusy = read(busy)
+  const response = read(latest)
+  const list = read(listing)
+  const target = response?.target
 
   return (
     <Stack gap="md">
-      <Row justify="between" align="center">
-        <Heading level={2}>Skill Sync</Heading>
-        {result ? <Badge tone={statusTone(result.status)}>{result.status}</Badge> : null}
-      </Row>
+      <Heading level={2}>Skill Sync</Heading>
+
+      {target ? (
+        <KeyValue
+          label="Target"
+          items={[
+            { label: 'Workspace', value: target.name || '(unnamed)' },
+            { label: 'Path', value: target.path || '(unknown)', code: true },
+            {
+              label: 'Server',
+              value:
+                target.location === 'local'
+                  ? 'this computer'
+                  : (target.environmentName ?? '(not resolved)')
+            }
+          ]}
+        />
+      ) : null}
+
+      {response?.error ? (
+        <Callout tone="danger" title={response.error.code}>
+          {response.error.message}
+        </Callout>
+      ) : null}
 
       <Row gap="sm" align="center">
         <Button
           variant="solid"
           tone="accent"
-          icon="play"
-          disabled={isRunning}
-          onPress={runProbe}
+          disabled={isBusy}
+          onPress={() => request('skills.list')}
         >
-          Run probe
+          List skills
         </Button>
-        {isRunning ? <Spinner label="Running probe" /> : null}
+        <Button disabled={isBusy} onPress={() => request('skills.target')}>
+          Refresh target
+        </Button>
+        {isBusy ? <Spinner label="Working" /> : null}
       </Row>
 
-      {!result ? (
-        <EmptyState
-          icon="terminal"
-          title="No probe run yet"
-          description="Focus a workspace and press Run probe to test terminal execution."
-        />
-      ) : (
-        <Stack gap="sm">
-          {result.error ? (
-            <Callout
-              tone={result.status === 'timeout' ? 'warning' : 'danger'}
-              title={result.error.code}
-            >
-              <Text>{result.error.message}</Text>
-            </Callout>
-          ) : null}
-
-          <KeyValue
-            label="Last probe result"
-            items={[
-              {
-                label: 'Status',
-                value: result.status,
-                tone: statusTone(result.status)
-              },
-              {
-                label: 'Workspace',
-                value: result.workspace?.name ?? '(none)'
-              },
-              {
-                label: 'Host ID',
-                value: result.workspace?.hostId ?? '(none)',
-                code: true
-              },
-              {
-                label: 'Path',
-                value: result.workspace?.path || '(none)',
-                code: true
-              },
-              {
-                label: 'Elapsed',
-                value: `${result.elapsedMs} ms`
-              },
-              ...(typeof result.exitCode === 'number'
-                ? [{ label: 'Exit code', value: result.exitCode }]
-                : [])
-            ]}
-          />
-
-          <CodeView
-            label={result.ok ? 'Captured output' : 'Last terminal output'}
-            code={result.output || '(empty)'}
-            wrap
-            maxHeight="md"
-          />
-
-          {result.diagnostics ? (
-            <CodeView label="Diagnostics" code={result.diagnostics} wrap maxHeight="md" />
-          ) : null}
-        </Stack>
-      )}
+      {list ? (
+        <CodeView label="skills.list result" code={JSON.stringify(list, null, 2)} wrap maxHeight="lg" />
+      ) : null}
     </Stack>
   )
 }

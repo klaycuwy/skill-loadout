@@ -1,74 +1,53 @@
-// Component panel tests for Skill Sync T0 probe UI.
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 
 let view: TestPanel | undefined
 afterEach(async () => {
-  if (view) {
-    await view.unmount()
-    view = undefined
-  }
+  await view?.unmount()
+  view = undefined
 })
 
-test('runs probe and displays workspace details and captured output', async () => {
+const target = {
+  workspaceId: 'r::/srv/w',
+  name: 'orca skill',
+  path: '/srv/w',
+  location: 'remote' as const,
+  environment: 'env-1',
+  environmentName: '100.119.10.86'
+}
+
+test('shows the resolved target, then the raw skills.list result', async () => {
   const host = mockHost({
     requests: {
-      probe: () => ({
+      'skills.target': () => ({ ok: true, target }),
+      'skills.list': () => ({
         ok: true,
-        status: 'ok' as const,
-        workspace: {
-          id: 'ws-remote-1',
-          name: 'orca skill',
-          hostId: 'runtime:linux-server',
-          path: '/home/klaycuwy/orca/projects/orca skill'
-        },
-        elapsedMs: 321,
-        output: '/home/klaycuwy/orca/projects/orca skill\nv24.24.0\nklaycuwy-QiTianM520-D198',
-        exitCode: 0
+        target,
+        result: { ok: true, command: 'list', workspace: '/srv/w', library: '/lib', errors: [] }
       })
     }
   })
-
   view = await mount(panel, { host })
-  assert.ok(view.find({ text: /No probe run yet/ }))
+  assert.ok(view.find({ text: /100\.119\.10\.86/ }))
+  assert.equal(view.find({ type: 'CodeView' }), null)
 
-  await view.press({ text: 'Run probe' })
-
-  assert.ok(view.find({ text: 'ok' }))
-  assert.ok(view.find({ text: /runtime:linux-server/ }))
-  assert.ok(view.find({ text: /321 ms/ }))
+  await view.press({ text: 'List skills' })
   assert.ok(view.find({ type: 'CodeView' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
 })
 
-test('shows error code, message, and last terminal output on failure', async () => {
+test('shows the error code and message', async () => {
   const host = mockHost({
     requests: {
-      probe: () => ({
+      'skills.target': () => ({
         ok: false,
-        status: 'timeout' as const,
-        workspace: {
-          id: 'ws-remote-1',
-          name: 'orca skill',
-          hostId: 'runtime:linux-server',
-          path: '/home/klaycuwy/orca/projects/orca skill'
-        },
-        elapsedMs: 20001,
-        output: 'partial shell output',
-        error: {
-          code: 'timeout',
-          message: 'Timed out after 20000 ms waiting for probe output.'
-        }
+        target: null,
+        error: { code: 'no_focused_workspace', message: 'No workspace is focused in Orca.' }
       })
     }
   })
-
   view = await mount(panel, { host })
-  await view.press({ text: 'Run probe' })
-
-  assert.ok(view.find({ type: 'Callout', text: /Timed out after 20000 ms/ }))
-  assert.ok(view.find({ type: 'CodeView' }))
+  assert.ok(view.find({ type: 'Callout', text: /No workspace is focused/ }))
   assert.deepEqual(view.errors, [])
-  assert.deepEqual(view.refusals, [])
 })
