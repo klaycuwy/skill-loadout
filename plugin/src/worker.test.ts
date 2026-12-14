@@ -293,3 +293,22 @@ test('non-zero exit status returns command_failed error with captured output and
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
+
+test('matchWorkspace falls back from id to path carried in the id', () => {
+  const focused = '429bc7e6-4094-491c-b608-ec89900df349::/home/klaycuwy/orca/projects/orca skill'
+  const remote = {
+    id: 'runtime:env1:429bc7e6-4094-491c-b608-ec89900df349::/home/klaycuwy/orca/projects/orca skill',
+    name: 'main',
+    path: WORKSPACE_PATH,
+    hostId: 'runtime:env1'
+  }
+  const other = { id: 'x::/tmp/other', name: 'other', path: '/tmp/other', hostId: 'local' }
+  assert.equal(main.pathFromWorkspaceId(focused), WORKSPACE_PATH)
+  assert.equal(main.pathFromWorkspaceId('folder:5de15df3'), null)
+  assert.equal(main.matchWorkspace(focused, [other, remote]).how, 'id suffix')
+  const byPath = main.matchWorkspace(focused, [other, { ...remote, id: 'renamed-id' }])
+  assert.equal(byPath.how, 'path from id')
+  assert.equal(byPath.found?.id, 'renamed-id')
+  assert.equal(main.matchWorkspace(focused, [other]).found, null)
+  assert.ok(main.describeMatch(focused, main.matchWorkspace(focused, [other]), [other], false).includes('x::/tmp/other'))
+})

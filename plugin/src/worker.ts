@@ -49,10 +49,78 @@ function errorMessageOf(err: unknown): string {
   return String(err)
 }
 
+
+type ListedWorkspace = {
+  id: string
+  name: string
+  path: string
+  hostId: string | null
+  kind?: string
+  branch?: string | null
+}
+
+type WorkspaceMatch = { found: ListedWorkspace | null; how: string }
+
+/** Workspace ids often look like "<repoId>::<path>"; returns the path part, or null. */
+export function pathFromWorkspaceId(id: string): string | null {
+  const at = id.lastIndexOf('::')
+  if (at === -1) return null
+  const p = id.slice(at + 2)
+  return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) ? p : null
+}
+
+/** Finds the focused workspace in workspace.list: exact id, then id suffix, then path. */
+export function matchWorkspace(focusedId: string, list: readonly ListedWorkspace[]): WorkspaceMatch {
+  const exact = list.find((w) => w.id === focusedId)
+  if (exact) return { found: exact, how: 'exact id' }
+  const suffix = list.filter((w) => w.id.endsWith(focusedId) || focusedId.endsWith(w.id))
+  if (suffix.length === 1) return { found: suffix[0], how: 'id suffix' }
+  const idPath = pathFromWorkspaceId(focusedId)
+  if (idPath) {
+    const byPath = list.filter((w) => w.path === idPath)
+    if (byPath.length === 1) return { found: byPath[0], how: 'path from id' }
+    if (byPath.length > 1) {
+      const remote = byPath.filter((w) => w.hostId && w.hostId !== 'local')
+      if (remote.length === 1) return { found: remote[0], how: 'path from id (remote host)' }
+      return { found: null, how: `path from id matched ${byPath.length} workspaces` }
+    }
+  }
+  return { found: null, how: 'no match' }
+}
+
+export function describeMatch(
+  focusedId: string,
+  match: WorkspaceMatch,
+  list: readonly ListedWorkspace[],
+  truncated: boolean
+): string {
+  const lines = [
+    `focused id: ${focusedId}`,
+    `match: ${match.how}`,
+    `workspace.list: ${list.length} rows${truncated ? ' (truncated)' : ''}`
+  ]
+  for (const w of list.slice(0, 25)) {
+    lines.push(`- ${w.id} | ${w.name} | host=${w.hostId ?? 'null'} | ${w.path}`)
+  }
+  if (list.length > 25) lines.push(`... ${list.length - 25} more`)
+  return lines.join('\n')
+}
+
 async function runProbe(
   orca: OrcaWorkerApi,
   input: ProbeRequestInput | undefined,
   signal: AbortSignal
+): Promise<ProbeResult> {
+  const diag: { text?: string } = {}
+  const result = await runProbeInner(orca, input, signal, diag)
+  return diag.text && result.diagnostics === undefined ? { ...result, diagnostics: diag.text } : result
+}
+
+async function runProbeInner(
+  orca: OrcaWorkerApi,
+  input: ProbeRequestInput | undefined,
+  signal: AbortSignal,
+  diag: { text?: string }
 ): Promise<ProbeResult> {
   const startedAt = Date.now()
   const pollIntervalMs =
@@ -85,31 +153,36 @@ async function runProbe(
     }
 
     const listed = await orca.host.call('workspace.list', undefined, { signal })
-    const found = listed.workspaces.find((item) => item.id === context.workspaceId)
-    if (!found) {
-      return {
-        ok: false,
-        status: 'error',
-        workspace: {
-          id: context.workspaceId,
-          name: context.displayName,
-          hostId: null,
-          path: ''
-        },
-        elapsedMs: Date.now() - startedAt,
-        output: '',
-        error: {
-          code: 'workspace_not_found',
-          message: `Focused workspace "${context.workspaceId}" was not found in workspace.list.`
+    const match = matchWorkspace(context.workspaceId, listed.workspaces)
+    const diagnostics = describeMatch(context.workspaceId, match, listed.workspaces, listed.truncated)
+    diag.text = diagnostics
+
+    if (match.found) {
+      workspace = {
+        id: match.found.id,
+        name: match.found.name || context.displayName,
+        hostId: match.found.hostId,
+        path: match.found.path
+      }
+    } else {
+      // Not in workspace.list: still try the focused id with the path its id carries
+      // ("<repoId>::<path>"), so the probe can tell whether terminal.create works at all.
+      const idPath = pathFromWorkspaceId(context.workspaceId)
+      if (!idPath) {
+        return {
+          ok: false,
+          status: 'error',
+          workspace: { id: context.workspaceId, name: context.displayName, hostId: null, path: '' },
+          elapsedMs: Date.now() - startedAt,
+          output: '',
+          diagnostics,
+          error: {
+            code: 'workspace_not_found',
+            message: `Focused workspace "${context.workspaceId}" was not found in workspace.list and its id carries no path.`
+          }
         }
       }
-    }
-
-    workspace = {
-      id: found.id,
-      name: found.name || context.displayName,
-      hostId: found.hostId,
-      path: found.path
+      workspace = { id: context.workspaceId, name: context.displayName, hostId: null, path: idPath }
     }
 
     const nonce = createNonce()

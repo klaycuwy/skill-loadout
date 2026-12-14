@@ -27,6 +27,8 @@ export type ProbeResult = {
   output: string
   exitCode?: number | null
   error?: ProbeErrorInfo
+  /** How the focused workspace was matched in workspace.list, plus what the list held. */
+  diagnostics?: string
 }
 
 declare module 'orca' {

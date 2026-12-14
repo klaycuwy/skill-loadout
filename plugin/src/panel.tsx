@@ -150,6 +150,10 @@ export default function Panel() {
             wrap
             maxHeight="md"
           />
+
+          {result.diagnostics ? (
+            <CodeView label="Diagnostics" code={result.diagnostics} wrap maxHeight="md" />
+          ) : null}
         </Stack>
       )}
     </Stack>
