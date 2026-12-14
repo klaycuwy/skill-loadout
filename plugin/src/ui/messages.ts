@@ -1,0 +1,214 @@
+import type { DoctorResult, LinkInfo, ListResult, SkillError, TargetInfo, ToggleResult } from '../protocol'
+
+export type TargetDef = ListResult['targets'][number]
+
+const TARGET_LABELS: Record<string, string> = {
+  '.claude/skills': 'Claude',
+  '.agents/skills': 'Codex/Antigravity',
+  '.codebuddy/skills': 'CodeBuddy'
+}
+
+export function targetLabel(dir: string, targets?: TargetDef[]): string {
+  const mapped = TARGET_LABELS[dir]
+  if (mapped) return mapped
+  const found = targets?.find((t) => t.dir === dir)
+  if (found && found.agents.length > 0) return found.agents.join('/')
+  return dir
+}
+
+export function formatTargetLine(target: TargetInfo): string {
+  if (target.location === 'local') return '本机'
+  return `服务器 ${target.environmentName || '未指定'}`
+}
+
+export function truncateDescription(text: string, maxLen = 90): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim()
+  if (singleLine.length <= maxLen) return singleLine
+  return `${singleLine.slice(0, maxLen - 1)}…`
+}
+
+export type StatusSummary = {
+  tone: 'neutral' | 'success' | 'warning' | 'danger'
+  text: string
+}
+
+export function summarizeSkillStatus(
+  enabled: boolean,
+  links: Record<string, LinkInfo>,
+  targets: TargetDef[]
+): StatusSummary {
+  const orderedDirs = targets.length > 0 ? targets.map((t) => t.dir) : Object.keys(links)
+  const entries = orderedDirs.map((dir) => ({
+    dir,
+    label: targetLabel(dir, targets),
+    info: links[dir]
+  }))
+
+  const conflicts = entries.filter((e) => e.info?.status === 'conflict').map((e) => e.label)
+  const broken = entries.filter((e) => e.info?.status === 'broken').map((e) => e.label)
+  const missing = entries.filter((e) => !e.info || e.info.status === 'missing').map((e) => e.label)
+  const linkedCount = entries.filter((e) => e.info?.status === 'linked').length
+
+  if (enabled) {
+    if (entries.length > 0 && linkedCount === entries.length) {
+      return { tone: 'success', text: `已同步到 ${entries.length} 个目录` }
+    }
+    const parts: string[] = []
+    if (conflicts.length > 0) parts.push(`${conflicts.join('、')} 有同名文件冲突（已保留原样）`)
+    if (broken.length > 0) parts.push(`${broken.join('、')} 链接已失效`)
+    if (missing.length > 0) parts.push(`${missing.join('、')} 缺少链接`)
+    return {
+      tone: conflicts.length > 0 || broken.length > 0 ? 'warning' : 'neutral',
+      text: parts.join('；') || '部分目录未同步'
+    }
+  }
+
+  if (conflicts.length > 0) {
+    return {
+      tone: 'warning',
+      text: `未开启（${conflicts.join('、')} 有同名文件冲突，已保留原样）`
+    }
+  }
+  if (broken.length > 0) {
+    return {
+      tone: 'warning',
+      text: `未开启（${broken.join('、')} 存在失效链接）`
+    }
+  }
+  if (linkedCount > 0) {
+    return { tone: 'warning', text: '未开启（仍有残留链接）' }
+  }
+  return { tone: 'neutral', text: '未开启' }
+}
+
+export function summarizeMissingEntry(
+  links: Record<string, LinkInfo>,
+  targets: TargetDef[]
+): string {
+  const dirs = targets.length > 0 ? targets.map((t) => t.dir) : Object.keys(links)
+  const broken = dirs.filter((d) => links[d]?.status === 'broken').map((d) => targetLabel(d, targets))
+  const linked = dirs.filter((d) => links[d]?.status === 'linked').map((d) => targetLabel(d, targets))
+  const conflicts = dirs.filter((d) => links[d]?.status === 'conflict').map((d) => targetLabel(d, targets))
+
+  const parts: string[] = []
+  if (broken.length > 0) parts.push(`${broken.join('、')} 存在失效链接`)
+  if (linked.length > 0) parts.push(`${linked.join('、')} 仍有链接`)
+  if (conflicts.length > 0) parts.push(`${conflicts.join('、')} 有同名文件冲突（不会删除）`)
+  return parts.join('；') || '仅工作区记录中残留'
+}
+
+export function formatToggleConflict(
+  entry: ToggleResult['results'][number],
+  targets: TargetDef[],
+  errors: ToggleResult['errors']
+): string | null {
+  const conflictDirs = Object.entries(entry.links)
+    .filter(([, info]) => info.status === 'conflict' || info.action === 'conflict' || info.action === 'skipped_conflict')
+    .map(([dir]) => `${targetLabel(dir, targets)}（${dir}）`)
+
+  if (conflictDirs.length > 0) {
+    return `${conflictDirs.join('、')} 已存在同名文件或文件夹，已保留原样未覆盖。`
+  }
+
+  const relatedErrors = errors.filter((e) => !e.name || e.name === entry.name)
+  if (relatedErrors.length > 0) {
+    return relatedErrors.map((e) => e.message).join('；')
+  }
+  return null
+}
+
+const ISSUE_TYPE_LABELS: Record<string, string> = {
+  missing_link: '缺少链接',
+  broken_link: '链接失效',
+  conflict: '同名冲突（需手动处理）',
+  unrecorded_link: '未记录的残留链接',
+  missing_from_library: '仓库中已不存在'
+}
+
+export function formatDoctorIssue(
+  issue: DoctorResult['issues'][number],
+  targets: TargetDef[]
+): string {
+  const kind = ISSUE_TYPE_LABELS[issue.type] ?? issue.type
+  const where = issue.target ? ` [${targetLabel(issue.target, targets)}]` : ''
+  return `${kind}：${issue.name}${where}`
+}
+
+export type FormattedError = {
+  title: string
+  message: string
+  showDetails: boolean
+  detailsText?: string
+}
+
+function extractParenNames(message: string): string | null {
+  const match = /\(([^)]+)\)/.exec(message)
+  return match?.[1]?.trim() || null
+}
+
+export function formatSkillError(error: SkillError): FormattedError {
+  switch (error.code) {
+    case 'no_focused_workspace':
+      return {
+        title: '未选中工作区',
+        message: '请先在 Orca 中打开或选中一个工作区，然后再点「刷新」。',
+        showDetails: false
+      }
+    case 'server_cli_not_installed':
+      return {
+        title: '服务器未安装同步工具',
+        message: '服务器上尚未安装 orca-skill 工具。请查看项目中的 docs/INSTALL.md 完成服务器端安装后再试。',
+        showDetails: Boolean(error.output),
+        detailsText: error.output
+      }
+    case 'environment_ambiguous': {
+      const names = extractParenNames(error.message)
+      const listHint = names ? `（${names}）` : ''
+      return {
+        title: '检测到多个服务器环境',
+        message: `本机保存了多个服务器环境${listHint}，请在插件设置中填写「Server environment」指定其中一个。`,
+        showDetails: false
+      }
+    }
+    case 'environment_not_found':
+      return {
+        title: '未找到服务器环境',
+        message: '未找到可用的服务器环境。请在插件设置中填写「Server environment」（可在终端运行 orca environment list 查看名称）。',
+        showDetails: false
+      }
+    case 'orca_cli_not_found':
+      return {
+        title: '未找到本地 Orca CLI',
+        message: '无法找到本地 orca 命令。请在插件设置中填写「Orca CLI path」为本地 orca 可执行文件的完整路径。',
+        showDetails: false
+      }
+    case 'unsupported_workspace':
+      return {
+        title: `不支持的工作区 (${error.code})`,
+        message: `Skill 同步仅支持 Linux 或 macOS 服务器（或本机）工作区。${error.message}`,
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    case 'timeout':
+      return {
+        title: `操作超时 (${error.code})`,
+        message: `请求服务器超时，请稍后重试。${error.message}`,
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    case 'output_truncated':
+      return {
+        title: `输出被截断 (${error.code})`,
+        message: `终端返回内容过长被截断，请点「刷新」重试。${error.message}`,
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    default:
+      return {
+        title: `操作失败 (${error.code})`,
+        message: error.message,
+        showDetails: true,
+        detailsText: error.output || `${error.code}: ${error.message}`
+      }
+  }
+}
