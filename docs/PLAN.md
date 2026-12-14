@@ -129,3 +129,15 @@
 - 发现：Antigravity 不跟随软链接（目录软链接、`SKILL.md` 软链接都不认），认真实文件和硬链接。
   因此 `.agents/skills` 采用「真实目录 + 硬链接」镜像模式（标记文件 `.orca-skill-managed.json`），`.claude/skills`、`.codebuddy/skills` 仍用软链接。
 - 另：Antigravity 也读旧目录 `.agent/skills`（Codex 不读），可用于「只给 Antigravity」；「只给 Codex」待 Codex 登录后实测。
+
+## 当前进度（2026-12-15，插件 v0.4.1）
+
+已完成并推到 main：
+- v0.2：分类（每个 skill 一个 Skills-Manager 式分类）、删除（移到 `~/.orca-skill-library/.trash`）、「更新插件」自更新。
+- v0.3（T7）：按 Agent 单独安装（Claude `.claude/skills`、Antigravity 独占 `.agent/skills`、CodeBuddy `.codebuddy/skills`、Codex `.agents/skills`；Codex 开 ⇒ Antigravity 也开）；全局分类（`meta.json` 的 `globalCategories`，装到服务器 `~/.claude/skills`、`~/.codebuddy/skills`、`~/.agents/skills`，只动自己的条目）。实测：各 Agent 可见性正确、全局开/关干净、Orca 自带全局 skill 未受影响。
+- v0.4（T8）：面板改为自定义 HTML 面板（`src/panel.ts` + `src/ui/*`），Agent 用官方 logo 按钮（logo 内嵌为 data URI，来源见 `plugin/assets/agents/SOURCES.md`）；分类按钮带 🌐 设全局；选中分类再点不取消；更新分两步（检查 → 有新版才出现 ⬇）。
+- v0.4.1：每个分类固定颜色（按编号 00–09，见 `CATEGORY_COLORS`）。
+
+界面预览：`node plugin/scripts/preview.mjs` 生成 `plugin/.preview/*.png`（headless Chrome，深/浅色）。
+服务器现状：没有全局分类；主工作区没有开启任何 skill；仓库 16 个 skill。
+用户偏好：界面能用图标就不用文字；回复用中文；能自己测的不要让用户测。
