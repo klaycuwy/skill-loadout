@@ -32,6 +32,24 @@ export function formatGlobalEnableConfirm(category: string, count: number): stri
   return `「${category}」里的 ${count} 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。`
 }
 
+export function formatAgentTooltip(label: string, on: boolean): string {
+  return on ? `${label}：已安装，点击移除` : `${label}：点击安装`
+}
+
+export function formatAllAgentsTooltip(allOn: boolean): string {
+  return allOn ? '从所有 Agent 移除' : '给所有 Agent 安装'
+}
+
+export function formatGlobalToggleTooltip(category: string, isGlobal: boolean): string {
+  return isGlobal
+    ? `「${category}」已设为全局，点击取消全局`
+    : `将「${category}」设为全局（所有项目、所有 Agent）`
+}
+
+export function formatUpdateTooltip(behind: number): string {
+  return `更新到最新版（${behind} 个更新）`
+}
+
 const TARGET_LABELS: Record<string, string> = {
   '.claude/skills': 'Claude',
   '.agents/skills': 'Codex/Antigravity',

@@ -1,0 +1,1147 @@
+import { assert, hostError, test } from 'orca/testing'
+import {
+  makeGlobalLinks,
+  makeGlobalResultFixture,
+  makeListResultFixture,
+  makeProjectLinks,
+  makeSkillFixture
+} from '../fakeOrca'
+import {
+  AGENT_IDS,
+  type AgentId,
+  type DoctorResult,
+  type ListResult,
+  type TargetInfo,
+  type ToggleResult
+} from '../protocol'
+import { PanelController, type FrameBridge } from './controller'
+import {
+  collectTagCounts,
+  computeNextAgents,
+  formatAgentTooltip,
+  formatAllAgentsTooltip,
+  formatGlobalEnableConfirm,
+  formatGlobalToggleTooltip,
+  formatRemoveConfirm,
+  formatTargetLine,
+  formatUpdateTooltip,
+  parseTagInput
+} from './messages'
+import { renderPanelHtml, type AgentAssets } from './render'
+import {
+  createInitialState,
+  selectCategory,
+  toggleGlobalConfirm,
+  UPDATE_CHECK_STORAGE_KEY
+} from './state'
+
+const TEST_ASSETS: AgentAssets = {
+  claude: '/assets/agents/claude.png',
+  antigravity: '/assets/agents/antigravity.png',
+  codebuddy: '/assets/agents/codebuddy.svg',
+  codex: '/assets/agents/codex.png'
+}
+
+const remoteTarget: TargetInfo = {
+  workspaceId: 'r::/srv/w',
+  name: 'orca skill',
+  path: '/srv/w',
+  location: 'remote',
+  environment: 'env-1',
+  environmentName: '100.119.10.86'
+}
+
+const localTarget: TargetInfo = {
+  workspaceId: 'l::/home/user/proj',
+  name: 'local-proj',
+  path: '/home/user/proj',
+  location: 'local',
+  environment: null,
+  environmentName: null
+}
+
+const LIB = '/home/u/.orca-skill-library'
+
+function makeList(overrides: Partial<ListResult> = {}): ListResult {
+  const skills = [
+    makeSkillFixture('/srv/w', LIB, 'alpha', {
+      displayName: 'Alpha 助手',
+      description: '用于测试的第一个技能描述',
+      agents: ['claude', 'antigravity', 'codebuddy', 'codex']
+    }),
+    makeSkillFixture('/srv/w', LIB, 'beta', {
+      description: '第二个技能，用于测试关闭状态',
+      agents: []
+    }),
+    makeSkillFixture('/srv/w', LIB, 'gamma', {
+      displayName: 'Gamma 工具',
+      description: '存在部分冲突和失效链接',
+      agents: ['claude', 'antigravity', 'codebuddy', 'codex'],
+      links: makeProjectLinks('/srv/w', 'gamma', ['claude', 'antigravity', 'codebuddy', 'codex'], {
+        '.agents/skills': { status: 'broken' },
+        '.codebuddy/skills': { status: 'conflict' }
+      })
+    })
+  ]
+  return makeListResultFixture('/srv/w', LIB, skills, overrides)
+}
+
+function makeSetAgentsResponse(name: string, agents: AgentId[]): {
+  ok: true
+  target: TargetInfo
+  result: ToggleResult
+} {
+  return {
+    ok: true,
+    target: remoteTarget,
+    result: {
+      ok: true,
+      command: agents.length === 0 ? 'disable' : 'enable',
+      workspace: '/srv/w',
+      library: LIB,
+      record: {
+        path: '/srv/w/.orca-skills.json',
+        exists: true,
+        version: 2,
+        enabled: agents.length > 0 ? { [name]: agents } : {}
+      },
+      results: [
+        {
+          name,
+          ok: true,
+          enabled: agents.length > 0,
+          agents,
+          links: makeProjectLinks('/srv/w', name, agents)
+        }
+      ],
+      errors: []
+    }
+  }
+}
+
+type MockBridge = FrameBridge & {
+  emit(event: string, payload: unknown): void
+  stored: Map<string, unknown>
+}
+
+function createMockBridge(options: {
+  requests?: Record<string, (input: unknown) => unknown | Promise<unknown>>
+  storage?: Record<string, unknown>
+}): MockBridge {
+  const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
+  const stored = new Map<string, unknown>(Object.entries(options.storage ?? {}))
+  return {
+    stored,
+    plugin: {
+      async request(name, input) {
+        const handler = options.requests?.[name]
+        if (!handler) {
+          return { ok: false, error: { code: 'unknown_method', message: `Unhandled ${name}` } }
+        }
+        return await handler(input)
+      }
+    },
+    on(event, handler) {
+      let set = listeners.get(event)
+      if (!set) {
+        set = new Set()
+        listeners.set(event, set)
+      }
+      set.add(handler)
+      return {
+        dispose() {
+          set?.delete(handler)
+        }
+      }
+    },
+    storage: {
+      async get(key) {
+        return stored.has(key) ? stored.get(key) : null
+      },
+      async set(key, value) {
+        stored.set(key, value)
+      }
+    },
+    emit(event, payload) {
+      for (const fn of listeners.get(event) ?? []) {
+        fn(payload)
+      }
+    }
+  }
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve()
+  }
+}
+
+function assertCleanHtml(html: string): void {
+  assert.ok(!html.includes('开关 '), 'unexpected "开关 " prefix')
+  assert.ok(!html.includes('个文件'), 'unexpected "个文件" text')
+  assert.ok(!html.includes('未开启'), 'unexpected "未开启" text')
+  assert.ok(!/共\s*\d+\s*个/.test(html), 'unexpected "共 N 个" text')
+  assert.ok(!/已同步\s*\d+\s*个目录/.test(html), 'unexpected "已同步 N 个目录" text')
+}
+
+test('pure helpers: computeNextAgents, parseTagInput, collectTagCounts, and formatters', () => {
+  // Codex ON -> Antigravity ON (coupled)
+  assert.deepEqual(computeNextAgents([], 'codex'), {
+    next: ['antigravity', 'codex'],
+    coupled: true
+  })
+  // Antigravity OFF while Codex ON -> Codex OFF (coupled)
+  assert.deepEqual(computeNextAgents(['claude', 'antigravity', 'codex'], 'antigravity'), {
+    next: ['claude'],
+    coupled: true
+  })
+  // Codex OFF keeps Antigravity ON
+  assert.deepEqual(computeNextAgents(['antigravity', 'codex'], 'codex'), {
+    next: ['antigravity'],
+    coupled: false
+  })
+
+  // Tag parsing keeps spaces inside names, splits Chinese/English commas, deduplicates
+  assert.deepEqual(parseTagInput('00 通用辅助，04 网页与界面, 00 通用辅助'), {
+    tags: ['00 通用辅助', '04 网页与界面'],
+    error: null
+  })
+  assert.ok(parseTagInput('a'.repeat(33)).error)
+
+  // Tag counting sorts numerically in zh-Hans-CN
+  const counts = collectTagCounts([
+    { tags: ['04 网页与界面', '00 通用辅助'] },
+    { tags: ['00 通用辅助'] }
+  ])
+  assert.deepEqual(counts, [
+    { tag: '00 通用辅助', count: 2 },
+    { tag: '04 网页与界面', count: 1 }
+  ])
+
+  // Tooltips and labels
+  assert.equal(formatAgentTooltip('Claude', true), 'Claude：已安装，点击移除')
+  assert.equal(formatAgentTooltip('Claude', false), 'Claude：点击安装')
+  assert.equal(formatAllAgentsTooltip(false), '给所有 Agent 安装')
+  assert.equal(formatAllAgentsTooltip(true), '从所有 Agent 移除')
+  assert.equal(formatUpdateTooltip(3), '更新到最新版（3 个更新）')
+  assert.match(formatGlobalToggleTooltip('00 通用辅助', false), /设为全局/)
+  assert.match(formatGlobalToggleTooltip('00 通用辅助', true), /取消全局/)
+  assert.equal(formatTargetLine(localTarget), '本机')
+  assert.equal(formatTargetLine(remoteTarget), '服务器 100.119.10.86')
+  assert.equal(
+    formatGlobalEnableConfirm('00 通用辅助', 4),
+    '「00 通用辅助」里的 4 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。'
+  )
+  assert.match(
+    formatRemoveConfirm('alpha', {
+      ok: true,
+      command: 'remove',
+      workspace: '/srv/w',
+      library: LIB,
+      name: 'alpha',
+      dryRun: true,
+      workspaces: [{ path: '/srv/proj-a', present: true, action: 'would_disable' }],
+      trashedTo: null,
+      errors: []
+    }),
+    /删除 alpha？它会从 1 个工作区中移除（proj-a）/
+  )
+})
+
+test('bug #1: selecting an already-selected category chip stays selected; only 全部 clears filter', () => {
+  let state = createInitialState()
+  state = selectCategory(state, '00 通用辅助')
+  assert.equal(state.selectedTag, '00 通用辅助')
+
+  // Clicking the same chip again MUST NOT jump back to 全部
+  state = selectCategory(state, '00 通用辅助')
+  assert.equal(state.selectedTag, '00 通用辅助')
+
+  // Only 全部 (null) clears the filter
+  state = selectCategory(state, null)
+  assert.equal(state.selectedTag, null)
+})
+
+test('bug #2: globe toggle opens global confirm for any category regardless of active filter', () => {
+  let state = createInitialState()
+  state = {
+    ...state,
+    list: makeList({ globalCategories: ['00 通用辅助'] })
+  }
+
+  // While 全部 is selected, clicking globe on a non-global category opens ON confirm
+  state = toggleGlobalConfirm(state, '04 网页与界面')
+  assert.deepEqual(state.pendingGlobalConfirm, { category: '04 网页与界面', targetGlobal: true })
+
+  // Clicking globe on an already-global category opens OFF confirm
+  state = toggleGlobalConfirm(state, '00 通用辅助')
+  assert.deepEqual(state.pendingGlobalConfirm, { category: '00 通用辅助', targetGlobal: false })
+
+  // Clicking same globe again closes confirm
+  state = toggleGlobalConfirm(state, '00 通用辅助')
+  assert.equal(state.pendingGlobalConfirm, null)
+})
+
+test('renders header, remote/local target, real agent logo buttons, all-agents icon, warnings, and footer', async () => {
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.checkUpdate': () => ({
+        ok: true,
+        result: {
+          root: '/repo',
+          branch: 'main',
+          head: 'fc2d419',
+          upstream: 'origin/main',
+          behind: 0,
+          ahead: 0,
+          dirty: false
+        }
+      })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assertCleanHtml(html)
+  assert.ok(html.includes('<h1 class="panel-title">Skill 同步</h1>'))
+  assert.ok(html.includes('data-action="refresh" title="刷新" aria-label="刷新"'))
+  assert.ok(html.includes('data-action="doctor" title="体检" aria-label="体检"'))
+  assert.ok(html.includes('orca skill'))
+  assert.ok(html.includes('服务器 100.119.10.86'))
+  assert.ok(html.includes('Alpha 助手'))
+  assert.ok(html.includes('beta'))
+  // Real agent logo images
+  assert.ok(html.includes('src="/assets/agents/claude.png"'))
+  assert.ok(html.includes('src="/assets/agents/antigravity.png"'))
+  assert.ok(html.includes('src="/assets/agents/codebuddy.svg"'))
+  assert.ok(html.includes('src="/assets/agents/codex.png"'))
+  // Tooltips on agent buttons and all-agents icon button
+  assert.ok(html.includes('title="Claude：已安装，点击移除"'))
+  assert.ok(html.includes('title="Claude：点击安装"'))
+  assert.ok(html.includes('title="从所有 Agent 移除"'))
+  assert.ok(html.includes('title="给所有 Agent 安装"'))
+  // Edit/delete ghost icon buttons
+  assert.ok(html.includes('data-action="edit-tags" data-skill="alpha" title="改分类"'))
+  assert.ok(html.includes('data-action="start-delete" data-skill="alpha" title="删除"'))
+  // Warnings
+  assert.ok(html.includes('CodeBuddy 有同名文件冲突（已保留原样）'))
+  assert.ok(html.includes('Codex/Antigravity 链接已失效'))
+  // Footer: update row above muted hint; up-to-date check icon (no update button)
+  assert.ok(html.includes('fc2d419'))
+  assert.ok(html.includes('title="已是最新"'))
+  assert.ok(!html.includes('data-action="run-update"'))
+  assert.ok(html.includes('data-action="check-update" title="检查更新"'))
+  assert.ok(html.includes('开关后，新开的对话才会生效。'))
+  assert.ok(html.indexOf('class="update-row"') < html.indexOf('class="footer-hint"'))
+
+  controller.dispose()
+
+  // Local target badge
+  const localBridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: localTarget, result: makeList() })
+    }
+  })
+  const localCtrl = new PanelController(localBridge)
+  localCtrl.start()
+  await flushMicrotasks()
+  assert.ok(renderPanelHtml(localCtrl.getState(), TEST_ASSETS).includes('本机'))
+  localCtrl.dispose()
+})
+
+test('agent logo toggle sends skills.setAgents, shows per-logo spinner overlay while pending, and updates state', async () => {
+  const received: unknown[] = []
+  let resolveReq!: (value: unknown) => void
+  const reqPromise = new Promise((resolve) => {
+    resolveReq = resolve
+  })
+
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [
+          makeSkillFixture('/srv/w', LIB, 'beta', { description: 'desc', agents: [] })
+        ])
+      }),
+      'skills.setAgents': (input) => {
+        received.push(input)
+        return reqPromise
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  const beforeHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(beforeHtml.includes('class="agent-btn agent-btn--off" data-action="toggle-agent" data-skill="beta" data-agent="claude"'))
+
+  const togglePromise = controller.toggleSkillAgent('beta', 'claude')
+  const pendingHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(pendingHtml.includes('agent-btn--pending'))
+  assert.ok(pendingHtml.includes('class="agent-spinner-overlay"'))
+  assert.ok(pendingHtml.includes('class="header-spinner"'))
+
+  resolveReq(makeSetAgentsResponse('beta', ['claude']))
+  await togglePromise
+
+  assert.deepEqual(received, [{ name: 'beta', agents: ['claude'] }])
+  const afterHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(afterHtml.includes('class="agent-btn agent-btn--on" data-action="toggle-agent" data-skill="beta" data-agent="claude"'))
+  assert.ok(afterHtml.includes('title="Claude：已安装，点击移除"'))
+  assert.ok(!afterHtml.includes('agent-spinner-overlay'))
+  controller.dispose()
+})
+
+test('codex and antigravity coupling toggles together and shows muted hint once', async () => {
+  const received: unknown[] = []
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [
+          makeSkillFixture('/srv/w', LIB, 'beta', { agents: [] })
+        ])
+      }),
+      'skills.setAgents': (input) => {
+        received.push(input)
+        const { name, agents } = input as { name: string; agents: AgentId[] }
+        return makeSetAgentsResponse(name, agents)
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  // Codex ON -> Antigravity ON + one-time hint
+  await controller.toggleSkillAgent('beta', 'codex')
+  assert.deepEqual(received[0], { name: 'beta', agents: ['antigravity', 'codex'] })
+  const html1 = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html1.includes('Codex 和 Antigravity 共用一个目录，所以会一起开关。'))
+
+  // Antigravity OFF -> Codex OFF; hint is one-time so no longer shown
+  await controller.toggleSkillAgent('beta', 'antigravity')
+  assert.deepEqual(received[1], { name: 'beta', agents: [] })
+  const html2 = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(!html2.includes('Codex 和 Antigravity 共用一个目录，所以会一起开关。'))
+
+  // Codex ON then Codex OFF -> keeps Antigravity ON
+  await controller.toggleSkillAgent('beta', 'codex')
+  await controller.toggleSkillAgent('beta', 'codex')
+  assert.deepEqual(received[3], { name: 'beta', agents: ['antigravity'] })
+  controller.dispose()
+})
+
+test('all-agents icon button turns all 4 on when partial and clears all when all 4 on', async () => {
+  const received: unknown[] = []
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [
+          makeSkillFixture('/srv/w', LIB, 'beta', { agents: ['claude'] })
+        ])
+      }),
+      'skills.setAgents': (input) => {
+        received.push(input)
+        const { name, agents } = input as { name: string; agents: AgentId[] }
+        return makeSetAgentsResponse(name, agents)
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  await controller.toggleAllSkillAgents('beta')
+  assert.deepEqual(received[0], { name: 'beta', agents: [...AGENT_IDS] })
+  assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('all-agents-btn--on'))
+
+  await controller.toggleAllSkillAgents('beta')
+  assert.deepEqual(received[1], { name: 'beta', agents: [] })
+  assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('all-agents-btn--on'))
+  controller.dispose()
+})
+
+test('shows conflict notice when setAgents encounters LINK_CONFLICT', async () => {
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [
+          makeSkillFixture('/srv/w', LIB, 'beta', { agents: [] })
+        ])
+      }),
+      'skills.setAgents': () => ({
+        ok: false,
+        target: remoteTarget,
+        result: {
+          ok: false,
+          command: 'enable',
+          workspace: '/srv/w',
+          library: LIB,
+          record: {
+            path: '/srv/w/.orca-skills.json',
+            exists: true,
+            version: 2,
+            enabled: { beta: ['codebuddy'] }
+          },
+          results: [
+            {
+              name: 'beta',
+              ok: false,
+              enabled: true,
+              agents: ['codebuddy'],
+              links: makeProjectLinks('/srv/w', 'beta', ['codebuddy'], {
+                '.codebuddy/skills': {
+                  status: 'conflict',
+                  action: 'conflict',
+                  detail: 'existing directory'
+                }
+              })
+            }
+          ],
+          errors: [{ code: 'LINK_CONFLICT', message: 'existing directory', name: 'beta' }]
+        },
+        error: { code: 'LINK_CONFLICT', message: 'existing directory' }
+      })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  await controller.toggleSkillAgent('beta', 'codebuddy')
+  const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('已存在同名文件或文件夹，已保留原样未覆盖'))
+  assert.equal(controller.getState().error, null)
+  controller.dispose()
+})
+
+test('renders global skill card with globe badge, muted install text, globalLinks warning, and no agent buttons', async () => {
+  const listWithGlobals = makeListResultFixture(
+    '/srv/w',
+    LIB,
+    [
+      makeSkillFixture('/srv/w', LIB, 'global-clean', {
+        displayName: '全局技能',
+        description: '所有项目通用',
+        tags: ['00 通用辅助'],
+        global: true
+      }),
+      makeSkillFixture('/srv/w', LIB, 'global-conflict', {
+        displayName: '冲突全局技能',
+        tags: ['00 通用辅助'],
+        global: true,
+        globalLinks: makeGlobalLinks('global-conflict', true, {
+          '~/.claude/skills': { status: 'conflict', detail: 'existing directory' }
+        })
+      })
+    ],
+    { globalCategories: ['00 通用辅助'] }
+  )
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: listWithGlobals })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('class="global-badge"'))
+  assert.ok(html.includes('已安装到服务器所有项目、所有 Agent'))
+  assert.ok(html.includes('~/.claude/skills 里已有同名 skill，未覆盖'))
+  assert.ok(!html.includes('data-action="toggle-agent"'))
+  assert.ok(!html.includes('data-action="toggle-all-agents"'))
+  assert.ok(html.includes('cat-globe-btn--global'))
+  assert.ok(html.includes('data-action="edit-tags" data-skill="global-clean"'))
+  assert.ok(html.includes('data-action="start-delete" data-skill="global-clean"'))
+  controller.dispose()
+})
+
+test('category globe toggle confirms ON/OFF, calls skills.setGlobalCategory, and refreshes list', async () => {
+  const globalCalls: unknown[] = []
+  let isGlobalNow = false
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: makeListResultFixture(
+            '/srv/w',
+            LIB,
+            [
+              makeSkillFixture('/srv/w', LIB, 'alpha', {
+                tags: ['00 通用辅助'],
+                agents: isGlobalNow ? [] : ['claude'],
+                global: isGlobalNow
+              }),
+              makeSkillFixture('/srv/w', LIB, 'beta', {
+                tags: ['00 通用辅助'],
+                agents: [],
+                global: isGlobalNow
+              }),
+              makeSkillFixture('/srv/w', LIB, 'gamma', {
+                tags: ['其他分类'],
+                agents: ['claude']
+              })
+            ],
+            { globalCategories: isGlobalNow ? ['00 通用辅助'] : [] }
+          )
+        }
+      },
+      'skills.setGlobalCategory': (input) => {
+        globalCalls.push(input)
+        const { category, global } = input as { category: string; global: boolean }
+        isGlobalNow = global
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: makeGlobalResultFixture('/srv/w', LIB, {
+            globalCategories: global ? [category] : []
+          })
+        }
+      }
+    }
+  })
+
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  assert.equal(listCalls, 1)
+
+  // Open global confirm directly from 全部 via the chip's globe button
+  controller.toggleGlobalCategoryConfirm('00 通用辅助')
+  const confirmOnHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(
+    confirmOnHtml.includes(
+      '「00 通用辅助」里的 2 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。'
+    )
+  )
+  assert.ok(confirmOnHtml.includes('确认设为全局'))
+  assert.equal(globalCalls.length, 0)
+
+  // Cancel dismisses without sending
+  controller.cancelGlobalCategoryConfirm()
+  assert.equal(controller.getState().pendingGlobalConfirm, null)
+
+  // Reopen and confirm ON
+  controller.toggleGlobalCategoryConfirm('00 通用辅助')
+  await controller.confirmGlobalCategory('00 通用辅助', true)
+  assert.deepEqual(globalCalls, [{ category: '00 通用辅助', global: true }])
+  assert.equal(listCalls, 2)
+  assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('cat-globe-btn--global'))
+
+  // Toggle OFF -> shows OFF confirm
+  controller.toggleGlobalCategoryConfirm('00 通用辅助')
+  const confirmOffHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(
+    confirmOffHtml.includes(
+      '取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。'
+    )
+  )
+  assert.ok(confirmOffHtml.includes('确认取消全局'))
+
+  // Confirm OFF
+  await controller.confirmGlobalCategory('00 通用辅助', false)
+  assert.deepEqual(globalCalls, [
+    { category: '00 通用辅助', global: true },
+    { category: '00 通用辅助', global: false }
+  ])
+  assert.equal(listCalls, 3)
+  assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('cat-globe-btn--global'))
+  controller.dispose()
+})
+
+test('category filter hides selected badge, stays selected on repeat click, survives refresh, clears only on 全部', async () => {
+  const listWithTags = makeList({
+    skills: [
+      { ...makeList().skills[0], tags: ['00 通用辅助', '04 网页与界面'], fileCount: 4 },
+      { ...makeList().skills[1], tags: ['00 通用辅助'], fileCount: 12 },
+      makeSkillFixture('/srv/w', LIB, 'gamma', {
+        displayName: 'Gamma 工具',
+        agents: [],
+        tags: []
+      })
+    ]
+  })
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: listWithTags })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  controller.selectCategory('00 通用辅助')
+  const filtered = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(filtered.includes('Alpha 助手'))
+  assert.ok(filtered.includes('beta'))
+  assert.ok(!filtered.includes('Gamma 工具'))
+  // Selected category badge hidden from skill cards, non-selected badge kept
+  assert.ok(!filtered.includes('class="tag-badge tag-badge--accent">00 通用辅助'))
+  assert.ok(!filtered.includes('>00 通用辅助</span></span>'))
+  assert.ok(filtered.includes('>04 网页与界面</span>'))
+
+  // Repeat click stays selected
+  controller.selectCategory('00 通用辅助')
+  assert.equal(controller.getState().selectedTag, '00 通用辅助')
+
+  // Survives refresh
+  await controller.refreshList()
+  assert.equal(controller.getState().selectedTag, '00 通用辅助')
+
+  // Only 全部 (null) clears
+  controller.selectCategory(null)
+  assert.equal(controller.getState().selectedTag, null)
+  assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('Gamma 工具'))
+  controller.dispose()
+})
+
+test('missingFromLibrary section disables leftover links via icon button', async () => {
+  const disabledNames: unknown[] = []
+  const listWithMissing = makeList({
+    missingFromLibrary: [
+      {
+        name: 'old-skill',
+        enabled: true,
+        links: makeProjectLinks('/srv/w', 'old-skill', [], {
+          '.claude/skills': { status: 'broken' }
+        })
+      }
+    ]
+  })
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: listWithMissing }),
+      'skills.disable': (input) => {
+        disabledNames.push(input)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'disable',
+            workspace: '/srv/w',
+            library: LIB,
+            record: { path: '/srv/w/.orca-skills.json', exists: true, version: 2, enabled: {} },
+            results: [
+              {
+                name: 'old-skill',
+                ok: true,
+                wasEnabled: true,
+                enabled: false,
+                agents: [],
+                links: makeProjectLinks('/srv/w', 'old-skill', [])
+              }
+            ],
+            errors: []
+          }
+        }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('仓库里已不存在'))
+  assert.ok(html.includes('old-skill'))
+  assert.ok(html.includes('data-action="disable-missing" data-skill="old-skill"'))
+
+  await controller.disableMissing('old-skill')
+  assert.deepEqual(disabledNames, [{ names: ['old-skill'] }])
+  assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('仓库里已不存在'))
+  controller.dispose()
+})
+
+test('doctor and fix flow shows issues, fixes via icon button, refreshes list, and can dismiss', async () => {
+  const doctorInputs: unknown[] = []
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: remoteTarget, result: makeList() }
+      },
+      'skills.doctor': (input) => {
+        doctorInputs.push(input)
+        if ((input as { fix?: boolean } | undefined)?.fix) {
+          const fixed: DoctorResult = {
+            ok: true,
+            command: 'doctor',
+            workspace: '/srv/w',
+            library: LIB,
+            fix: true,
+            healthy: true,
+            record: { path: '/srv/w/.orca-skills.json', exists: true, version: 2, enabled: {} },
+            issues: [],
+            fixed: [{ action: 'created_link', name: 'alpha', target: '.claude/skills' }],
+            errors: []
+          }
+          return { ok: true, target: remoteTarget, result: fixed }
+        }
+        const issueResult: DoctorResult = {
+          ok: false,
+          command: 'doctor',
+          workspace: '/srv/w',
+          library: LIB,
+          fix: false,
+          healthy: false,
+          record: { path: '/srv/w/.orca-skills.json', exists: true, version: 2, enabled: {} },
+          issues: [
+            {
+              type: 'missing_link',
+              name: 'alpha',
+              target: '.claude/skills',
+              message: 'missing link',
+              fixable: true
+            }
+          ],
+          fixed: [],
+          errors: []
+        }
+        return { ok: true, target: remoteTarget, result: issueResult }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  assert.equal(listCalls, 1)
+
+  await controller.runDoctor(false)
+  const warnHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(warnHtml.includes('缺少链接：alpha [Claude]'))
+  assert.ok(warnHtml.includes('data-action="doctor-fix"'))
+
+  await controller.runDoctor(true)
+  assert.deepEqual(doctorInputs, [undefined, { fix: true }])
+  assert.equal(listCalls, 2)
+  assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('已自动修复 1 项问题'))
+
+  controller.dismissDoctor()
+  assert.equal(controller.getState().doctor, null)
+  controller.dispose()
+})
+
+test('empty library and known error codes render Chinese messages and expandable details', async () => {
+  const emptyBridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeList({ skills: [], missingFromLibrary: [] })
+      })
+    }
+  })
+  const emptyCtrl = new PanelController(emptyBridge)
+  emptyCtrl.start()
+  await flushMicrotasks()
+  const emptyHtml = renderPanelHtml(emptyCtrl.getState(), TEST_ASSETS)
+  assert.ok(emptyHtml.includes('~/.orca-skill-library/skills/'))
+  assert.ok(emptyHtml.includes('orca-skill import'))
+  emptyCtrl.dispose()
+
+  const cases = [
+    { code: 'no_focused_workspace', message: 'No workspace.', expected: /请先在 Orca 中打开或选中一个工作区/ },
+    { code: 'server_cli_not_installed', message: 'missing', expected: /docs\/INSTALL\.md/ },
+    { code: 'environment_ambiguous', message: 'Several (srv-a, srv-b).', expected: /srv-a, srv-b.*Server environment/ },
+    { code: 'environment_not_found', message: 'None', expected: /Server environment/ },
+    { code: 'orca_cli_not_found', message: 'Not found', expected: /Orca CLI path/ },
+    { code: 'SKILL_IS_GLOBAL', message: 'Global', expected: /全局分类里的 Skill 已自动安装到所有项目/ },
+    { code: 'timeout', message: 'Timed out', output: 'last terminal line', expected: /timeout/, expectDetails: true },
+    { code: 'REMOVE_BLOCKED', message: 'Conflict', output: 'conflict at /srv/a', expected: /REMOVE_BLOCKED/, expectDetails: true }
+  ]
+
+  for (const c of cases) {
+    const errBridge = createMockBridge({
+      requests: {
+        'skills.list': () => ({
+          ok: false,
+          target: null,
+          error: { code: c.code, message: c.message, ...(c.output ? { output: c.output } : {}) }
+        })
+      }
+    })
+    const ctrl = new PanelController(errBridge)
+    ctrl.start()
+    await flushMicrotasks()
+    const html = renderPanelHtml(ctrl.getState(), TEST_ASSETS)
+    assert.match(html, c.expected)
+    if (c.expectDetails) {
+      assert.ok(html.includes('<details class="details-box">'))
+      assert.ok(html.includes(c.output!))
+    }
+    ctrl.dispose()
+  }
+})
+
+test('workspace.changed refreshes only when workspaceId changes', async () => {
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: remoteTarget, result: makeList() }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  assert.equal(listCalls, 1)
+
+  bridge.emit('workspace.changed', {
+    context: { workspaceId: remoteTarget.workspaceId, branch: 'main', displayName: 'orca skill', terminals: [] }
+  })
+  await flushMicrotasks()
+  assert.equal(listCalls, 1)
+
+  bridge.emit('workspace.changed', {
+    context: { workspaceId: 'r::/srv/other', branch: 'main', displayName: 'other', terminals: [] }
+  })
+  await flushMicrotasks()
+  assert.equal(listCalls, 2)
+  controller.dispose()
+})
+
+test('inline tag editor validates, normalizes, saves, and refreshes', async () => {
+  const sent: unknown[] = []
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: makeList({ skills: [{ ...makeList().skills[0], tags: ['旧标签'] }] })
+        }
+      },
+      'skills.setTags': (input) => {
+        sent.push(input)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: { ok: true, command: 'tags', workspace: '/srv/w', library: LIB, name: 'alpha', tags: [], errors: [] }
+        }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  controller.openTagEditor('alpha')
+  controller.updateTagInput('a'.repeat(33))
+  await controller.saveTags('alpha')
+  assert.equal(sent.length, 0)
+  assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('分类规则：每个分类 1–32 个字符'))
+
+  controller.updateTagInput('00 通用辅助，04 网页与界面, 00 通用辅助')
+  await controller.saveTags('alpha')
+  assert.deepEqual(sent, [{ name: 'alpha', tags: ['00 通用辅助', '04 网页与界面'] }])
+  assert.equal(listCalls, 2)
+  assert.equal(controller.getState().editingTags, null)
+  controller.dispose()
+})
+
+test('delete flow runs dry-run preview, cancels or confirms, and refreshes', async () => {
+  const removeCalls: unknown[] = []
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: remoteTarget, result: makeList({ skills: [makeList().skills[0]] }) }
+      },
+      'skills.remove': (input) => {
+        removeCalls.push(input)
+        const dryRun = Boolean((input as { dryRun?: boolean } | undefined)?.dryRun)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'remove',
+            workspace: '/srv/w',
+            library: LIB,
+            name: 'alpha',
+            dryRun,
+            workspaces: [
+              { path: '/srv/proj-a', present: true, action: dryRun ? 'would_disable' : 'disabled' },
+              { path: '/srv/proj-b', present: true, action: dryRun ? 'would_disable' : 'disabled' }
+            ],
+            trashedTo: dryRun ? null : `${LIB}/.trash/alpha-1`,
+            errors: []
+          }
+        }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  await controller.startDelete('alpha')
+  assert.deepEqual(removeCalls, [{ name: 'alpha', dryRun: true }])
+  assert.ok(
+    renderPanelHtml(controller.getState(), TEST_ASSETS).includes(
+      '删除 alpha？它会从 2 个工作区中移除（proj-a、proj-b）'
+    )
+  )
+
+  controller.cancelDelete()
+  assert.equal(controller.getState().pendingDelete, null)
+
+  await controller.startDelete('alpha')
+  await controller.confirmDelete('alpha')
+  assert.deepEqual(removeCalls, [
+    { name: 'alpha', dryRun: true },
+    { name: 'alpha', dryRun: true },
+    { name: 'alpha' }
+  ])
+  assert.equal(listCalls, 2)
+  controller.dispose()
+})
+
+test('two-step update flow: check throttle, behind badge button, up-to-date check icon, update commits, dirty error, reloading', async () => {
+  let checkCalls = 0
+  let behindCount = 2
+  const makeCheckRes = () => ({
+    root: '/repo',
+    branch: 'main',
+    head: 'abc1234',
+    upstream: 'origin/main',
+    behind: behindCount,
+    ahead: 0,
+    dirty: false
+  })
+
+  // Fresh open -> auto-checks once and reveals accent update button with count badge
+  const bridge1 = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.checkUpdate': () => {
+        checkCalls += 1
+        return { ok: true, result: makeCheckRes() }
+      },
+      'plugin.update': () => ({
+        ok: true,
+        result: {
+          updated: true,
+          from: 'abc1234',
+          to: 'def5678',
+          commits: [{ hash: 'def5678', subject: 'feat: custom html panel' }]
+        }
+      })
+    }
+  })
+  const ctrl1 = new PanelController(bridge1)
+  ctrl1.start()
+  await flushMicrotasks()
+  assert.equal(checkCalls, 1)
+
+  const availHtml = renderPanelHtml(ctrl1.getState(), TEST_ASSETS)
+  assert.ok(availHtml.includes('abc1234'))
+  assert.ok(availHtml.includes('data-action="run-update"'))
+  assert.ok(availHtml.includes('title="更新到最新版（2 个更新）"'))
+  assert.ok(availHtml.includes('<span class="update-count">2</span>'))
+  assert.ok(!availHtml.includes('title="已是最新"'))
+
+  // Step 2: run update -> commits shown, behind resets to 0, update button disappears
+  await ctrl1.updatePlugin()
+  const updatedHtml = renderPanelHtml(ctrl1.getState(), TEST_ASSETS)
+  assert.ok(updatedHtml.includes('已更新：abc1234 → def5678'))
+  assert.ok(updatedHtml.includes('feat: custom html panel'))
+  assert.ok(!updatedHtml.includes('data-action="run-update"'))
+  assert.ok(updatedHtml.includes('title="已是最新"'))
+  ctrl1.dispose()
+
+  // Cached check 1 hour ago -> auto-check throttled, up-to-date check icon shown, manual check still runs
+  const nowMs = 1_700_000_000_000
+  behindCount = 0
+  const bridge2 = createMockBridge({
+    storage: {
+      [UPDATE_CHECK_STORAGE_KEY]: {
+        checkedAt: nowMs - 60 * 60 * 1000,
+        result: makeCheckRes()
+      }
+    },
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.checkUpdate': () => {
+        checkCalls += 1
+        return { ok: true, result: { ...makeCheckRes(), behind: 1 } }
+      }
+    }
+  })
+  const ctrl2 = new PanelController(bridge2, undefined, () => nowMs)
+  ctrl2.start()
+  await flushMicrotasks()
+  assert.equal(checkCalls, 1) // Throttled on open
+  assert.ok(renderPanelHtml(ctrl2.getState(), TEST_ASSETS).includes('title="已是最新"'))
+
+  // Manual 检查更新 runs immediately and reveals update button
+  await ctrl2.checkPluginUpdate({ silent: false })
+  assert.equal(checkCalls, 2)
+  assert.ok(renderPanelHtml(ctrl2.getState(), TEST_ASSETS).includes('title="更新到最新版（1 个更新）"'))
+  ctrl2.dispose()
+
+  // Dirty repo error & reload-in-flight rejection
+  const bridge3 = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.update': () => ({
+        ok: false,
+        error: {
+          code: 'plugin_repo_dirty',
+          message: 'Local changes exist.',
+          output: 'plugin/src/panel.ts\nREADME.md'
+        }
+      })
+    }
+  })
+  const ctrl3 = new PanelController(bridge3)
+  ctrl3.start({ skipInitialLoad: true })
+  await ctrl3.updatePlugin()
+  const dirtyHtml = renderPanelHtml(ctrl3.getState(), TEST_ASSETS)
+  assert.ok(dirtyHtml.includes('本地插件仓库有未提交的改动'))
+  assert.ok(dirtyHtml.includes('plugin/src/panel.ts'))
+  ctrl3.dispose()
+
+  const bridge4 = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.update': () => {
+        throw hostError('unavailable', 'Worker reloading')
+      }
+    }
+  })
+  const ctrl4 = new PanelController(bridge4)
+  ctrl4.start({ skipInitialLoad: true })
+  await ctrl4.updatePlugin()
+  assert.ok(
+    renderPanelHtml(ctrl4.getState(), TEST_ASSETS).includes(
+      '插件正在重新加载，请稍候再打开面板查看'
+    )
+  )
+  ctrl4.dispose()
+})
