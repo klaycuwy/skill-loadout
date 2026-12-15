@@ -324,6 +324,150 @@ button:focus-visible, input:focus-visible {
   color: var(--orca-primary-foreground);
 }
 
+.icon-btn--active {
+  background: var(--ss-primary-soft);
+  color: var(--orca-primary);
+}
+
+/* Install from GitHub */
+.install-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--ss-radius);
+  border: 1px solid var(--ss-primary-border);
+  background: var(--orca-card);
+}
+
+.install-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.install-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--orca-input, var(--orca-border));
+  border-radius: var(--ss-radius-sm);
+  background: var(--orca-background);
+  font-size: 12px;
+}
+
+.install-input::placeholder {
+  color: var(--orca-muted-foreground);
+}
+
+.install-source {
+  font-size: 11.5px;
+  color: var(--orca-muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.install-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--orca-muted-foreground);
+}
+
+.install-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--orca-border);
+  border-radius: var(--ss-radius-sm);
+}
+
+.install-item + .install-item {
+  border-top: 1px solid var(--orca-border);
+}
+
+.install-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+
+.install-item--disabled .install-label {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.install-label input {
+  margin: 2px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--orca-primary);
+}
+
+.install-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.install-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.install-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.install-desc {
+  font-size: 11.5px;
+  color: var(--orca-muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.install-badge {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.install-badge--warning {
+  color: var(--ss-warning);
+  background: var(--ss-warning-bg);
+}
+
+.install-badge--danger {
+  color: var(--ss-danger);
+  background: var(--ss-danger-bg);
+}
+
+.install-warning {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ss-warning);
+}
+
+.install-box .dialog-btn {
+  gap: 5px;
+}
+
 /* Callouts & Confirmations */
 .callout {
   display: flex;
@@ -991,6 +1135,11 @@ button:focus-visible, input:focus-visible {
   margin: 0;
   font-size: 11.5px;
   color: var(--orca-muted-foreground);
+}
+
+.footer-hint--small {
+  font-size: 10.5px;
+  opacity: 0.75;
 }
 
 /* Category colours: .cat-cN sets --cat (see CATEGORY_COLORS in ui/messages.ts) */

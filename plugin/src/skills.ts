@@ -21,6 +21,8 @@ export type SkillCommand =
   | { subcommand: 'tags'; name: string; tags: readonly string[] }
   | { subcommand: 'remove'; name: string; dryRun?: boolean }
   | { subcommand: 'global'; action: 'set'; category: string; global: boolean }
+  | { subcommand: 'install'; url: string }
+  | { subcommand: 'install'; from: string; names: readonly string[]; replace?: boolean }
 
 export type BuildOptions = {
   workspacePath: string
@@ -67,6 +69,24 @@ export function validateAgentIds(agents: unknown): AgentId[] {
     seen.add(agent as AgentId)
   }
   return AGENT_IDS.filter((id) => seen.has(id))
+}
+
+const INSTALL_TOKEN_RE = /^[a-f0-9]{24}$/
+
+/** The server checks that it is a GitHub link; here it only has to be one safe shell word. */
+export function validateInstallUrl(url: unknown): string {
+  const text = typeof url === 'string' ? url.trim() : ''
+  if (!text || text.length > 2000 || hasControlCharacters(text)) {
+    throw new SkillSyncError('INVALID_URL', 'Paste a GitHub link.')
+  }
+  return text
+}
+
+export function validateInstallToken(token: unknown): string {
+  if (typeof token !== 'string' || !INSTALL_TOKEN_RE.test(token)) {
+    throw new SkillSyncError('invalid_input', 'Invalid download token.')
+  }
+  return token
 }
 
 export function validateCategory(category: unknown): string {
@@ -123,6 +143,10 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
   if (command.subcommand === 'global') words.push(command.action)
   if (command.subcommand === 'doctor' && command.fix) words.push('--fix')
   if (command.subcommand === 'remove' && command.dryRun) words.push('--dry-run')
+  if (command.subcommand === 'install' && 'from' in command) {
+    words.push('--from', quoteValue(validateInstallToken(command.from)))
+    if (command.replace) words.push('--replace')
+  }
   if (command.subcommand === 'enable' && command.agents !== undefined) {
     const validated = validateAgentIds(command.agents)
     if (validated.length === 0) {
@@ -138,6 +162,9 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
     words.push('--', quoteValue(validateSkillName(command.name)), ...validateTags(command.tags).map(quoteValue))
   } else if (command.subcommand === 'remove') {
     words.push('--', quoteValue(validateSkillName(command.name)))
+  } else if (command.subcommand === 'install') {
+    if ('from' in command) words.push('--', ...validateSkillNames(command.names).map(quoteValue))
+    else words.push('--', quoteValue(validateInstallUrl(command.url)))
   } else if (command.subcommand === 'global') {
     words.push(
       '--',

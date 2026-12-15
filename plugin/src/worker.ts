@@ -23,6 +23,8 @@ import {
   runSkillCommand,
   validateAgentIds,
   validateCategory,
+  validateInstallToken,
+  validateInstallUrl,
   validateSkillName,
   validateSkillNames,
   validateTags,
@@ -40,6 +42,8 @@ export type WorkerDeps = {
 }
 
 const DEFAULT_TIMEOUT_MS = 45_000
+/** Downloading a repository may take the server's whole git timeout (120 s). */
+const INSTALL_TIMEOUT_MS = 150_000
 
 function toSkillError(err: unknown): SkillError {
   if (err instanceof SkillSyncError) {
@@ -123,7 +127,9 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           cli,
           queue,
           signal,
-          timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          timeoutMs:
+            deps.timeoutMs ??
+            (skillCommand.subcommand === 'install' ? INSTALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS),
           pollIntervalMs: deps.pollIntervalMs,
           serverCliPath: stringSetting(settings, 'serverCliPath'),
           log: (message) => orca.log(message)
@@ -205,6 +211,27 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           subcommand: 'remove',
           name: validateSkillName(raw.name),
           dryRun: raw.dryRun === true
+        }
+      }, signal)
+    )
+
+    orca.panels.handle('skills.installScan', (input, { signal }) =>
+      handle(
+        () => ({
+          subcommand: 'install',
+          url: validateInstallUrl((input as { url?: unknown } | null)?.url)
+        }),
+        signal
+      )
+    )
+    orca.panels.handle('skills.install', (input, { signal }) =>
+      handle(() => {
+        const raw = (input ?? {}) as { token?: unknown; names?: unknown; replace?: unknown }
+        return {
+          subcommand: 'install',
+          from: validateInstallToken(raw.token),
+          names: validateSkillNames(raw.names),
+          replace: raw.replace === true
         }
       }, signal)
     )

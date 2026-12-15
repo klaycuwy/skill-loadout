@@ -18,7 +18,8 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
   - `<lib>/skills/<name>/SKILL.md` — canonical skill directories (never scanned directly by agents)
   - `<lib>/meta.json` — library-wide skill metadata (tags; see below)
   - `<lib>/workspaces.json` — registry of known workspace realpaths (see below)
-  - `<lib>/.trash/<name>-<timestamp>` — backups moved here by `import --replace` and `remove`
+  - `<lib>/.trash/<name>-<timestamp>` — backups moved here by `import --replace`, `install --replace` and `remove`
+  - `<lib>/.downloads/<token>/` — GitHub downloads made by `install`, kept for at most one hour
   - `<lib>/bin/orca-skill` — installed executable (installed separately by T5)
 
 ### Library Metadata (`<lib>/meta.json`)
@@ -217,6 +218,17 @@ Copies a skill folder (must contain `SKILL.md`) into `<lib>/skills/<name>` (defa
   - Refuses any symlink (live or dangling) that resolves outside the source directory (`SYMLINK_ESCAPE`).
   - Preserves internal symlinks as relative symlinks without recursing into them.
   - Refuses more than `2000` files (`IMPORT_TOO_MANY_FILES`) or more than `50 MiB` (`52,428,800` bytes, `IMPORT_TOO_LARGE`).
+
+#### `install <github-url>` / `install --from <token> [--replace] -- <name...>`
+```sh
+orca-skill install <github-url> [--json | --frame <nonce>]
+orca-skill install --from <token> [--replace] [--json | --frame <nonce>] -- <name...>
+```
+Installs skills from a **public** GitHub repository in two steps, so a caller can show what a repository holds first.
+- Accepted links: `https://github.com/<owner>/<repo>[.git]`, `…/tree/<ref>[/<path>]`, `…/blob/<ref>/<path>/<file>` (names the folder holding the file); the scheme may be left out. The first segment after `tree`/`blob` is the ref (a branch name containing `/` is not supported); a commit must be the full 40-character hash.
+- Step 1 (`install <url>`) shallow-clones the repository with `git` (only the folder in the link, if one is given; never prompts for or uses credentials; 120 s limit) into `<lib>/.downloads/<token>/`, then lists every folder under the link's folder that holds a `SKILL.md` (a skill folder is not searched further; `.git` and `node_modules` are skipped; at most 200, `truncated: true` beyond). A candidate's name is its frontmatter `name` when that is a valid skill name, else the folder name (the repository name for a root `SKILL.md`). Each candidate reports `exists` (already in the library) and `problem` (an `errors[]`-shaped object when it cannot be installed: `INVALID_NAME`, `DUPLICATE_NAME`, or an `import` safety-check code). No candidates is not an error: `ok: true`, `candidates: []`, `token: null`.
+- Step 2 (`install --from <token> -- <name...>`) imports each named candidate with the same rules and safety checks as `import` (`--replace` as there), records `meta.json` `skills.<name>.source = { "type": "github", "repo", "ref", "path", "commit", "url", "installedAt" }` (other keys such as `tags` are kept), and for a replaced skill rebuilds its mirrors in every registered workspace that enables it and in the global dirs when it is global. The download is deleted afterwards whatever the outcome; downloads older than one hour are pruned by every `install` call.
+- Exit codes: `0` all installed; `2` some installed, some failed (or the source could not be recorded); `4` none installed.
 
 #### `doctor [--fix]`
 ```sh
@@ -620,6 +632,39 @@ interface LinkInfo {
 }
 ```
 
+### `install` (step 1)
+```json
+{
+  "ok": true,
+  "command": "install",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "phase": "scan",
+  "token": "634be57214055be533abbc96",
+  "source": { "owner": "anthropics", "repo": "skills", "ref": "main", "path": "skills", "url": "https://github.com/anthropics/skills/tree/main/skills", "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0" },
+  "candidates": [
+    { "name": "pdf", "displayName": "pdf", "description": "PDF toolkit…", "path": "skills/pdf", "fileCount": 12, "totalBytes": 120000, "exists": false, "problem": null }
+  ],
+  "truncated": false,
+  "errors": []
+}
+```
+
+### `install` (step 2)
+```json
+{
+  "ok": true,
+  "command": "install",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "phase": "install",
+  "source": { "owner": "anthropics", "repo": "skills", "ref": "main", "path": "skills", "url": "…", "commit": "…" },
+  "installed": [{ "name": "pdf", "path": "skills/pdf", "replaced": false, "trashedPath": null, "fileCount": 12 }],
+  "failed": [],
+  "errors": []
+}
+```
+
 ### `doctor`
 ```json
 {
@@ -736,6 +781,7 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `INVALID_TAG` | `1` | Tag exceeds 32 Unicode code points, contains comma or control char/newline, or exceeds 20 tags |
 | `WORKSPACE_NOT_DIRECTORY` | `1` | `--workspace` points to a non-directory |
 | `INVALID_SOURCE` | `1` | `import` source path is not a directory |
+| `INVALID_URL` | `1` | `install` link is not a GitHub repository link |
 | `LINK_CONFLICT` | `2` | Real file/dir, user-modified mirror, or foreign symlink at target/global path (left untouched) |
 | `SKILL_IS_GLOBAL` | `2` | (`enable`) Skill belongs to a global category and cannot be enabled per-workspace (other skills still proceed) |
 | `MISSING_LINK` | `2` | (`doctor`) Skill enabled in record, symlink missing on disk |
@@ -744,6 +790,8 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `SKILL_MISSING_FROM_LIBRARY` | `2` | (`doctor`) Skill enabled in `.orca-skills.json` no longer exists in library |
 | `SKILL_NOT_FOUND` | `3` | Requested skill does not exist in `<lib>/skills/<name>/SKILL.md` |
 | `SOURCE_NOT_FOUND` | `3` | `import` source path does not exist |
+| `PATH_NOT_FOUND` | `3` | `install` link's folder does not exist in the repository |
+| `DOWNLOAD_EXPIRED` | `3` | `install --from` token names no download (used, pruned after one hour, or never made) |
 | `WORKSPACE_NOT_FOUND` | `3` | `--workspace` path does not exist |
 | `SKILL_ALREADY_EXISTS` | `4` | `import` target already exists and `--replace` was not passed |
 | `MISSING_SKILL_MD` | `4` | `import` source folder does not contain `SKILL.md` |
@@ -752,6 +800,11 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `IMPORT_TOO_MANY_FILES` | `4` | `import` source contains more than 2000 files |
 | `IMPORT_TOO_LARGE` | `4` | `import` source exceeds 50 MiB total file size |
 | `UNSUPPORTED_FILE_TYPE` | `4` | `import` source contains special files (FIFO/socket/device) |
+| `REPO_NOT_FOUND` | `4` | `install`: GitHub asked for credentials — the repository does not exist or is private |
+| `REF_NOT_FOUND` | `4` | `install`: the branch, tag or commit in the link does not exist |
+| `DOWNLOAD_FAILED` | `4` | `install`: `git` failed for another reason (network, timeout) |
+| `GIT_NOT_FOUND` | `4` | `install`: `git` is not installed on the server |
+| `NOT_IN_DOWNLOAD` | `4` | `install --from`: a requested name is not among the download's candidates |
 | `INVALID_RECORD` | `4` | `.orca-skills.json` contains malformed JSON or wrong schema |
 | `INVALID_META` | `4` | `<lib>/meta.json` contains malformed JSON or wrong schema |
 | `INVALID_REGISTRY` | `4` | `<lib>/workspaces.json` contains malformed JSON or wrong schema |

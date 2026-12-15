@@ -4,6 +4,8 @@ import {
   type CheckUpdateResult,
   type DoctorResult,
   type GlobalResult,
+  type InstallResult,
+  type InstallScanResult,
   type ListResult,
   type OrcaSkillResult,
   type PluginActionResponse,
@@ -13,11 +15,13 @@ import {
   type ToggleResult,
   type UpdateResult
 } from '../protocol'
-import { computeNextAgents } from './messages'
+import { computeNextAgents, formatInstallDone } from './messages'
 import {
   applyDisableMissingSuccess,
   applySetAgentsSuccess,
   createInitialState,
+  defaultInstallSelection,
+  getInstallOverwrites,
   getSkillActiveAgents,
   isPanelBusy,
   isValidCachedUpdateCheck,
@@ -25,6 +29,7 @@ import {
   selectCategory,
   shouldAutoCheckUpdate,
   toggleGlobalConfirm,
+  toggleInstallSelection,
   UPDATE_CHECK_STORAGE_KEY,
   updateTagInputState,
   validateTagEditorState,
@@ -725,6 +730,124 @@ export class PanelController {
       })
     }
 
+    this.patchState({ pendingAction: null })
+    this.drainQueuedRefresh()
+  }
+
+  openInstall(): void {
+    if (this.state.install !== null) return
+    this.patchState({
+      install: { url: '', scan: null, selected: [], error: null },
+      installNotice: null
+    })
+  }
+
+  closeInstall(): void {
+    if (this.state.pendingAction?.kind === 'installScan' || this.state.pendingAction?.kind === 'install') {
+      return
+    }
+    if (this.state.install !== null) this.patchState({ install: null })
+  }
+
+  updateInstallUrl(value: string): void {
+    const install = this.state.install
+    if (!install) return
+    // Typing keeps the field as it is; a new link drops the old result.
+    const reset = install.scan !== null || install.error !== null
+    this.setState(
+      { ...this.state, install: { ...install, url: value, ...(reset ? { scan: null, selected: [], error: null } : {}) } },
+      { inputOnly: !reset }
+    )
+  }
+
+  toggleInstallPick(name: string): void {
+    if (isPanelBusy(this.state)) return
+    this.setState(toggleInstallSelection(this.state, name))
+  }
+
+  dismissInstallNotice(): void {
+    if (this.state.installNotice !== null) this.patchState({ installNotice: null })
+  }
+
+  async scanInstall(): Promise<void> {
+    const install = this.state.install
+    if (!install || isPanelBusy(this.state)) return
+    const url = install.url.trim()
+    if (!url) return
+    this.patchState({
+      pendingAction: { kind: 'installScan' },
+      install: { ...install, scan: null, selected: [], error: null }
+    })
+
+    let response: SkillsResponse<InstallScanResult>
+    try {
+      response = (await this.bridge.plugin.request(
+        'skills.installScan',
+        { url },
+        { signal: this.signal, timeoutMs: 180_000 }
+      )) as SkillsResponse<InstallScanResult>
+    } catch (err) {
+      response = failure<InstallScanResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+
+    const current = this.state.install
+    if (current) {
+      const scan = response.ok && response.result ? response.result : null
+      this.patchState({
+        install: {
+          ...current,
+          scan,
+          selected: scan ? defaultInstallSelection(scan) : [],
+          error: scan ? null : (response.error ?? { code: 'request_failed', message: 'No reply.' })
+        }
+      })
+    }
+    this.patchState({ pendingAction: null })
+    this.drainQueuedRefresh()
+  }
+
+  async installSelected(): Promise<void> {
+    const install = this.state.install
+    const token = install?.scan?.token
+    if (!install || !token || install.selected.length === 0 || isPanelBusy(this.state)) return
+    const names = [...install.selected]
+    const replace = getInstallOverwrites(install).length > 0
+    this.patchState({ pendingAction: { kind: 'install' }, install: { ...install, error: null } })
+
+    let response: SkillsResponse<InstallResult>
+    try {
+      response = (await this.bridge.plugin.request(
+        'skills.install',
+        { token, names, replace },
+        { signal: this.signal, timeoutMs: 180_000 }
+      )) as SkillsResponse<InstallResult>
+    } catch (err) {
+      response = failure<InstallResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+
+    const installed = response.result?.installed.map((i) => i.name) ?? []
+    if (installed.length > 0) {
+      // The download is used up: close the box even if some failed, and say why below.
+      this.patchState({
+        install: null,
+        installNotice: formatInstallDone(installed),
+        ...(response.error ? { error: response.error } : {})
+      })
+      await this.fetchList()
+      if (this.signal.aborted || this.disposed) return
+    } else if (this.state.install) {
+      this.patchState({
+        // The server drops the download after any install attempt: check the link again.
+        install: {
+          ...this.state.install,
+          scan: null,
+          selected: [],
+          error: response.error ?? { code: 'request_failed', message: 'Nothing was installed.' }
+        }
+      })
+    }
     this.patchState({ pendingAction: null })
     this.drainQueuedRefresh()
   }

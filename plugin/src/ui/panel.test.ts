@@ -338,7 +338,8 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assert.ok(html.includes('title="已是最新"'))
   assert.ok(!html.includes('data-action="run-update"'))
   assert.ok(html.includes('data-action="check-update" title="检查更新"'))
-  assert.ok(html.includes('开关后，新开的对话才会生效。'))
+  assert.ok(html.includes('开关后，当前对话即可生效。'))
+  assert.ok(html.includes('CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话。'))
   assert.ok(html.indexOf('class="update-row"') < html.indexOf('class="footer-hint"'))
 
   controller.dispose()
@@ -904,7 +905,7 @@ test('empty library and known error codes render Chinese messages and expandable
   await flushMicrotasks()
   const emptyHtml = renderPanelHtml(emptyCtrl.getState(), TEST_ASSETS)
   assert.ok(emptyHtml.includes('~/.orca-skill-library/skills/'))
-  assert.ok(emptyHtml.includes('orca-skill import'))
+  assert.ok(emptyHtml.includes('从 GitHub 安装'))
   emptyCtrl.dispose()
 
   const cases = [
@@ -1520,4 +1521,165 @@ test('switching workspaces keeps the known server name while the new list loads'
     releaseList?.()
     controller.dispose()
   }
+})
+
+test('install from GitHub: check a link, pick skills, confirm an overwrite, then reload the list', async () => {
+  const received: { name: string; input: unknown }[] = []
+  const source = {
+    owner: 'acme',
+    repo: 'pack',
+    ref: null,
+    path: '',
+    url: 'https://github.com/acme/pack',
+    commit: 'c'.repeat(40)
+  }
+  const candidate = (name: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    displayName: name,
+    description: `${name} desc`,
+    path: `skills/${name}`,
+    fileCount: 1,
+    totalBytes: 10,
+    exists: false,
+    problem: null,
+    ...extra
+  })
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: makeListResultFixture('/srv/w', LIB, [
+            makeSkillFixture('/srv/w', LIB, 'beta', { description: 'desc', agents: [] })
+          ])
+        }
+      },
+      'skills.installScan': (input) => {
+        received.push({ name: 'skills.installScan', input })
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'install',
+            phase: 'scan',
+            workspace: '/srv/w',
+            library: LIB,
+            token: 'f'.repeat(24),
+            source,
+            truncated: false,
+            errors: [],
+            candidates: [
+              candidate('fresh'),
+              candidate('beta', { exists: true }),
+              candidate('huge', { problem: { code: 'IMPORT_TOO_LARGE', message: 'too big' } })
+            ]
+          }
+        }
+      },
+      'skills.install': (input) => {
+        received.push({ name: 'skills.install', input })
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'install',
+            phase: 'install',
+            workspace: '/srv/w',
+            library: LIB,
+            installed: [
+              { name: 'fresh', path: 'skills/fresh', replaced: false, trashedPath: null, fileCount: 1 },
+              { name: 'beta', path: 'skills/beta', replaced: true, trashedPath: '/t', fileCount: 1 }
+            ],
+            failed: [],
+            errors: []
+          }
+        }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-action="open-install" title="从 GitHub 安装"'))
+  assert.ok(!html.includes('class="install-box"'))
+
+  controller.openInstall()
+  controller.updateInstallUrl('  https://github.com/acme/pack ')
+  await controller.scanInstall()
+  assert.deepEqual(received[0], {
+    name: 'skills.installScan',
+    input: { url: 'https://github.com/acme/pack' }
+  })
+  // New skills are ticked; an existing one is offered but not ticked; a broken one cannot be.
+  assert.deepEqual(controller.getState().install?.selected, ['fresh'])
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('acme/pack · ccccccc · 找到 3 个'))
+  assert.ok(html.includes('data-action="install-pick" data-name="fresh" checked'))
+  assert.ok(html.includes('data-action="install-pick" data-name="huge" disabled'))
+  assert.ok(html.includes('已存在'))
+  assert.ok(html.includes('超过 50 MiB'))
+  assert.ok(html.includes('>安装 1 个</button>'))
+  assert.ok(!html.includes('将覆盖'))
+
+  controller.toggleInstallPick('huge')
+  assert.deepEqual(controller.getState().install?.selected, ['fresh'])
+  controller.toggleInstallPick('beta')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('将覆盖库里已有的 beta'))
+  assert.ok(html.includes('覆盖并安装 2 个'))
+
+  const before = listCalls
+  await controller.installSelected()
+  assert.deepEqual(received[1], {
+    name: 'skills.install',
+    input: { token: 'f'.repeat(24), names: ['fresh', 'beta'], replace: true }
+  })
+  assert.equal(listCalls, before + 1)
+  const state = controller.getState()
+  assert.equal(state.install, null)
+  assert.equal(state.pendingAction, null)
+  html = renderPanelHtml(state, TEST_ASSETS)
+  assert.ok(html.includes('已安装 fresh、beta，在下方列表里按 Agent 开启。'))
+  controller.dismissInstallNotice()
+  assert.equal(controller.getState().installNotice, null)
+  controller.dispose()
+})
+
+test('install from GitHub: a failed check shows the error inside the box, and editing the link clears it', async () => {
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [])
+      }),
+      'skills.installScan': () => ({
+        ok: false,
+        target: remoteTarget,
+        error: { code: 'REPO_NOT_FOUND', message: 'nope' }
+      })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  controller.openInstall()
+  controller.updateInstallUrl('https://github.com/acme/missing')
+  await controller.scanInstall()
+  let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('找不到这个仓库'))
+  assert.equal(controller.getState().error, null)
+  controller.updateInstallUrl('https://github.com/acme/other')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(!html.includes('找不到这个仓库'))
+  controller.closeInstall()
+  assert.equal(controller.getState().install, null)
+  controller.dispose()
 })

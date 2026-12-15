@@ -13,11 +13,22 @@ import {
   iconSpinner,
   iconStethoscope,
   iconTrash,
+  iconPlus,
+  iconSearch,
   iconUnlink,
   iconWrench
 } from './icons'
 import {
+  CODEBUDDY_CURRENT_SESSION_HINT,
   COUPLED_CODEX_ANTIGRAVITY_HINT,
+  FOOTER_HINT,
+  formatInstallButton,
+  formatInstallOverwrite,
+  formatInstallProblem,
+  formatInstallSourceLine,
+  INSTALL_TOOLTIP,
+  INSTALL_URL_PLACEHOLDER,
+  truncateDescription,
   formatAgentTooltip,
   formatAllAgentsTooltip,
   formatDoctorIssue,
@@ -35,7 +46,9 @@ import {
   categoryColorIndex
 } from './messages'
 import {
+  canInstallCandidate,
   getCategorySkillCount,
+  getInstallOverwrites,
   getResolvedAgents,
   getSkillActiveAgents,
   getTagCounts,
@@ -108,6 +121,84 @@ function renderDoctorBanner(
     </div>
     ${fixedNote}
     <ul class="doctor-issues">${items}</ul>
+  </section>`
+}
+
+function renderInstallBox(state: PanelState): string {
+  const install = state.install
+  if (!install) return ''
+  const scanning = state.pendingAction?.kind === 'installScan'
+  const installing = state.pendingAction?.kind === 'install'
+  const busy = isPanelBusy(state)
+
+  const inputRow = `<div class="install-row">
+    <input type="text" class="install-input" data-action="install-url" placeholder="${escapeHtml(INSTALL_URL_PLACEHOLDER)}" value="${escapeHtml(install.url)}" spellcheck="false" autocomplete="off"${busy ? ' disabled' : ''} />
+    <button type="button" class="icon-btn icon-btn--sm icon-btn--accent" data-action="install-scan" title="检测" aria-label="检测"${busy ? ' disabled' : ''}>${scanning ? iconSpinner(13) : iconSearch(13)}</button>
+    <button type="button" class="icon-btn icon-btn--sm" data-action="close-install" title="关闭" aria-label="关闭"${scanning || installing ? ' disabled' : ''}>${iconClose(13)}</button>
+  </div>`
+
+  const errorHtml = install.error ? renderErrorCallout(install.error) : ''
+
+  let resultHtml = ''
+  const scan = install.scan
+  if (scan) {
+    const sourceLine = `<div class="install-source" title="${escapeHtml(scan.source.url)}">${escapeHtml(formatInstallSourceLine(scan))}</div>`
+    if (scan.candidates.length === 0) {
+      resultHtml = `${sourceLine}<p class="install-empty">这个位置没有找到 SKILL.md。</p>`
+    } else {
+      const items = scan.candidates
+        .map((c) => {
+          const ok = canInstallCandidate(c)
+          const checked = install.selected.includes(c.name)
+          const badge = !ok
+            ? `<span class="install-badge install-badge--danger">${escapeHtml(formatInstallProblem(c.problem?.code ?? ''))}</span>`
+            : c.exists
+              ? '<span class="install-badge install-badge--warning">已存在</span>'
+              : ''
+          const desc = c.description
+            ? `<span class="install-desc" title="${escapeHtml(c.description)}">${escapeHtml(truncateDescription(c.description, 80))}</span>`
+            : ''
+          return `<li class="install-item${ok ? '' : ' install-item--disabled'}">
+            <label class="install-label">
+              <input type="checkbox" data-action="install-pick" data-name="${escapeHtml(c.name)}"${checked ? ' checked' : ''}${!ok || busy ? ' disabled' : ''} />
+              <span class="install-text">
+                <span class="install-name-row"><span class="install-name">${escapeHtml(c.name)}</span>${badge}</span>
+                ${desc}
+              </span>
+            </label>
+          </li>`
+        })
+        .join('')
+      const overwrites = getInstallOverwrites(install)
+      const overwriteHtml =
+        overwrites.length > 0 ? `<p class="install-warning">${escapeHtml(formatInstallOverwrite(overwrites))}</p>` : ''
+      const count = install.selected.length
+      const btnTone = overwrites.length > 0 ? 'dialog-btn--warning' : 'dialog-btn--primary'
+      const truncatedHtml = scan.truncated ? '<p class="install-empty">只列出了前 200 个。</p>' : ''
+      resultHtml = `${sourceLine}
+        <ul class="install-list">${items}</ul>
+        ${truncatedHtml}
+        ${overwriteHtml}
+        <div class="callout-actions">
+          <button type="button" class="dialog-btn ${btnTone}" data-action="install-confirm"${busy || count === 0 ? ' disabled' : ''}>${installing ? iconSpinner(12) : ''}${escapeHtml(formatInstallButton(count, overwrites.length > 0))}</button>
+        </div>`
+    }
+  }
+
+  return `<section class="install-box" aria-label="${escapeHtml(INSTALL_TOOLTIP)}">
+    ${inputRow}
+    ${errorHtml}
+    ${resultHtml}
+  </section>`
+}
+
+function renderInstallNotice(state: PanelState): string {
+  if (!state.installNotice) return ''
+  return `<section class="callout callout--success" role="status">
+    <div class="callout-header">
+      <p class="callout-body">${escapeHtml(state.installNotice)}</p>
+      <button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-install-notice" title="关闭" aria-label="关闭">${iconClose(13)}</button>
+    </div>
   </section>`
 }
 
@@ -396,7 +487,8 @@ function renderFooter(state: PanelState): string {
       </div>
     </div>
     ${updateStatusHtml}
-    <p class="footer-hint">开关后，新开的对话才会生效。</p>
+    <p class="footer-hint">${FOOTER_HINT}</p>
+    <p class="footer-hint footer-hint--small">${CODEBUDDY_CURRENT_SESSION_HINT}</p>
   </footer>`
 }
 
@@ -427,7 +519,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
       bodyHtml = `<section class="empty-state">
         ${iconPackage(26)}
         <div class="empty-state-title">Skill 仓库为空</div>
-        <p class="empty-state-desc">请将 Skill 放到服务器的 ~/.orca-skill-library/skills/ 目录中，或在服务器运行 orca-skill import &lt;路径&gt; 导入后再点刷新。</p>
+        <p class="empty-state-desc">点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到服务器的 ~/.orca-skill-library/skills/ 目录中，再点刷新。</p>
       </section>`
     } else {
       const cardsHtml = visibleSkills
@@ -445,12 +537,15 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
         <h1 class="panel-title">Skill 同步</h1>
         <div class="header-actions">
           ${headerSpinner}
+          <button type="button" class="icon-btn${state.install ? ' icon-btn--active' : ''}" data-action="open-install" title="${INSTALL_TOOLTIP}" aria-label="${INSTALL_TOOLTIP}"${isBusy ? ' disabled' : ''}>${iconPlus(15)}</button>
           <button type="button" class="icon-btn" data-action="refresh" title="刷新" aria-label="刷新"${isBusy ? ' disabled' : ''}>${iconRefresh(15)}</button>
           <button type="button" class="icon-btn" data-action="doctor" title="体检" aria-label="体检"${isBusy ? ' disabled' : ''}>${iconStethoscope(15)}</button>
         </div>
       </div>
       ${targetRow}
     </header>
+    ${renderInstallBox(state)}
+    ${renderInstallNotice(state)}
     ${errorHtml}
     ${doctorHtml}
     ${bodyHtml}
@@ -474,10 +569,24 @@ export function mountPanelView(
   injectPanelStyles(root.ownerDocument ?? document)
 
   let lastEditingSkill: string | null = null
+  let lastInstallOpen = false
 
   const paint = (state: PanelState, meta?: { inputOnly?: boolean }) => {
     if (meta?.inputOnly) return
+    // A repaint replaces the link field; keep typing in it if it had focus.
+    const active = root.ownerDocument?.activeElement
+    const caret =
+      active instanceof HTMLInputElement && active.dataset.action === 'install-url'
+        ? active.selectionStart
+        : null
     root.innerHTML = renderPanelHtml(state, assets)
+    if (caret !== null) {
+      const input = root.querySelector<HTMLInputElement>('input[data-action="install-url"]')
+      if (input && !input.disabled) {
+        input.focus()
+        input.setSelectionRange(caret, caret)
+      }
+    }
     const currentEditingSkill = state.editingTags?.name ?? null
     if (currentEditingSkill && currentEditingSkill !== lastEditingSkill) {
       const input = root.querySelector<HTMLInputElement>('input[data-action="tag-input"]')
@@ -487,6 +596,11 @@ export function mountPanelView(
       }
     }
     lastEditingSkill = currentEditingSkill
+    const installOpen = state.install !== null
+    if (installOpen && !lastInstallOpen) {
+      root.querySelector<HTMLInputElement>('input[data-action="install-url"]')?.focus()
+    }
+    lastInstallOpen = installOpen
   }
 
   const onClick = (event: Event) => {
@@ -572,6 +686,27 @@ export function mountPanelView(
         if (skill) void controller.disableMissing(skill)
         break
       }
+      case 'open-install':
+        if (controller.getState().install) controller.closeInstall()
+        else controller.openInstall()
+        break
+      case 'close-install':
+        controller.closeInstall()
+        break
+      case 'install-scan':
+        void controller.scanInstall()
+        break
+      case 'install-pick': {
+        const name = btn.dataset.name
+        if (name) controller.toggleInstallPick(name)
+        break
+      }
+      case 'install-confirm':
+        void controller.installSelected()
+        break
+      case 'dismiss-install-notice':
+        controller.dismissInstallNotice()
+        break
       case 'check-update':
         void controller.checkPluginUpdate({ silent: false })
         break
@@ -585,11 +720,23 @@ export function mountPanelView(
     const target = event.target as HTMLElement | null
     if (target instanceof HTMLInputElement && target.dataset.action === 'tag-input') {
       controller.updateTagInput(target.value)
+    } else if (target instanceof HTMLInputElement && target.dataset.action === 'install-url') {
+      controller.updateInstallUrl(target.value)
     }
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
     const target = event.target as HTMLElement | null
+    if (target instanceof HTMLInputElement && target.dataset.action === 'install-url') {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        void controller.scanInstall()
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        controller.closeInstall()
+      }
+      return
+    }
     if (!(target instanceof HTMLInputElement) || target.dataset.action !== 'tag-input') return
     if (event.key === 'Enter') {
       event.preventDefault()

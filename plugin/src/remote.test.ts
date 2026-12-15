@@ -259,3 +259,38 @@ test('parseFrame reads gzipped (--gzip) and plain frames alike', () => {
     if (frame.kind === 'ok') assert.deepEqual(frame.payload, payload)
   }
 })
+
+test('install commands pass the link and chosen names as single words', () => {
+  const url = "https://github.com/acme/skills/tree/main/a b'$(x)"
+  const scan = buildSkillCommand({ subcommand: 'install', url }, { workspacePath: '/w', nonce: 'n1' })
+  const scanOut = execFileSync('bash', ['-c', `printf '%s\\n' ${scan}`], {
+    encoding: 'utf8',
+    env: { HOME: '/h', PATH: process.env.PATH }
+  })
+  assert.deepEqual(scanOut.split('\n').slice(-3, -1), ['--', url])
+
+  const token = 'a'.repeat(24)
+  const inst = buildSkillCommand(
+    { subcommand: 'install', from: token, names: ['alpha', 'beta'], replace: true },
+    { workspacePath: '/w', nonce: 'n1' }
+  )
+  const instOut = execFileSync('bash', ['-c', `printf '%s\\n' ${inst}`], {
+    encoding: 'utf8',
+    env: { HOME: '/h', PATH: process.env.PATH }
+  })
+  assert.deepEqual(instOut.split('\n').slice(1, 5), ['install', '--from', token, '--replace'])
+  assert.deepEqual(instOut.split('\n').slice(-4, -1), ['--', 'alpha', 'beta'])
+
+  assert.throws(
+    () => buildSkillCommand({ subcommand: 'install', url: 'a\nb' }, { workspacePath: '/w', nonce: 'n' }),
+    /GitHub link/
+  )
+  assert.throws(
+    () =>
+      buildSkillCommand(
+        { subcommand: 'install', from: '../x', names: ['a'] },
+        { workspacePath: '/w', nonce: 'n' }
+      ),
+    /token/
+  )
+})

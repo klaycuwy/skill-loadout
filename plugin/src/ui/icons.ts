@@ -67,6 +67,14 @@ export function iconCheck(size = 13): string {
   return svg(size, '<path d="M20 6 9 17l-5-5"/>')
 }
 
+export function iconPlus(size = 15): string {
+  return svg(size, '<path d="M12 5v14"/><path d="M5 12h14"/>')
+}
+
+export function iconSearch(size = 13): string {
+  return svg(size, '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>')
+}
+
 export function iconClose(size = 13): string {
   return svg(size, '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>')
 }

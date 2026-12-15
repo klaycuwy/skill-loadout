@@ -4,6 +4,8 @@ import {
   type AgentId,
   type CheckUpdateResult,
   type DoctorResult,
+  type InstallCandidate,
+  type InstallScanResult,
   type ListResult,
   type RemoveResult,
   type SkillError,
@@ -31,6 +33,17 @@ export type PendingAction =
   | { kind: 'saveTags'; skill: string }
   | { kind: 'deletePreview'; skill: string }
   | { kind: 'deleteConfirm'; skill: string }
+  | { kind: 'installScan' }
+  | { kind: 'install' }
+
+/** The 「从 GitHub 安装」 box: a link, then the skills found in it. */
+export type InstallUiState = {
+  url: string
+  scan: InstallScanResult | null
+  /** Names ticked for install. */
+  selected: string[]
+  error: SkillError | null
+}
 
 export type CachedUpdateCheck = {
   checkedAt: number
@@ -57,6 +70,9 @@ export type PanelState = {
   coupledHint: { shown: boolean; skill: string | null }
   editingTags: { name: string; input: string; error: string | null } | null
   pendingDelete: { name: string; preview: RemoveResult } | null
+  install: InstallUiState | null
+  /** Shown after an install, until dismissed. */
+  installNotice: string | null
   updateCheck: CachedUpdateCheck | null
   updateChecking: boolean
   updateBusy: boolean
@@ -77,6 +93,8 @@ export function createInitialState(): PanelState {
     coupledHint: { shown: false, skill: null },
     editingTags: null,
     pendingDelete: null,
+    install: null,
+    installNotice: null,
     updateCheck: null,
     updateChecking: false,
     updateBusy: false,
@@ -283,4 +301,31 @@ export function applyDisableMissingSuccess(
     list: nextList,
     error: error && error.code !== 'LINK_CONFLICT' ? error : state.error
   }
+}
+
+export function canInstallCandidate(candidate: InstallCandidate): boolean {
+  return candidate.problem === null
+}
+
+/** Ticked by default: everything installable that is not in the library yet. */
+export function defaultInstallSelection(scan: InstallScanResult): string[] {
+  return scan.candidates.filter((c) => canInstallCandidate(c) && !c.exists).map((c) => c.name)
+}
+
+export function toggleInstallSelection(state: PanelState, name: string): PanelState {
+  const install = state.install
+  const candidate = install?.scan?.candidates.find((c) => c.name === name)
+  if (!install || !candidate || !canInstallCandidate(candidate)) return state
+  const selected = install.selected.includes(name)
+    ? install.selected.filter((n) => n !== name)
+    : [...install.selected, name]
+  return { ...state, install: { ...install, selected } }
+}
+
+/** Ticked skills that are already in the library and would be replaced. */
+export function getInstallOverwrites(install: InstallUiState | null): string[] {
+  if (!install?.scan) return []
+  return install.scan.candidates
+    .filter((c) => c.exists && install.selected.includes(c.name))
+    .map((c) => c.name)
 }

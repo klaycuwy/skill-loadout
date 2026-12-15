@@ -23,6 +23,54 @@ export const DEFAULT_AGENTS: readonly AgentDef[] = [
 export const COUPLED_CODEX_ANTIGRAVITY_HINT =
   'Codex 和 Antigravity 共用一个目录，所以会一起开关。'
 
+export const FOOTER_HINT = '开关后，当前对话即可生效。'
+export const CODEBUDDY_CURRENT_SESSION_HINT =
+  'CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话。'
+
+export const INSTALL_URL_PLACEHOLDER = 'GitHub 链接：仓库或其中的文件夹'
+export const INSTALL_TOOLTIP = '从 GitHub 安装'
+
+/** Why a skill found in a repository cannot be installed. */
+export function formatInstallProblem(code: string): string {
+  switch (code) {
+    case 'INVALID_NAME':
+      return '名称不合法'
+    case 'DUPLICATE_NAME':
+      return '与仓库里另一个 skill 重名'
+    case 'IMPORT_TOO_MANY_FILES':
+      return '文件超过 2000 个'
+    case 'IMPORT_TOO_LARGE':
+      return '超过 50 MiB'
+    case 'SYMLINK_ESCAPE':
+      return '含指向文件夹外的链接'
+    case 'UNSUPPORTED_FILE_TYPE':
+      return '含不支持的特殊文件'
+    default:
+      return code
+  }
+}
+
+export function formatInstallSourceLine(scan: {
+  source: { owner: string; repo: string; ref: string | null; commit: string | null }
+  candidates: unknown[]
+}): string {
+  const { owner, repo, ref, commit } = scan.source
+  const at = ref ?? (commit ? commit.slice(0, 7) : '')
+  return `${owner}/${repo}${at ? ` · ${at}` : ''} · 找到 ${scan.candidates.length} 个`
+}
+
+export function formatInstallOverwrite(names: readonly string[]): string {
+  return `将覆盖库里已有的 ${names.join('、')}，旧版本移到服务器回收目录。`
+}
+
+export function formatInstallButton(count: number, overwrite: boolean): string {
+  return `${overwrite ? '覆盖并安装' : '安装'}${count > 0 ? ` ${count} 个` : ''}`
+}
+
+export function formatInstallDone(names: readonly string[]): string {
+  return `已安装 ${names.join('、')}，在下方列表里按 Agent 开启。`
+}
+
 export const GLOBAL_SWITCH_LABEL = '设为全局（服务器上所有项目都安装）'
 export const GLOBAL_INSTALLED_TEXT = '已安装到服务器所有项目、所有 Agent'
 export const GLOBAL_DISABLE_CONFIRM =
@@ -252,6 +300,58 @@ function extractParenNames(message: string): string | null {
 
 export function formatSkillError(error: SkillError): FormattedError {
   switch (error.code) {
+    case 'UNKNOWN_COMMAND':
+      return {
+        title: '服务器上的同步工具版本太旧',
+        message: '服务器上的 orca-skill 不支持这个操作，请按 docs/INSTALL.md 更新服务器端后再试。',
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    case 'INVALID_URL':
+      return {
+        title: '链接无法识别',
+        message: '请粘贴 GitHub 仓库链接，例如 https://github.com/owner/repo，或仓库里某个文件夹的链接（…/tree/main/路径）。',
+        showDetails: false
+      }
+    case 'REPO_NOT_FOUND':
+      return {
+        title: '找不到这个仓库',
+        message: '仓库不存在，或者是私有仓库（目前只支持公开仓库）。',
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    case 'REF_NOT_FOUND':
+      return {
+        title: '找不到这个分支或版本',
+        message: '链接里的分支、标签或提交在仓库中不存在。提交号需要完整的 40 位。',
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    case 'PATH_NOT_FOUND':
+      return {
+        title: '找不到这个文件夹',
+        message: '链接里的路径在仓库中不存在。',
+        showDetails: false
+      }
+    case 'DOWNLOAD_FAILED':
+      return {
+        title: '下载失败',
+        message: '服务器没能从 GitHub 下载这个仓库，请检查服务器网络后重试。',
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    case 'DOWNLOAD_EXPIRED':
+      return {
+        title: '下载已过期',
+        message: '检测结果只保留一小时，请重新检测这个链接。',
+        showDetails: false
+      }
+    case 'GIT_NOT_FOUND':
+      return {
+        title: '服务器未安装 git',
+        message: '从 GitHub 安装需要服务器上有 git 命令。',
+        showDetails: false
+      }
     case 'no_focused_workspace':
       return {
         title: '未选中工作区',

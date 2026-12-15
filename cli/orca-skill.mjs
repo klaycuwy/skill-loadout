@@ -14,7 +14,7 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const CLI_VERSION = '0.4.0';
+export const CLI_VERSION = '0.5.0';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 2;
 export const SKILL_FILENAME = 'SKILL.md';
@@ -3318,6 +3318,463 @@ function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
 }
 
 // ---------------------------------------------------------------------------
+// Install from GitHub
+// ---------------------------------------------------------------------------
+//
+// Two steps, so the panel can show what a repository holds before anything is installed:
+//   install <github-url>                 download into <lib>/.downloads/<token>/ and list the skills found
+//   install --from <token> [--replace] -- <name...>   import the chosen ones into the library
+// A download is kept for DOWNLOAD_TTL_MS; every install call prunes older ones.
+
+export const DOWNLOADS_DIRNAME = '.downloads';
+export const DOWNLOAD_TTL_MS = 60 * 60 * 1000;
+const GIT_TIMEOUT_MS = 120 * 1000;
+const INSTALL_SCAN_MAX_DEPTH = 8;
+const INSTALL_MAX_CANDIDATES = 200;
+const INSTALL_SKIP_DIRS = new Set(['.git', 'node_modules']);
+const GITHUB_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+const GIT_REF_RE = /^[A-Za-z0-9._\/-]+$/;
+const TOKEN_RE = /^[a-f0-9]{24}$/;
+
+/**
+ * Accepts https://github.com/<owner>/<repo>[.git][/tree|blob/<ref>[/<path>]] (scheme optional).
+ * The first segment after tree/blob is taken as the ref, so a branch name with "/" is not supported.
+ * A blob link to a file names the folder that holds it.
+ */
+export function parseGithubUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  let text = raw.trim();
+  if (/^(www\.)?github\.com\//i.test(text)) text = `https://${text}`;
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  const host = url.hostname.toLowerCase();
+  if (host !== 'github.com' && host !== 'www.github.com') return null;
+  let parts;
+  try {
+    parts = url.pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p));
+  } catch {
+    return null;
+  }
+  if (parts.length < 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, '');
+  if (!GITHUB_SEGMENT_RE.test(owner) || !GITHUB_SEGMENT_RE.test(repo) || repo === '.' || repo === '..') {
+    return null;
+  }
+  let ref = null;
+  let rest = [];
+  if (parts.length > 2) {
+    const kind = parts[2];
+    if ((kind !== 'tree' && kind !== 'blob') || parts.length < 4) return null;
+    ref = parts[3];
+    rest = parts.slice(4);
+    if (kind === 'blob') rest = rest.slice(0, -1);
+  }
+  if (ref !== null && (!GIT_REF_RE.test(ref) || ref.includes('..') || ref.startsWith('-'))) return null;
+  if (rest.some((seg) => seg === '.' || seg === '..' || /[\u0000-\u001F\\]/.test(seg))) return null;
+  const subPath = rest.join('/');
+  const canonical =
+    `https://github.com/${owner}/${repo}` + (ref ? `/tree/${ref}${subPath ? `/${subPath}` : ''}` : '');
+  return { owner, repo, ref, path: subPath, url: canonical };
+}
+
+function githubRemoteUrl(owner, repo) {
+  // Tests point this at a folder of bare repositories (file://...).
+  const base = (process.env.ORCA_SKILL_GITHUB_BASE || 'https://github.com').replace(/\/+$/, '');
+  return `${base}/${owner}/${repo}.git`;
+}
+
+function runGitCommand(args, cwd) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: GIT_TIMEOUT_MS,
+    env: {
+      ...process.env,
+      // Public repositories only: never wait for a password or use stored credentials.
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_ASKPASS: '',
+      SSH_ASKPASS: '',
+      GCM_INTERACTIVE: 'never',
+      // English messages, so failures can be recognized below.
+      LC_ALL: 'C',
+      LANGUAGE: '',
+    },
+  }).trim();
+}
+
+function gitFailureMessage(err) {
+  if (err && err.code === 'ENOENT') return 'git is not installed on the server';
+  if (err && err.signal === 'SIGTERM') return `git did not finish within ${GIT_TIMEOUT_MS / 1000} s`;
+  const stderr = err && typeof err.stderr === 'string' ? err.stderr.trim() : '';
+  const lines = stderr
+    .split(/\r?\n/)
+    .filter((l) => l.trim() && !/^(warning|hint):/i.test(l.trim()));
+  return lines.slice(-3).join('\n') || (err && err.message) || String(err);
+}
+
+function downloadGithubSource(source, checkoutDir) {
+  const remote = githubRemoteUrl(source.owner, source.repo);
+  const isSha = source.ref !== null && /^[0-9a-f]{40}$/i.test(source.ref);
+  const cloneArgs = ['-c', 'credential.helper=', 'clone', '--quiet', '--depth', '1', '--filter=blob:none', '--no-checkout'];
+  if (source.ref && !isSha) cloneArgs.push('--branch', source.ref);
+  cloneArgs.push('--', remote, checkoutDir);
+  runGitCommand(cloneArgs, path.dirname(checkoutDir));
+  let commitRef = 'HEAD';
+  if (isSha) {
+    runGitCommand(['-c', 'credential.helper=', 'fetch', '--quiet', '--depth', '1', 'origin', source.ref], checkoutDir);
+    commitRef = 'FETCH_HEAD';
+  }
+  const commit = runGitCommand(['rev-parse', commitRef], checkoutDir);
+  if (source.path) {
+    runGitCommand(['sparse-checkout', 'set', '--no-cone', `/${source.path}/`], checkoutDir);
+  }
+  runGitCommand(['-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', commit], checkoutDir);
+  return commit;
+}
+
+function pruneDownloads(libraryRoot, now = Date.now()) {
+  const root = path.join(libraryRoot, DOWNLOADS_DIRNAME);
+  let entries;
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path.join(root, entry.name);
+    try {
+      if (now - fs.lstatSync(full).mtimeMs > DOWNLOAD_TTL_MS) {
+        fs.rmSync(full, { recursive: true, force: true });
+      }
+    } catch {
+      // best-effort cleanup
+    }
+  }
+}
+
+/** Folders under `scopeDir` that hold a SKILL.md; a skill folder is not searched further. */
+function findSkillFolders(scopeDir) {
+  const found = [];
+  let truncated = false;
+  function walk(dir, depth) {
+    if (found.length >= INSTALL_MAX_CANDIDATES) {
+      truncated = true;
+      return;
+    }
+    let st;
+    try {
+      st = fs.lstatSync(path.join(dir, SKILL_FILENAME));
+    } catch {
+      st = null;
+    }
+    if (st && st.isFile()) {
+      found.push(dir);
+      return;
+    }
+    if (depth >= INSTALL_SCAN_MAX_DEPTH) return;
+    let dirents;
+    try {
+      dirents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    dirents.sort((a, b) => cmpAscii(a.name, b.name));
+    for (const d of dirents) {
+      if (d.isDirectory() && !INSTALL_SKIP_DIRS.has(d.name)) walk(path.join(dir, d.name), depth + 1);
+    }
+  }
+  walk(scopeDir, 0);
+  return { folders: found, truncated };
+}
+
+function describeCandidates(checkoutDir, scopeDir, source, libraryRoot) {
+  const { folders, truncated } = findSkillFolders(scopeDir);
+  const seen = new Set();
+  const candidates = folders.map((dir) => {
+    const relPath = toPosixPath(path.relative(checkoutDir, dir));
+    let fm = { name: null, description: '' };
+    try {
+      fm = parseSkillFrontmatter(fs.readFileSync(path.join(dir, SKILL_FILENAME), 'utf8'));
+    } catch {
+      // unreadable SKILL.md: fall back to the folder name
+    }
+    const folderName = relPath ? path.posix.basename(relPath) : source.repo;
+    const name = fm.name && isValidSkillName(fm.name) ? fm.name : folderName;
+    const candidate = {
+      name,
+      displayName: fm.name || name,
+      // Kept short: the panel reads this reply back through a terminal.
+      description: (fm.description || '').slice(0, 300),
+      path: relPath,
+      fileCount: 0,
+      totalBytes: 0,
+      exists: false,
+      problem: null,
+    };
+    if (!isValidSkillName(name)) {
+      candidate.problem = makeError('INVALID_NAME', `"${name}" is not a valid skill name`, { name });
+      return candidate;
+    }
+    if (seen.has(name)) {
+      candidate.problem = makeError('DUPLICATE_NAME', `Another skill in this repository is also named "${name}"`, { name });
+      return candidate;
+    }
+    seen.add(name);
+    try {
+      fs.lstatSync(getExpectedSkillDir(libraryRoot, name));
+      candidate.exists = true;
+    } catch {
+      candidate.exists = false;
+    }
+    const scan = scanImportSource(fs.realpathSync(dir));
+    if (scan.ok) {
+      candidate.fileCount = scan.fileCount;
+      candidate.totalBytes = scan.totalBytes;
+    } else {
+      candidate.problem = scan.error;
+    }
+    return candidate;
+  });
+  return { candidates, truncated };
+}
+
+function installPayload(base, extra) {
+  return { ok: false, command: 'install', ...base, ...extra };
+}
+
+function cmdInstallScan({ workspace, library, url }) {
+  const base = { workspace, library, phase: 'scan' };
+  const source = parseGithubUrl(url);
+  if (!source) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: installPayload(base, {
+        errors: [
+          makeError(
+            'INVALID_URL',
+            `Not a GitHub repository link: ${JSON.stringify(url ?? '')}. Expected https://github.com/<owner>/<repo>[/tree/<ref>/<path>]`
+          ),
+        ],
+      }),
+    };
+  }
+
+  pruneDownloads(library);
+  const token = crypto.randomBytes(12).toString('hex');
+  const downloadDir = path.join(library, DOWNLOADS_DIRNAME, token);
+  const checkoutDir = path.join(downloadDir, 'checkout');
+  fs.mkdirSync(downloadDir, { recursive: true });
+
+  let commit;
+  try {
+    commit = downloadGithubSource(source, checkoutDir);
+  } catch (err) {
+    fs.rmSync(downloadDir, { recursive: true, force: true });
+    const stderr = err && typeof err.stderr === 'string' ? err.stderr : '';
+    let code = 'DOWNLOAD_FAILED';
+    if (err && err.code === 'ENOENT') code = 'GIT_NOT_FOUND';
+    // GitHub answers a missing and a private repository alike: it asks for credentials.
+    else if (/could not read Username|Authentication failed|Repository not found|terminal prompts disabled/i.test(stderr)) {
+      code = 'REPO_NOT_FOUND';
+    } else if (/Remote branch .* not found|couldn't find remote ref|not our ref/i.test(stderr)) code = 'REF_NOT_FOUND';
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: installPayload(base, {
+        source: { ...source, commit: null },
+        errors: [makeError(code, `Could not download ${source.url}: ${gitFailureMessage(err)}`)],
+      }),
+    };
+  }
+
+  const fullSource = { ...source, commit };
+  const scopeDir = source.path ? path.join(checkoutDir, ...source.path.split('/')) : checkoutDir;
+  let scopeOk = false;
+  try {
+    scopeOk = fs.lstatSync(scopeDir).isDirectory();
+  } catch {
+    scopeOk = false;
+  }
+  if (!scopeOk) {
+    fs.rmSync(downloadDir, { recursive: true, force: true });
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: installPayload(base, {
+        source: fullSource,
+        errors: [makeError('PATH_NOT_FOUND', `"${source.path}" is not a folder in ${source.owner}/${source.repo}`)],
+      }),
+    };
+  }
+
+  const { candidates, truncated } = describeCandidates(checkoutDir, scopeDir, source, library);
+  if (candidates.length === 0) {
+    fs.rmSync(downloadDir, { recursive: true, force: true });
+  } else {
+    writeFileAtomic(
+      path.join(downloadDir, 'download.json'),
+      JSON.stringify({ version: 1, source: fullSource, candidates: candidates.map((c) => ({ name: c.name, path: c.path })) }, null, 2) + '\n'
+    );
+  }
+
+  return {
+    exitCode: EXIT_CODES.OK,
+    payload: {
+      ok: true,
+      command: 'install',
+      workspace,
+      library,
+      phase: 'scan',
+      token: candidates.length > 0 ? token : null,
+      source: fullSource,
+      candidates,
+      truncated,
+      errors: [],
+    },
+  };
+}
+
+/** After a skill is replaced, rebuild its copies (mirrors) wherever it is enabled. */
+function resyncReplacedSkill(library, home, name) {
+  const errors = [];
+  const reg = readWorkspaceRegistry(library);
+  if (reg.ok) {
+    for (const ws of reg.workspaces) {
+      const rec = readRecord(ws);
+      const agents = rec.ok ? rec.record.enabled[name] : null;
+      if (!Array.isArray(agents) || agents.length === 0) continue;
+      const res = cmdEnable({ workspace: ws, library, names: [name], agents: agents.join(',') });
+      errors.push(...(res.payload.errors || []));
+    }
+  } else {
+    errors.push(reg.error);
+  }
+  const meta = readLibraryMeta(library);
+  if (meta.ok && isSkillGlobal(meta.data, name)) {
+    errors.push(...syncGlobalSkills(library, home, meta.data).errors);
+  }
+  return errors;
+}
+
+function recordInstallSource(library, installedNames, source, at) {
+  const meta = readLibraryMeta(library);
+  if (!meta.ok) return [meta.error];
+  const nextData = { ...meta.data, version: META_VERSION, skills: { ...meta.data.skills } };
+  for (const { name, path: relPath } of installedNames) {
+    const existing =
+      nextData.skills[name] && typeof nextData.skills[name] === 'object' && !Array.isArray(nextData.skills[name])
+        ? nextData.skills[name]
+        : {};
+    nextData.skills[name] = {
+      ...existing,
+      source: {
+        type: 'github',
+        repo: `${source.owner}/${source.repo}`,
+        ref: source.ref,
+        path: relPath,
+        commit: source.commit,
+        url: source.url,
+        installedAt: at,
+      },
+    };
+  }
+  try {
+    writeLibraryMeta(library, nextData);
+    return [];
+  } catch (err) {
+    return [makeError('IO_ERROR', `Installed, but could not record the source: ${err.message}`)];
+  }
+}
+
+function cmdInstallFrom({ workspace, library, home, token, names, replace }) {
+  const base = { workspace, library, phase: 'install', installed: [], failed: [] };
+  if (!TOKEN_RE.test(token || '')) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: installPayload(base, { errors: [makeError('USAGE_ERROR', 'Invalid --from token')] }),
+    };
+  }
+  if (names.length === 0) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: installPayload(base, { errors: [makeError('USAGE_ERROR', 'install --from requires at least one skill name')] }),
+    };
+  }
+  const downloadDir = path.join(library, DOWNLOADS_DIRNAME, token);
+  let info;
+  try {
+    info = JSON.parse(fs.readFileSync(path.join(downloadDir, 'download.json'), 'utf8'));
+  } catch {
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: installPayload(base, {
+        errors: [makeError('DOWNLOAD_EXPIRED', 'The download is gone (it is kept for one hour). Check the link again.')],
+      }),
+    };
+  }
+
+  const checkoutDir = path.join(downloadDir, 'checkout');
+  const byName = new Map((info.candidates || []).map((c) => [c.name, c]));
+  const installed = [];
+  const failed = [];
+  const errors = [];
+  for (const name of [...new Set(names)]) {
+    const candidate = byName.get(name);
+    if (!candidate) {
+      const error = makeError('NOT_IN_DOWNLOAD', `"${name}" was not found in this download`, { name });
+      failed.push({ name, error });
+      errors.push(error);
+      continue;
+    }
+    const sourcePath = candidate.path ? path.join(checkoutDir, ...candidate.path.split('/')) : checkoutDir;
+    const res = cmdImport({ workspace, library, sourcePath, explicitName: name, replace });
+    if (res.payload.ok) {
+      installed.push({
+        name,
+        path: candidate.path,
+        replaced: res.payload.replaced,
+        trashedPath: res.payload.trashedPath,
+        fileCount: res.payload.fileCount,
+      });
+    } else {
+      const error = res.payload.errors[0] || makeError('IO_ERROR', `Failed to install "${name}"`, { name });
+      failed.push({ name, error });
+      errors.push(error);
+    }
+  }
+
+  if (installed.length > 0) {
+    errors.push(...recordInstallSource(library, installed, info.source, new Date().toISOString()));
+    for (const item of installed) {
+      if (item.replaced) errors.push(...resyncReplacedSkill(library, home, item.name));
+    }
+  }
+  fs.rmSync(downloadDir, { recursive: true, force: true });
+
+  const exitCode =
+    failed.length === 0 ? (errors.length === 0 ? EXIT_CODES.OK : EXIT_CODES.PARTIAL) : installed.length > 0 ? EXIT_CODES.PARTIAL : EXIT_CODES.FAILURE;
+  return {
+    exitCode,
+    payload: {
+      ok: failed.length === 0,
+      command: 'install',
+      workspace,
+      library,
+      phase: 'install',
+      source: info.source,
+      installed,
+      failed,
+      errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Doctor command
 // ---------------------------------------------------------------------------
 
@@ -4707,6 +5164,7 @@ function parseArgs(argv) {
     gzip: false,
     name: undefined,
     agents: undefined,
+    from: undefined,
     replace: false,
     fix: false,
     dryRun: false,
@@ -4799,6 +5257,10 @@ function parseArgs(argv) {
       opts.agents = readValue('--agents');
       continue;
     }
+    if (arg === '--from' || arg.startsWith('--from=')) {
+      opts.from = readValue('--from');
+      continue;
+    }
 
     if (arg.startsWith('-')) {
       opts.parseErrors.push(makeError('UNKNOWN_FLAG', `Unknown flag: ${arg}`));
@@ -4840,6 +5302,8 @@ function formatUsageText() {
     '  global set <category> on|off                  Toggle a global category and sync',
     '  global sync                                   Reconcile global dirs and clean workspaces',
     '  import <path> [--name <n>] [--replace]        Import a skill folder into the library',
+    '  install <github-url>                          Download a GitHub repo/folder and list the skills in it',
+    '  install --from <token> [--replace] -- <name...>  Install skills listed by the previous step',
     '  doctor [--fix]                                Check (and optionally fix) workspace & global links',
     '  tags <name> [--] [tag...]                     Set (or clear) tags for a library skill (auto-syncs global)',
     '  remove <name> [--dry-run]                     Disable across workspaces & global dirs and trash skill',
@@ -4934,6 +5398,24 @@ function formatHuman(payload) {
       lines.push(
         `Imported "${payload.name}" -> ${payload.destination} (${payload.fileCount} files, ${payload.totalBytes} bytes)${replacedMsg}`
       );
+    }
+  } else if (cmd === 'install') {
+    if (payload.phase === 'scan' && payload.ok) {
+      const src = payload.source;
+      lines.push(`Source: ${src.url} @ ${String(src.commit).slice(0, 12)}`);
+      if (payload.candidates.length === 0) {
+        lines.push('No SKILL.md found.');
+      } else {
+        for (const c of payload.candidates) {
+          const flag = c.problem ? ` [${c.problem.code}]` : c.exists ? ' [exists]' : '';
+          lines.push(`  - ${c.name}${flag}  ${c.path || '.'}  (${c.fileCount} files)`);
+        }
+        lines.push(`Install with: orca-skill install --from ${payload.token} -- <name...>`);
+      }
+    } else if (payload.phase === 'install') {
+      for (const item of payload.installed || []) {
+        lines.push(`Installed "${item.name}"${item.replaced ? ' (replaced; previous copy in .trash)' : ''}`);
+      }
     }
   } else if (cmd === 'doctor') {
     if (payload.fixed && payload.fixed.length > 0) {
@@ -5054,13 +5536,13 @@ export function runCli(argv) {
       command: null,
       workspace: fallbackWorkspace,
       library,
-      errors: [makeError('USAGE_ERROR', 'Missing command. Expected one of: list, enable, disable, global, import, doctor, tags, remove')],
+      errors: [makeError('USAGE_ERROR', 'Missing command. Expected one of: list, enable, disable, global, import, install, doctor, tags, remove')],
     };
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
 
-  const validCommands = new Set(['list', 'enable', 'disable', 'global', 'import', 'doctor', 'tags', 'remove']);
+  const validCommands = new Set(['list', 'enable', 'disable', 'global', 'import', 'install', 'doctor', 'tags', 'remove']);
   if (!validCommands.has(opts.command)) {
     const payload = {
       ok: false,
@@ -5070,7 +5552,7 @@ export function runCli(argv) {
       errors: [
         makeError(
           'UNKNOWN_COMMAND',
-          `Unknown command "${opts.command}". Expected one of: list, enable, disable, global, import, doctor, tags, remove`
+          `Unknown command "${opts.command}". Expected one of: list, enable, disable, global, import, install, doctor, tags, remove`
         ),
       ],
     };
@@ -5079,13 +5561,43 @@ export function runCli(argv) {
   }
 
   // Validate command-specific flags
-  if (opts.command !== 'import' && (opts.replace || opts.name !== undefined)) {
+  if (
+    (opts.command !== 'import' && opts.name !== undefined) ||
+    (opts.command !== 'import' && opts.command !== 'install' && opts.replace)
+  ) {
     const payload = {
       ok: false,
       command: opts.command,
       workspace: fallbackWorkspace,
       library,
-      errors: [makeError('USAGE_ERROR', '--name and --replace are only valid with the import command')],
+      errors: [makeError('USAGE_ERROR', '--name is only valid with import; --replace only with import and install')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if (opts.command !== 'install' && opts.from !== undefined) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--from is only valid with the install command')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if (opts.command === 'install' && opts.from === undefined && (opts.positionals.length !== 1 || opts.replace)) {
+    const payload = {
+      ok: false,
+      command: 'install',
+      workspace: fallbackWorkspace,
+      library,
+      errors: [
+        makeError(
+          'USAGE_ERROR',
+          'install takes one GitHub link; to install from a download use install --from <token> [--replace] -- <name...>'
+        ),
+      ],
     };
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
@@ -5163,7 +5675,10 @@ export function runCli(argv) {
 
   // Resolve workspace (required for workspace commands; best-effort for import/tags/global)
   let workspace;
-  if ((opts.command === 'import' || opts.command === 'tags' || opts.command === 'global') && !opts.workspace) {
+  if (
+    (opts.command === 'import' || opts.command === 'install' || opts.command === 'tags' || opts.command === 'global') &&
+    !opts.workspace
+  ) {
     workspace = canonicalPath(process.cwd());
   } else {
     const wsRes = resolveWorkspaceDir(opts.workspace);
@@ -5199,6 +5714,11 @@ export function runCli(argv) {
         explicitName: opts.name,
         replace: opts.replace,
       });
+    } else if (opts.command === 'install') {
+      result =
+        opts.from !== undefined
+          ? cmdInstallFrom({ workspace, library, home, token: opts.from, names: opts.positionals, replace: opts.replace })
+          : cmdInstallScan({ workspace, library, url: opts.positionals[0] });
     } else if (opts.command === 'doctor') {
       result = cmdDoctor({ workspace, library, home, fix: opts.fix });
     } else if (opts.command === 'tags') {

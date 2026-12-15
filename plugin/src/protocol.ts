@@ -146,6 +146,45 @@ export type RemoveResult = OrcaSkillResult & {
   trashedTo: string | null
 }
 
+export type InstallSource = {
+  owner: string
+  repo: string
+  ref: string | null
+  path: string
+  url: string
+  commit: string | null
+}
+
+export type InstallCandidate = {
+  name: string
+  displayName: string
+  description: string
+  /** Folder inside the repository; '' for the repository root. */
+  path: string
+  fileCount: number
+  totalBytes: number
+  /** A skill of this name is already in the library. */
+  exists: boolean
+  /** Why it cannot be installed, if it cannot. */
+  problem: CliError | null
+}
+
+export type InstallScanResult = OrcaSkillResult & {
+  phase: 'scan'
+  /** Names the download for `install --from`; null when nothing was found. */
+  token: string | null
+  source: InstallSource
+  candidates: InstallCandidate[]
+  truncated: boolean
+}
+
+export type InstallResult = OrcaSkillResult & {
+  phase: 'install'
+  source?: InstallSource
+  installed: { name: string; path: string; replaced: boolean; trashedPath: string | null; fileCount: number }[]
+  failed: { name: string; error: CliError }[]
+}
+
 export type CheckUpdateResult = {
   root: string
   branch: string
@@ -197,6 +236,11 @@ declare module 'orca' {
     'skills.doctor': { input: { fix?: boolean } | undefined; output: SkillsResponse<DoctorResult> }
     'skills.setTags': { input: { name: string; tags: string[] }; output: SkillsResponse<TagsResult> }
     'skills.remove': { input: { name: string; dryRun?: boolean }; output: SkillsResponse<RemoveResult> }
+    'skills.installScan': { input: { url: string }; output: SkillsResponse<InstallScanResult> }
+    'skills.install': {
+      input: { token: string; names: string[]; replace?: boolean }
+      output: SkillsResponse<InstallResult>
+    }
     'plugin.checkUpdate': { input: undefined; output: PluginActionResponse<CheckUpdateResult> }
     'plugin.update': { input: undefined; output: PluginActionResponse<UpdateResult> }
   }

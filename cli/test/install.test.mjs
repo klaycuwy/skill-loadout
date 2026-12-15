@@ -1,0 +1,217 @@
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseGithubUrl } from '../orca-skill.mjs';
+import { makeTempRoot, cleanupDir, createSkillDir, runCliJson, runGit } from './helpers.mjs';
+
+describe('parseGithubUrl', () => {
+  it('accepts repository, tree and blob links', () => {
+    assert.deepEqual(parseGithubUrl('https://github.com/acme/skills'), {
+      owner: 'acme',
+      repo: 'skills',
+      ref: null,
+      path: '',
+      url: 'https://github.com/acme/skills',
+    });
+    assert.deepEqual(parseGithubUrl('github.com/acme/skills.git'), {
+      owner: 'acme',
+      repo: 'skills',
+      ref: null,
+      path: '',
+      url: 'https://github.com/acme/skills',
+    });
+    assert.deepEqual(parseGithubUrl('https://github.com/acme/skills/tree/main/skills/pdf'), {
+      owner: 'acme',
+      repo: 'skills',
+      ref: 'main',
+      path: 'skills/pdf',
+      url: 'https://github.com/acme/skills/tree/main/skills/pdf',
+    });
+    assert.equal(parseGithubUrl('https://github.com/acme/skills/blob/main/skills/pdf/SKILL.md').path, 'skills/pdf');
+    assert.equal(parseGithubUrl('https://github.com/acme/skills/tree/v1').path, '');
+  });
+
+  it('rejects other hosts and unsafe paths', () => {
+    for (const bad of [
+      'https://gitlab.com/acme/skills',
+      'https://github.com/acme',
+      'https://github.com/acme/skills/issues/1',
+      'https://github.com/acme/skills/tree/main/a%5Cb',
+      'https://github.com/acme/skills/tree/-x',
+      'ftp://github.com/acme/skills',
+      'not a url',
+      '',
+    ]) {
+      assert.equal(parseGithubUrl(bad), null, bad);
+    }
+  });
+});
+
+describe('orca-skill install command', () => {
+  let root;
+  let library;
+  let base;
+  let env;
+
+  /** Creates <base>/acme/<repo>.git from `files` and returns the commit hash. */
+  function makeRepo(repo, files) {
+    const work = path.join(root, 'work', repo);
+    for (const [rel, content] of Object.entries(files)) {
+      const full = path.join(work, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    }
+    runGit(work, ['init', '-q', '-b', 'main']);
+    runGit(work, ['add', '-A']);
+    runGit(work, ['commit', '-q', '-m', 'init']);
+    const bare = path.join(base, 'acme', `${repo}.git`);
+    fs.mkdirSync(path.dirname(bare), { recursive: true });
+    runGit(root, ['clone', '-q', '--bare', work, bare]);
+    return runGit(work, ['rev-parse', 'HEAD']);
+  }
+
+  const skillMd = (name, desc) => `---\nname: ${name}\ndescription: ${desc}\n---\n# ${name}\n`;
+
+  beforeEach(() => {
+    root = makeTempRoot('orca-install-');
+    library = path.join(root, 'library');
+    base = path.join(root, 'github');
+    env = { ORCA_SKILL_GITHUB_BASE: `file://${base}` };
+  });
+
+  afterEach(() => {
+    cleanupDir(root);
+  });
+
+  it('lists the skills in a repository, then installs the chosen ones and records their source', () => {
+    const commit = makeRepo('pack', {
+      'README.md': '# pack\n',
+      'skills/alpha/SKILL.md': skillMd('alpha', 'First skill'),
+      'skills/alpha/scripts/run.sh': 'echo hi\n',
+      'skills/beta/SKILL.md': skillMd('beta', 'Second skill'),
+      'skills/beta/nested/SKILL.md': skillMd('beta-nested', 'not searched'),
+      'other/gamma/SKILL.md': skillMd('gamma', 'Third'),
+    });
+    createSkillDir(path.join(library, 'skills'), 'beta', skillMd('beta', 'local'));
+
+    const scan = runCliJson(['install', 'https://github.com/acme/pack'], { library, env });
+    assert.equal(scan.status, 0, scan.stderr);
+    assert.equal(scan.json.ok, true);
+    assert.equal(scan.json.phase, 'scan');
+    assert.equal(scan.json.source.commit, commit);
+    assert.match(scan.json.token, /^[a-f0-9]{24}$/);
+    assert.deepEqual(
+      scan.json.candidates.map((c) => [c.name, c.path, c.exists, c.fileCount]),
+      [
+        ['gamma', 'other/gamma', false, 1],
+        ['alpha', 'skills/alpha', false, 2],
+        ['beta', 'skills/beta', true, 2],
+      ]
+    );
+    assert.equal(scan.json.candidates[1].description, 'First skill');
+
+    const inst = runCliJson(['install', '--from', scan.json.token, '--', 'alpha', 'gamma'], { library, env });
+    assert.equal(inst.status, 0, inst.stderr);
+    assert.equal(inst.json.ok, true);
+    assert.deepEqual(
+      inst.json.installed.map((i) => [i.name, i.replaced]),
+      [
+        ['alpha', false],
+        ['gamma', false],
+      ]
+    );
+    assert.equal(fs.readFileSync(path.join(library, 'skills/alpha/scripts/run.sh'), 'utf8'), 'echo hi\n');
+    assert.ok(!fs.existsSync(path.join(library, 'skills/alpha/.git')));
+    const meta = JSON.parse(fs.readFileSync(path.join(library, 'meta.json'), 'utf8'));
+    assert.deepEqual(
+      { ...meta.skills.alpha.source, installedAt: undefined },
+      {
+        type: 'github',
+        repo: 'acme/pack',
+        ref: null,
+        path: 'skills/alpha',
+        commit,
+        url: 'https://github.com/acme/pack',
+        installedAt: undefined,
+      }
+    );
+    // The download is removed once used.
+    assert.deepEqual(fs.readdirSync(path.join(library, '.downloads')), []);
+    const again = runCliJson(['install', '--from', scan.json.token, '--', 'alpha'], { library, env });
+    assert.equal(again.json.errors[0].code, 'DOWNLOAD_EXPIRED');
+  });
+
+  it('refuses an existing skill unless --replace, and keeps its tags when replacing', () => {
+    makeRepo('one', { 'SKILL.md': skillMd('solo', 'from github') });
+    createSkillDir(path.join(library, 'skills'), 'solo', skillMd('solo', 'local'));
+    fs.writeFileSync(
+      path.join(library, 'meta.json'),
+      JSON.stringify({ version: 1, skills: { solo: { tags: ['docs'] } } })
+    );
+
+    const scan = runCliJson(['install', 'github.com/acme/one'], { library, env });
+    assert.deepEqual(
+      scan.json.candidates.map((c) => [c.name, c.path, c.exists]),
+      [['solo', '', true]]
+    );
+    const refused = runCliJson(['install', '--from', scan.json.token, '--', 'solo'], { library, env });
+    assert.equal(refused.status, 4);
+    assert.equal(refused.json.failed[0].error.code, 'SKILL_ALREADY_EXISTS');
+
+    const scan2 = runCliJson(['install', 'github.com/acme/one'], { library, env });
+    const replaced = runCliJson(['install', '--from', scan2.json.token, '--replace', '--', 'solo'], { library, env });
+    assert.equal(replaced.status, 0, replaced.stderr);
+    assert.equal(replaced.json.installed[0].replaced, true);
+    assert.match(fs.readFileSync(path.join(library, 'skills/solo/SKILL.md'), 'utf8'), /from github/);
+    const meta = JSON.parse(fs.readFileSync(path.join(library, 'meta.json'), 'utf8'));
+    assert.deepEqual(meta.skills.solo.tags, ['docs']);
+    assert.equal(meta.skills.solo.source.repo, 'acme/one');
+  });
+
+  it('rebuilds mirrors of a replaced skill in workspaces that enable it', () => {
+    makeRepo('mir', { 'skills/m/SKILL.md': skillMd('m', 'new') });
+    createSkillDir(path.join(library, 'skills'), 'm', skillMd('m', 'old'));
+    const ws = path.join(root, 'ws');
+    fs.mkdirSync(ws);
+    const en = runCliJson(['enable', 'm', '--agents', 'codex', '--workspace', ws], { library });
+    assert.equal(en.status, 0, en.stderr);
+
+    const scan = runCliJson(['install', 'https://github.com/acme/mir/tree/main/skills/m'], { library, env });
+    assert.deepEqual(scan.json.candidates.map((c) => c.path), ['skills/m']);
+    const inst = runCliJson(['install', '--from', scan.json.token, '--replace', '--', 'm'], { library, env });
+    assert.equal(inst.status, 0, JSON.stringify(inst.json.errors));
+    assert.match(fs.readFileSync(path.join(ws, '.agents/skills/m/SKILL.md'), 'utf8'), /description: new/);
+    const list = runCliJson(['list', '--workspace', ws], { library });
+    assert.equal(list.json.skills.find((s) => s.name === 'm').links['.agents/skills'].status, 'linked');
+  });
+
+  it('reports bad links, missing repositories, branches and folders', () => {
+    makeRepo('r', { 'a/SKILL.md': skillMd('a', 'x') });
+    const cases = [
+      ['https://gitlab.com/acme/r', 1, 'INVALID_URL'],
+      ['https://github.com/acme/missing', 4, null],
+      ['https://github.com/acme/r/tree/nope', 4, 'REF_NOT_FOUND'],
+      ['https://github.com/acme/r/tree/main/zzz', 3, 'PATH_NOT_FOUND'],
+    ];
+    for (const [url, status, code] of cases) {
+      const res = runCliJson(['install', url], { library, env });
+      assert.equal(res.status, status, url);
+      assert.equal(res.json.ok, false, url);
+      if (code) assert.equal(res.json.errors[0].code, code, url);
+    }
+    // A repository with no SKILL.md is not an error: nothing is listed.
+    makeRepo('empty', { 'README.md': 'x' });
+    const empty = runCliJson(['install', 'https://github.com/acme/empty'], { library, env });
+    assert.equal(empty.json.ok, true);
+    assert.deepEqual(empty.json.candidates, []);
+    assert.equal(empty.json.token, null);
+  });
+
+  it('validates install usage', () => {
+    assert.equal(runCliJson(['install'], { library, env }).status, 1);
+    assert.equal(runCliJson(['install', '--replace', 'https://github.com/a/b'], { library, env }).status, 1);
+    assert.equal(runCliJson(['install', '--from', 'bad', '--', 'x'], { library, env }).json.errors[0].code, 'USAGE_ERROR');
+    assert.equal(runCliJson(['list', '--from', 'x'], { library, env }).status, 1);
+  });
+});

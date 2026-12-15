@@ -139,6 +139,22 @@ const SCENARIOS = [
     `
   },
   {
+    name: 'preview-install',
+    theme: 'dark',
+    height: 760,
+    behind: 0,
+    afterLoadScript: `
+      document.querySelector('button[data-action="open-install"]')?.click();
+      await new Promise((r) => setTimeout(r, 30));
+      const input = document.querySelector('input[data-action="install-url"]');
+      input.value = 'https://github.com/anthropics/skills/tree/main/skills';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('button[data-action="install-scan"]')?.click();
+      await new Promise((r) => setTimeout(r, 60));
+      document.querySelector('input[data-action="install-pick"][data-name="code-review"]')?.click();
+    `
+  },
+  {
     name: 'preview-update',
     theme: 'dark',
     height: 940,
@@ -287,6 +303,19 @@ function buildScenarioHtml(scenario) {
           async request(name) {
             if (name === 'skills.list') {
               return { ok: true, target: FIXTURE.target, result: FIXTURE.list };
+            }
+            if (name === 'skills.installScan') {
+              const c = (name, description, extra) => ({ name, displayName: name, description, path: 'skills/' + name, fileCount: 3, totalBytes: 100, exists: false, problem: null, ...extra });
+              return { ok: true, target: FIXTURE.target, result: {
+                ok: true, command: 'install', phase: 'scan', workspace: FIXTURE.target.path, library: '', token: 'a'.repeat(24), truncated: false, errors: [],
+                source: { owner: 'anthropics', repo: 'skills', ref: 'main', path: 'skills', url: 'https://github.com/anthropics/skills/tree/main/skills', commit: 'c82f95bc9d46711013adb11f692bcd915f559ce0' },
+                candidates: [
+                  c('pdf', 'Comprehensive PDF manipulation toolkit for extracting text and tables, creating new PDFs, merging and splitting documents.'),
+                  c('code-review', '在提交前自动检查代码质量、边界条件与潜在安全问题。', { exists: true }),
+                  c('frontend-design', 'Create distinctive, production-grade frontend interfaces with high design quality.'),
+                  c('canvas-design', 'Create beautiful visual art in .png and .pdf documents using design philosophy.', { problem: { code: 'IMPORT_TOO_LARGE', message: 'too large' } })
+                ]
+              } };
             }
             if (name === 'plugin.checkUpdate') {
               return { ok: true, result: FIXTURE.checkUpdate };
