@@ -260,8 +260,40 @@ test('no focused workspace, and an id without a path, are clear errors', async (
 
   const folder = await start({}, { focused: 'folder:5de15df3' })
   assert.equal((await folder.worker.request('skills.list')).error?.code, 'workspace_path_unknown')
+  assert.equal(flag(folder.fake.calls[1], '--worktree'), 'folder:5de15df3')
   assert.equal(pathFromWorkspaceId(ID), PATH)
   assert.equal(pathFromWorkspaceId('folder:5de15df3'), null)
+})
+
+test('a new identity: workspace looks up its path on the server once, and opens it by identity', async () => {
+  const NEW = 'identity:wt2:local:ea867836-034f-4dcc-acc8-6dd44557009a'
+  const NEW_PATH = '/home/klaycuwy/orca/workspaces/orca skill/new one'
+  const { fake, worker } = await start(
+    { ...answers(LIST), worktreePaths: { [NEW]: NEW_PATH } },
+    { focused: NEW }
+  )
+  const target = await worker.request('skills.target')
+  assert.equal(target.ok, true)
+  assert.equal(target.target?.workspaceId, NEW)
+  assert.deepEqual(fake.calls, [])
+
+  const response = await worker.request('skills.list')
+  assert.equal(response.ok, true)
+  assert.equal(response.target?.path, NEW_PATH)
+  assert.equal(response.target?.environment, 'env-1')
+  assert.deepEqual(fake.calls[1], ['worktree', 'show', '--environment', 'env-1', '--worktree', NEW, '--json'])
+  assert.ok(fake.commands[0].includes(`--workspace '${NEW_PATH}'`))
+  const selectors = fake.calls.filter((a) => a[1] === 'create').map((a) => flag(a, '--worktree'))
+  assert.deepEqual(selectors, [NEW])
+
+  assert.equal((await worker.request('skills.list')).ok, true)
+  assert.equal(fake.verbs().filter((v) => v === 'worktree show').length, 1)
+})
+
+test('a workspace the server does not know is workspace_path_unknown and opens no terminal', async () => {
+  const { fake, worker } = await start({}, { focused: 'identity:wt2:local:gone' })
+  assert.equal((await worker.request('skills.list')).error?.code, 'workspace_path_unknown')
+  assert.deepEqual(fake.verbs(), ['environment list', 'worktree show'])
 })
 
 test('enable, disable and doctor pass quoted arguments and the server CLI override', async () => {

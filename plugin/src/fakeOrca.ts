@@ -26,6 +26,8 @@ export type FakeOrcaOptions = {
   script?: (run: { command: string; nonce: string }) => ReadStep[]
   /** Return an error code to make `terminal create` refuse this selector. */
   rejectCreate?: (selector: string) => string | undefined
+  /** `orca worktree show` answers, by --worktree selector; any other selector is refused. */
+  worktreePaths?: Record<string, string>
   onRead?: (count: number) => void | Promise<void>
 }
 
@@ -218,6 +220,10 @@ export function createFakeOrca(options: FakeOrcaOptions = {}): FakeOrca {
     calls.push([...args])
     const verb = `${args[0]} ${args[1]}`
     if (verb === 'environment list') return reply({ environments: options.environments ?? [] })
+    if (verb === 'worktree show') {
+      const path = options.worktreePaths?.[flag(args, '--worktree') ?? '']
+      return path ? reply({ worktree: { path } }) : refuse('selector_not_found')
+    }
     if (verb === 'terminal create') {
       const code = options.rejectCreate?.(flag(args, '--worktree') ?? '')
       if (code) return refuse(code)

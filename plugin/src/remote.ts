@@ -2,6 +2,7 @@
 
 import { cancelledError, errorMessageOf, SkillSyncError } from './errors'
 import type { OrcaCli } from './orcaCli'
+import { worktreeSelector } from './target'
 import { cleanTerminalLines, createNonce } from './shell'
 
 export type RemoteTarget = {
@@ -167,7 +168,7 @@ async function createTerminal(
   }
 
   try {
-    return await create(`id:${target.workspaceId}`)
+    return await create(worktreeSelector(target.workspaceId))
   } catch (err) {
     // Only an explicit refusal is retried: after a timeout a terminal may already exist.
     if (!(err instanceof SkillSyncError) || !err.rejected || options.signal?.aborted) throw err

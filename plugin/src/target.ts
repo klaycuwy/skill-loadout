@@ -18,6 +18,8 @@ export type ResolveTargetOptions = {
   idOnly?: boolean
   /** Remembers `orca environment list` between requests; each lookup otherwise starts a process. */
   environmentCache?: { current: EnvironmentCache }
+  /** Server paths already looked up by workspace id; a workspace's folder never moves. */
+  pathCache?: Map<string, string>
 }
 
 export type EnvironmentCache = { at: number; environments: SavedEnvironment[] } | null
@@ -25,6 +27,8 @@ export type EnvironmentCache = { at: number; environments: SavedEnvironment[] } 
 export const ENVIRONMENT_CACHE_MS = 10 * 60 * 1000
 
 const ENVIRONMENT_LIST_TIMEOUT_MS = 15_000
+const WORKTREE_SHOW_TIMEOUT_MS = 20_000
+const PATH_CACHE_MAX = 200
 
 /** Workspace ids look like "<repoId>::<path>"; returns the path part, or null. */
 export function pathFromWorkspaceId(id: string): string | null {
@@ -32,6 +36,14 @@ export function pathFromWorkspaceId(id: string): string | null {
   if (at === -1) return null
   const path = id.slice(at + 2)
   return path.startsWith('/') || isWindowsPath(path) ? path : null
+}
+
+/**
+ * The `--worktree` selector for a workspace id. Newer Orca names workspaces `identity:<key>`, and
+ * folders are `folder:<id>`: both are selectors already, and `id:` in front of them is refused.
+ */
+export function worktreeSelector(id: string): string {
+  return /^(?:identity|folder):/.test(id) ? id : `id:${id}`
 }
 
 function isWindowsPath(path: string): boolean {
@@ -55,7 +67,7 @@ export async function resolveTarget(options: ResolveTargetOptions): Promise<Reso
   const local = row !== undefined && !row.hostId?.startsWith('runtime:')
   const path = (local ? row.path : pathFromWorkspaceId(id) || row?.path) || ''
 
-  const target: TargetInfo = {
+  let target: TargetInfo = {
     workspaceId: id,
     name: context.displayName || row?.name || '',
     path,
@@ -64,44 +76,105 @@ export async function resolveTarget(options: ResolveTargetOptions): Promise<Reso
     environmentName: null
   }
 
-  if (!path) {
-    return fail(target, 'workspace_path_unknown', `No folder path is known for workspace "${id}".`)
+  // A remote id that does not carry its path (newer `identity:` ids) is looked up on the server
+  // below, once its environment is known. skills.target only needs the id.
+  if (!path && (local || options.idOnly)) {
+    return options.idOnly ? { target } : unknownPath(target)
   }
-  if (isWindowsPath(path)) {
-    return fail(
-      target,
-      'unsupported_workspace',
-      'Skill Sync manages workspaces on a Linux or macOS server. Focus a server workspace.'
-    )
-  }
-  if (hasControlCharacters(path)) {
-    return fail(target, 'invalid_path', `Workspace path contains control characters: ${JSON.stringify(path)}`)
+  if (path) {
+    const invalid = checkPath(target)
+    if (invalid) return invalid
   }
   if (local || options.idOnly) return { target }
 
   const setting = options.environment?.trim()
   if (setting) {
-    return { target: { ...target, environment: setting, environmentName: setting } }
+    target = { ...target, environment: setting, environmentName: setting }
+  } else {
+    const environments = await listEnvironments(cli, signal, options.environmentCache)
+    if (environments.length === 0) {
+      return fail(target, 'environment_not_found', 'This machine has no saved Orca server environment.')
+    }
+    if (environments.length > 1) {
+      const names = environments.map((e) => e.name ?? e.id ?? '?').join(', ')
+      return fail(
+        target,
+        'environment_ambiguous',
+        `Several Orca servers are saved (${names}). Set "Server environment" in the Loadout plugin settings to one of them.`
+      )
+    }
+    const only = environments[0]
+    const selector = only.id || only.name
+    if (!selector) {
+      throw new SkillSyncError('orca_cli_failed', 'The saved environment has neither an id nor a name.')
+    }
+    target = { ...target, environment: selector, environmentName: only.name || selector }
   }
 
-  const environments = await listEnvironments(cli, signal, options.environmentCache)
-  if (environments.length === 0) {
-    return fail(target, 'environment_not_found', 'This machine has no saved Orca server environment.')
-  }
-  if (environments.length > 1) {
-    const names = environments.map((e) => e.name ?? e.id ?? '?').join(', ')
+  if (target.path) return { target }
+  const looked = await lookUpPath(cli, id, target.environment, signal, options.pathCache)
+  if (!looked) return unknownPath(target)
+  target = { ...target, path: looked }
+  return checkPath(target) ?? { target }
+}
+
+function unknownPath(target: TargetInfo): ResolvedTarget {
+  return fail(target, 'workspace_path_unknown', `No folder path is known for workspace "${target.workspaceId}".`)
+}
+
+function checkPath(target: TargetInfo): ResolvedTarget | null {
+  const { path } = target
+  if (isWindowsPath(path)) {
     return fail(
       target,
-      'environment_ambiguous',
-      `Several Orca servers are saved (${names}). Set "Server environment" in the Skill Sync plugin settings to one of them.`
+      'unsupported_workspace',
+      'Loadout manages workspaces on a Linux or macOS server. Focus a server workspace.'
     )
   }
-  const only = environments[0]
-  const selector = only.id || only.name
-  if (!selector) {
-    throw new SkillSyncError('orca_cli_failed', 'The saved environment has neither an id nor a name.')
+  if (hasControlCharacters(path)) {
+    return fail(target, 'invalid_path', `Workspace path contains control characters: ${JSON.stringify(path)}`)
   }
-  return { target: { ...target, environment: selector, environmentName: only.name || selector } }
+  return null
+}
+
+/** Asks the server where a workspace lives. Null when it does not know the workspace. */
+async function lookUpPath(
+  cli: OrcaCli,
+  id: string,
+  environment: string | null,
+  signal: AbortSignal | undefined,
+  cache: Map<string, string> | undefined
+): Promise<string | null> {
+  const key = `${environment ?? ''}\n${id}`
+  const cached = cache?.get(key)
+  if (cached) return cached
+  let result: { worktree?: { path?: unknown } } | null
+  try {
+    result = (await cli.call(
+      [
+        'worktree',
+        'show',
+        ...(environment ? ['--environment', environment] : []),
+        '--worktree',
+        worktreeSelector(id)
+      ],
+      { timeoutMs: WORKTREE_SHOW_TIMEOUT_MS, signal }
+    )) as { worktree?: { path?: unknown } } | null
+  } catch (err) {
+    // A refusal means the server does not know this id; anything else (offline, timeout) is shown.
+    if (err instanceof SkillSyncError && err.rejected) return null
+    throw err
+  }
+  const path = result?.worktree?.path
+  if (typeof path !== 'string' || path === '') return null
+  if (cache) {
+    cache.set(key, path)
+    if (cache.size > PATH_CACHE_MAX) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+  }
+  return path
 }
 
 async function listEnvironments(

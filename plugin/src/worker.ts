@@ -69,6 +69,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
   return (orca) => {
     const queue = createSerialQueue()
     const environmentCache: { current: EnvironmentCache } = { current: null }
+    const pathCache = new Map<string, string>()
 
     /** `command` is null for skills.target, which only resolves. */
     async function handle(
@@ -102,7 +103,8 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           signal,
           // skills.target only needs the focused id: answer without starting any process.
           idOnly: skillCommand === null,
-          environmentCache
+          environmentCache,
+          pathCache
         })
         target = resolved.target
         if (resolved.error || !target) return { ok: false, target, error: resolved.error }
