@@ -60,10 +60,11 @@ import {
   canInstallCandidate,
   getCategorySkillCount,
   getInstallOverwrites,
+  getOrderedTagCounts,
   getResolvedAgents,
   getSkillActiveAgents,
-  getTagCounts,
   getSkillSections,
+  isCategoryGlobal,
   isPanelBusy,
   type PanelState,
   type SectionId
@@ -215,28 +216,46 @@ function renderInstallNotice(state: PanelState): string {
 }
 
 function renderCategorySection(state: PanelState, isBusy: boolean): string {
-  const tagCounts = getTagCounts(state.list)
+  const tagCounts = getOrderedTagCounts(state.list, state.categoryOrder)
   if (tagCounts.length === 0 && state.selectedTag === null) return ''
 
   const globalSet = new Set(state.list?.globalCategories ?? [])
   const allActive = state.selectedTag === null
-  const allChip = `<div class="cat-chip${allActive ? ' cat-chip--active' : ''}">
-    <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="" aria-pressed="${allActive ? 'true' : 'false'}">${allActive ? `<span class="cat-check">${iconCheck(11)}</span>` : ''}全部</button>
+  const totalCount = state.list?.skills.length ?? 0
+  const renaming = state.renamingCategory
+  const isSavingRename = state.pendingAction?.kind === 'renameCategory'
+
+  const headerHtml = `<div class="category-header">
+    <span class="category-heading">分类</span>
+    <button type="button" class="cat-all-btn${allActive ? ' cat-all-btn--active' : ''}" data-action="select-tag" data-tag="" aria-pressed="${allActive ? 'true' : 'false'}">${allActive ? `<span class="cat-check">${iconCheck(11)}</span>` : ''}<span>全部</span><span class="cat-all-count">${totalCount}</span></button>
   </div>`
 
   const tagChips = tagCounts
     .map(({ tag, count }) => {
+      const colorClass = `cat-c${categoryColorIndex(tag)}`
+      if (renaming && renaming.tag === tag) {
+        return `<div class="cat-chip cat-chip--renaming ${colorClass}" data-category-chip="${escapeHtml(tag)}" draggable="false">
+          <span class="cat-dot" aria-hidden="true"></span>
+          <input type="text" class="cat-rename-input" data-action="rename-category-input" value="${escapeHtml(renaming.input)}" maxlength="32" aria-label="重命名分类"${isBusy ? ' disabled' : ''} />
+          <button type="button" class="icon-btn icon-btn--xs" data-action="save-rename-category" title="保存" aria-label="保存"${isBusy ? ' disabled' : ''}>${isSavingRename ? iconSpinner(11) : iconCheck(11)}</button>
+          <button type="button" class="icon-btn icon-btn--xs" data-action="cancel-rename-category" title="取消" aria-label="取消"${isBusy ? ' disabled' : ''}>${iconClose(11)}</button>
+        </div>`
+      }
       const active = state.selectedTag === tag
       const isGlobal = globalSet.has(tag)
       const globeTip = formatGlobalToggleTooltip(tag, isGlobal)
-      return `<div class="cat-chip cat-chip--has-globe cat-c${categoryColorIndex(tag)}${active ? ' cat-chip--active' : ''}${isGlobal ? ' cat-chip--global' : ''}">
-        <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="${escapeHtml(tag)}" aria-pressed="${active ? 'true' : 'false'}">
+      return `<div class="cat-chip cat-chip--has-globe ${colorClass}${active ? ' cat-chip--active' : ''}${isGlobal ? ' cat-chip--global' : ''}" data-category-chip="${escapeHtml(tag)}" draggable="${isBusy ? 'false' : 'true'}">
+        <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="${escapeHtml(tag)}" aria-pressed="${active ? 'true' : 'false'}" title="${escapeHtml(tag)}（右键重命名，拖动排序）">
           ${active ? `<span class="cat-check">${iconCheck(11)}</span>` : '<span class="cat-dot" aria-hidden="true"></span>'}<span class="cat-chip-name">${escapeHtml(tag)}</span><span class="cat-chip-count">${count}</span>
         </button>
         <button type="button" class="cat-globe-btn${isGlobal ? ' cat-globe-btn--global' : ''}" data-action="toggle-global" data-tag="${escapeHtml(tag)}" title="${escapeHtml(globeTip)}" aria-label="${escapeHtml(globeTip)}" aria-pressed="${isGlobal ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}>${iconGlobe(12, isGlobal)}</button>
       </div>`
     })
     .join('')
+
+  const renameErrorHtml = renaming?.error
+    ? `<p class="tag-error">${escapeHtml(renaming.error)}</p>`
+    : ''
 
   let confirmHtml = ''
   if (state.pendingGlobalConfirm) {
@@ -257,9 +276,21 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
   }
 
   return `<section class="category-section" aria-label="分类筛选">
-    <div class="category-row">${allChip}${tagChips}</div>
+    ${headerHtml}
+    <div class="category-grid">${tagChips}</div>
+    ${renameErrorHtml}
     ${confirmHtml}
   </section>`
+}
+
+function renderCategoryContextMenu(state: PanelState): string {
+  const menu = state.categoryMenu
+  if (!menu) return ''
+  const isGlobal = isCategoryGlobal(state.list, menu.tag)
+  return `<div class="cat-context-menu" role="menu" style="left:${Math.round(menu.x)}px;top:${Math.round(menu.y)}px">
+    <button type="button" class="cat-menu-item" role="menuitem" data-action="start-rename-category" data-tag="${escapeHtml(menu.tag)}">${iconPencil(12)}<span>重命名</span></button>
+    <button type="button" class="cat-menu-item" role="menuitem" data-action="menu-toggle-global" data-tag="${escapeHtml(menu.tag)}">${iconGlobe(12, isGlobal)}<span>${isGlobal ? '取消全局' : '设为全局'}</span></button>
+  </div>`
 }
 
 function renderCardActions(skillName: string, disabled: boolean): string {
@@ -572,6 +603,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
     ${doctorHtml}
     ${bodyHtml}
     ${renderFooter(state)}
+    ${renderCategoryContextMenu(state)}
   </main>`
 }
 
@@ -591,7 +623,21 @@ export function mountPanelView(
   injectPanelStyles(root.ownerDocument ?? document)
 
   let lastEditingSkill: string | null = null
+  let lastRenamingCategory: string | null = null
   let lastInstallOpen = false
+  let draggedCategory: string | null = null
+  let dragOverEl: HTMLElement | null = null
+
+  const clearDragState = () => {
+    if (dragOverEl) {
+      dragOverEl.classList.remove('cat-chip--drag-over')
+      dragOverEl = null
+    }
+    root.querySelectorAll('.cat-chip--dragging').forEach((el) => {
+      el.classList.remove('cat-chip--dragging')
+    })
+    draggedCategory = null
+  }
 
   const paint = (state: PanelState, meta?: { inputOnly?: boolean }) => {
     if (meta?.inputOnly) return
@@ -618,6 +664,17 @@ export function mountPanelView(
       }
     }
     lastEditingSkill = currentEditingSkill
+    const currentRenamingCategory = state.renamingCategory?.tag ?? null
+    if (currentRenamingCategory && currentRenamingCategory !== lastRenamingCategory) {
+      const input = root.querySelector<HTMLInputElement>(
+        'input[data-action="rename-category-input"]'
+      )
+      if (input) {
+        input.focus()
+        input.select()
+      }
+    }
+    lastRenamingCategory = currentRenamingCategory
     const installOpen = state.install !== null
     if (installOpen && !lastInstallOpen) {
       root.querySelector<HTMLInputElement>('input[data-action="install-url"]')?.focus()
@@ -627,12 +684,31 @@ export function mountPanelView(
 
   const onClick = (event: Event) => {
     const target = event.target as HTMLElement | null
+    if (controller.getState().categoryMenu && !target?.closest('.cat-context-menu')) {
+      controller.closeCategoryMenu()
+    }
     const btn = target?.closest<HTMLElement>('[data-action]')
     if (!btn) return
     if (btn instanceof HTMLButtonElement && btn.disabled) return
 
     const action = btn.dataset.action
     switch (action) {
+      case 'start-rename-category': {
+        const tag = btn.dataset.tag
+        if (tag) controller.startCategoryRename(tag)
+        break
+      }
+      case 'menu-toggle-global': {
+        const tag = btn.dataset.tag
+        if (tag) controller.toggleGlobalCategoryConfirm(tag)
+        break
+      }
+      case 'save-rename-category':
+        void controller.saveCategoryRename()
+        break
+      case 'cancel-rename-category':
+        controller.cancelCategoryRename()
+        break
       case 'refresh':
         void controller.refreshList()
         break
@@ -749,11 +825,31 @@ export function mountPanelView(
       controller.updateTagInput(target.value)
     } else if (target instanceof HTMLInputElement && target.dataset.action === 'install-url') {
       controller.updateInstallUrl(target.value)
+    } else if (
+      target instanceof HTMLInputElement &&
+      target.dataset.action === 'rename-category-input'
+    ) {
+      controller.updateCategoryRenameInput(target.value)
     }
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
     const target = event.target as HTMLElement | null
+    if (event.key === 'Escape' && controller.getState().categoryMenu) {
+      event.preventDefault()
+      controller.closeCategoryMenu()
+      return
+    }
+    if (target instanceof HTMLInputElement && target.dataset.action === 'rename-category-input') {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        void controller.saveCategoryRename()
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        controller.cancelCategoryRename()
+      }
+      return
+    }
     if (target instanceof HTMLInputElement && target.dataset.action === 'install-url') {
       if (event.key === 'Enter') {
         event.preventDefault()
@@ -775,9 +871,91 @@ export function mountPanelView(
     }
   }
 
+  const onContextMenu = (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null
+    const chip = target?.closest<HTMLElement>('[data-category-chip]')
+    if (!chip || chip.classList.contains('cat-chip--renaming')) return
+    const tag = chip.dataset.categoryChip
+    if (!tag) return
+    event.preventDefault()
+    const win = root.ownerDocument?.defaultView
+    const maxX = Math.max(8, (win?.innerWidth ?? 360) - 148)
+    const maxY = Math.max(8, (win?.innerHeight ?? 600) - 88)
+    const x = Math.min(Math.max(8, event.clientX), maxX)
+    const y = Math.min(Math.max(8, event.clientY), maxY)
+    controller.openCategoryMenu(tag, x, y)
+  }
+
+  const onDragStart = (event: DragEvent) => {
+    const target = event.target as HTMLElement | null
+    const chip = target?.closest<HTMLElement>('[data-category-chip]')
+    if (!chip || chip.getAttribute('draggable') !== 'true') return
+    const tag = chip.dataset.categoryChip
+    if (!tag) return
+    draggedCategory = tag
+    controller.closeCategoryMenu()
+    chip.classList.add('cat-chip--dragging')
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', tag)
+    }
+  }
+
+  const onDragOver = (event: DragEvent) => {
+    if (!draggedCategory) return
+    const target = event.target as HTMLElement | null
+    const chip = target?.closest<HTMLElement>('[data-category-chip]')
+    const tag = chip?.dataset.categoryChip
+    if (!chip || !tag || tag === draggedCategory) {
+      if (dragOverEl) {
+        dragOverEl.classList.remove('cat-chip--drag-over')
+        dragOverEl = null
+      }
+      return
+    }
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    if (dragOverEl !== chip) {
+      dragOverEl?.classList.remove('cat-chip--drag-over')
+      dragOverEl = chip
+      chip.classList.add('cat-chip--drag-over')
+    }
+  }
+
+  const onDrop = (event: DragEvent) => {
+    if (!draggedCategory) return
+    const target = event.target as HTMLElement | null
+    const chip = target?.closest<HTMLElement>('[data-category-chip]')
+    const toTag = chip?.dataset.categoryChip
+    const fromTag = draggedCategory
+    clearDragState()
+    if (!toTag || toTag === fromTag) return
+    event.preventDefault()
+    controller.reorderCategory(fromTag, toTag)
+  }
+
+  const onDragEnd = () => {
+    clearDragState()
+  }
+
+  const doc = root.ownerDocument ?? document
+  const onDocClick = (event: Event) => {
+    if (!controller.getState().categoryMenu) return
+    const target = event.target as Node | null
+    if (!target || !root.contains(target)) {
+      controller.closeCategoryMenu()
+    }
+  }
+
   root.addEventListener('click', onClick)
   root.addEventListener('input', onInput)
   root.addEventListener('keydown', onKeyDown)
+  root.addEventListener('contextmenu', onContextMenu)
+  root.addEventListener('dragstart', onDragStart)
+  root.addEventListener('dragover', onDragOver)
+  root.addEventListener('drop', onDrop)
+  root.addEventListener('dragend', onDragEnd)
+  doc.addEventListener('click', onDocClick)
 
   const unsub = controller.subscribe(paint)
   paint(controller.getState())
@@ -787,5 +965,11 @@ export function mountPanelView(
     root.removeEventListener('click', onClick)
     root.removeEventListener('input', onInput)
     root.removeEventListener('keydown', onKeyDown)
+    root.removeEventListener('contextmenu', onContextMenu)
+    root.removeEventListener('dragstart', onDragStart)
+    root.removeEventListener('dragover', onDragOver)
+    root.removeEventListener('drop', onDrop)
+    root.removeEventListener('dragend', onDragEnd)
+    doc.removeEventListener('click', onDocClick)
   }
 }

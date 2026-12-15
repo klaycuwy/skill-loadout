@@ -18,11 +18,13 @@ import {
   collectTagCounts,
   DEFAULT_AGENTS,
   formatToggleConflict,
+  parseSingleCategoryName,
   parseTagInput
 } from './messages'
 
 export const UPDATE_CHECK_STORAGE_KEY = 'skill-sync.updateCheck'
 export const COLLAPSED_SECTIONS_STORAGE_KEY = 'skill-sync.collapsedSections'
+export const CATEGORY_ORDER_STORAGE_KEY = 'skill-sync.categoryOrder'
 
 export type SectionId = 'global' | 'enabled' | 'disabled'
 export const SECTION_IDS: readonly SectionId[] = ['global', 'enabled', 'disabled']
@@ -41,6 +43,7 @@ export type PendingAction =
   | { kind: 'globalCategory'; category: string }
   | { kind: 'disableMissing'; skill: string }
   | { kind: 'saveTags'; skill: string }
+  | { kind: 'renameCategory'; category: string }
   | { kind: 'deletePreview'; skill: string }
   | { kind: 'deleteConfirm'; skill: string }
   | { kind: 'installScan' }
@@ -88,6 +91,12 @@ export type PanelState = {
   updateBusy: boolean
   updateState: PluginUpdateUiState
   collapsedSections: Record<SectionId, boolean>
+  /** Saved display order of categories; categories not listed here follow in default order. */
+  categoryOrder: string[]
+  /** Right-click context menu for a category card. */
+  categoryMenu: { tag: string; x: number; y: number } | null
+  /** Inline rename state for a category card. */
+  renamingCategory: { tag: string; input: string; error: string | null } | null
   /**
    * Skills switched since the last refresh or workspace switch, with the on/off state they were
    * listed under before. They keep that section until then, so a row does not jump under the
@@ -117,6 +126,9 @@ export function createInitialState(): PanelState {
     updateBusy: false,
     updateState: { kind: 'idle' },
     collapsedSections: { ...DEFAULT_COLLAPSED_SECTIONS },
+    categoryOrder: [],
+    categoryMenu: null,
+    renamingCategory: null,
     stickySections: {}
   }
 }
@@ -131,6 +143,103 @@ export function getResolvedAgents(list: ListResult | null): AgentDef[] {
 
 export function getTagCounts(list: ListResult | null): { tag: string; count: number }[] {
   return list ? collectTagCounts(list.skills) : []
+}
+
+/** Categories ordered by the user's saved drag order, with any new ones appended in default order. */
+export function getOrderedTagCounts(
+  list: ListResult | null,
+  order: readonly string[]
+): { tag: string; count: number }[] {
+  const counts = getTagCounts(list)
+  if (order.length === 0 || counts.length <= 1) return counts
+  const rank = new Map<string, number>()
+  order.forEach((tag, index) => {
+    if (!rank.has(tag)) rank.set(tag, index)
+  })
+  return [...counts].sort((a, b) => {
+    const ra = rank.get(a.tag)
+    const rb = rank.get(b.tag)
+    if (ra !== undefined && rb !== undefined) return ra - rb
+    if (ra !== undefined) return -1
+    if (rb !== undefined) return 1
+    return 0
+  })
+}
+
+export function parseCategoryOrder(stored: unknown): string[] {
+  if (!Array.isArray(stored)) return []
+  const result: string[] = []
+  for (const item of stored) {
+    if (typeof item === 'string' && item.trim() && !result.includes(item)) {
+      result.push(item)
+    }
+  }
+  return result
+}
+
+export function reorderCategories(
+  visibleTags: readonly string[],
+  savedOrder: readonly string[],
+  fromTag: string,
+  toTag: string
+): string[] {
+  const base = [...visibleTags]
+  const fromIdx = base.indexOf(fromTag)
+  const toIdx = base.indexOf(toTag)
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return [...savedOrder]
+  const [moved] = base.splice(fromIdx, 1)
+  base.splice(toIdx, 0, moved)
+  for (const tag of savedOrder) {
+    if (!base.includes(tag)) base.push(tag)
+  }
+  return base
+}
+
+export function renameCategoryInOrder(
+  order: readonly string[],
+  oldTag: string,
+  newTag: string
+): string[] {
+  const result: string[] = []
+  for (const tag of order) {
+    const mapped = tag === oldTag ? newTag : tag
+    if (!result.includes(mapped)) result.push(mapped)
+  }
+  return result
+}
+
+export function openCategoryRenameState(state: PanelState, tag: string): PanelState {
+  if (isPanelBusy(state)) return state
+  return {
+    ...state,
+    categoryMenu: null,
+    pendingGlobalConfirm: null,
+    renamingCategory: { tag, input: tag, error: null }
+  }
+}
+
+export function updateCategoryRenameInputState(state: PanelState, value: string): PanelState {
+  if (!state.renamingCategory) return state
+  return {
+    ...state,
+    renamingCategory: { ...state.renamingCategory, input: value, error: null }
+  }
+}
+
+export function validateCategoryRenameState(
+  state: PanelState
+): { state: PanelState; oldTag: string; newTag: string | null } {
+  const current = state.renamingCategory
+  if (!current) return { state, oldTag: '', newTag: null }
+  const parsed = parseSingleCategoryName(current.input)
+  if (parsed.error || parsed.name === null) {
+    return {
+      state: { ...state, renamingCategory: { ...current, error: parsed.error } },
+      oldTag: current.tag,
+      newTag: null
+    }
+  }
+  return { state, oldTag: current.tag, newTag: parsed.name }
 }
 
 export function getCategorySkillCount(list: ListResult | null, category: string): number {
@@ -208,24 +317,30 @@ export function isValidCachedUpdateCheck(value: unknown): value is CachedUpdateC
  * only selecting `null` (the 全部 chip) clears the filter.
  */
 export function selectCategory(state: PanelState, tag: string | null): PanelState {
-  if (state.selectedTag === tag && state.pendingGlobalConfirm === null) {
+  if (
+    state.selectedTag === tag &&
+    state.pendingGlobalConfirm === null &&
+    state.categoryMenu === null
+  ) {
     return state
   }
   return {
     ...state,
     selectedTag: tag,
-    pendingGlobalConfirm: null
+    pendingGlobalConfirm: null,
+    categoryMenu: null
   }
 }
 
 export function toggleGlobalConfirm(state: PanelState, category: string): PanelState {
   if (isPanelBusy(state)) return state
   if (state.pendingGlobalConfirm?.category === category) {
-    return { ...state, pendingGlobalConfirm: null }
+    return { ...state, pendingGlobalConfirm: null, categoryMenu: null }
   }
   const targetGlobal = !isCategoryGlobal(state.list, category)
   return {
     ...state,
+    categoryMenu: null,
     pendingGlobalConfirm: { category, targetGlobal }
   }
 }

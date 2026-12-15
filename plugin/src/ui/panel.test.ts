@@ -37,7 +37,8 @@ import {
   selectCategory,
   toggleGlobalConfirm,
   UPDATE_CHECK_STORAGE_KEY,
-  COLLAPSED_SECTIONS_STORAGE_KEY
+  COLLAPSED_SECTIONS_STORAGE_KEY,
+  CATEGORY_ORDER_STORAGE_KEY
 } from './state'
 
 const TEST_ASSETS = AGENT_LOGOS
@@ -1753,4 +1754,141 @@ test('section folding is remembered in plugin storage and restored on the next o
   // Bad values fall back to the default.
   assert.deepEqual(reopened.getState().collapsedSections, { global: false, enabled: true, disabled: false })
   reopened.dispose()
+})
+
+test('categories can be reordered by drag and the order is persisted across reloads', async () => {
+  const list = makeListResultFixture('/srv/w', LIB, [
+    makeSkillFixture('/srv/w', LIB, 's1', { tags: ['通用辅助'] }),
+    makeSkillFixture('/srv/w', LIB, 's2', { tags: ['笔记与知识'] }),
+    makeSkillFixture('/srv/w', LIB, 's3', { tags: ['系统学习'] })
+  ])
+  const bridge = createMockBridge({
+    requests: { 'skills.list': () => ({ ok: true, target: remoteTarget, result: list }) }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  const chipOrder = (html: string) =>
+    [...html.matchAll(/data-category-chip="([^"]+)"/g)].map((m) => m[1])
+
+  const initial = chipOrder(renderPanelHtml(controller.getState(), TEST_ASSETS))
+  assert.equal(initial.length, 3)
+
+  controller.reorderCategory(initial[2], initial[0])
+  await flushMicrotasks()
+  const reordered = chipOrder(renderPanelHtml(controller.getState(), TEST_ASSETS))
+  assert.deepEqual(reordered, [initial[2], initial[0], initial[1]])
+  assert.deepEqual(bridge.stored.get(CATEGORY_ORDER_STORAGE_KEY), reordered)
+  controller.dispose()
+
+  // Reopen with saved order: the order is restored and a new category appends at the end.
+  const listWithNew = makeListResultFixture('/srv/w', LIB, [
+    ...list.skills,
+    makeSkillFixture('/srv/w', LIB, 's4', { tags: ['网页与界面'] })
+  ])
+  const reopened = new PanelController(
+    createMockBridge({
+      requests: { 'skills.list': () => ({ ok: true, target: remoteTarget, result: listWithNew }) },
+      storage: { [CATEGORY_ORDER_STORAGE_KEY]: reordered }
+    })
+  )
+  reopened.start()
+  await flushMicrotasks()
+  assert.deepEqual(chipOrder(renderPanelHtml(reopened.getState(), TEST_ASSETS)), [
+    ...reordered,
+    '网页与界面'
+  ])
+  reopened.dispose()
+})
+
+test('right-click context menu opens inline rename and renames global category cleanly', async () => {
+  const calls: { name: string; input: unknown }[] = []
+  let skills = [
+    makeSkillFixture('/srv/w', LIB, 'a', { tags: ['00 通用辅助', '其他'], global: true }),
+    makeSkillFixture('/srv/w', LIB, 'b', { tags: ['00 通用辅助'], global: true }),
+    makeSkillFixture('/srv/w', LIB, 'c', { tags: ['笔记与知识'] })
+  ]
+  let globalCategories = ['00 通用辅助']
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, skills, { globalCategories })
+      }),
+      'skills.setGlobalCategory': (input) => {
+        calls.push({ name: 'skills.setGlobalCategory', input })
+        const { category, global } = input as { category: string; global: boolean }
+        globalCategories = global
+          ? [...new Set([...globalCategories, category])]
+          : globalCategories.filter((c) => c !== category)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'global',
+            action: 'set',
+            workspace: '/srv/w',
+            library: LIB,
+            globalCategories,
+            linked: [],
+            removed: [],
+            conflicts: [],
+            workspacesCleaned: [],
+            errors: []
+          }
+        }
+      },
+      'skills.setTags': (input) => {
+        calls.push({ name: 'skills.setTags', input })
+        const { name, tags } = input as { name: string; tags: string[] }
+        skills = skills.map((s) => (s.name === name ? { ...s, tags } : s))
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: { ok: true, command: 'tags', workspace: '/srv/w', library: LIB, name, tags, errors: [] }
+        }
+      }
+    }
+  })
+
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  controller.selectCategory('00 通用辅助')
+  controller.openCategoryMenu('00 通用辅助', 40, 80)
+  let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('class="cat-context-menu"'))
+  assert.ok(html.includes('data-action="start-rename-category" data-tag="00 通用辅助"'))
+  assert.ok(html.includes('取消全局'))
+
+  controller.startCategoryRename('00 通用辅助')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-action="rename-category-input"'))
+  assert.ok(!html.includes('class="cat-context-menu"'))
+
+  // Invalid name (contains comma) shows inline error without calling server.
+  controller.updateCategoryRenameInput('坏,名字')
+  await controller.saveCategoryRename()
+  assert.equal(calls.length, 0)
+  assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('不能包含逗号或换行'))
+
+  // Valid rename: enables new global first, updates both skills, then disables old global.
+  controller.updateCategoryRenameInput('通用辅助')
+  await controller.saveCategoryRename()
+
+  assert.deepEqual(calls, [
+    { name: 'skills.setGlobalCategory', input: { category: '通用辅助', global: true } },
+    { name: 'skills.setTags', input: { name: 'a', tags: ['通用辅助', '其他'] } },
+    { name: 'skills.setTags', input: { name: 'b', tags: ['通用辅助'] } },
+    { name: 'skills.setGlobalCategory', input: { category: '00 通用辅助', global: false } }
+  ])
+  assert.equal(controller.getState().selectedTag, '通用辅助')
+  assert.equal(controller.getState().renamingCategory, null)
+  assert.ok((bridge.stored.get(CATEGORY_ORDER_STORAGE_KEY) as string[]).includes('通用辅助'))
+  assert.ok(!(bridge.stored.get(CATEGORY_ORDER_STORAGE_KEY) as string[]).includes('00 通用辅助'))
+  controller.dispose()
 })

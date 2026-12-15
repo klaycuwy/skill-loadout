@@ -555,6 +555,20 @@ export function collectTagCounts(
 }
 
 export const TAG_RULES_HINT = '分类规则：每个分类 1–32 个字符，不能包含逗号或换行；多个分类用逗号分隔。'
+export const SINGLE_TAG_RULES_HINT = '分类名需为 1–32 个字符，不能包含逗号或换行。'
+
+export function parseSingleCategoryName(raw: string): { name: string | null; error: string | null } {
+  const trimmed = raw.trim()
+  if (
+    !trimmed ||
+    Array.from(trimmed).length > 32 ||
+    /[\r\n,，]/.test(trimmed) ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return { name: null, error: SINGLE_TAG_RULES_HINT }
+  }
+  return { name: trimmed, error: null }
+}
 
 export function parseTagInput(raw: string): { tags: string[]; error: string | null } {
   const parts = raw

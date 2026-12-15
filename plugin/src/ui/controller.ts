@@ -19,25 +19,34 @@ import { computeNextAgents, formatInstallDone } from './messages'
 import {
   applyDisableMissingSuccess,
   applySetAgentsSuccess,
+  CATEGORY_ORDER_STORAGE_KEY,
+  COLLAPSED_SECTIONS_STORAGE_KEY,
   createInitialState,
   defaultInstallSelection,
   getInstallOverwrites,
+  getOrderedTagCounts,
   getSkillActiveAgents,
+  isCategoryGlobal,
   isPanelBusy,
+  isSkillOn,
   isValidCachedUpdateCheck,
+  openCategoryRenameState,
   openTagEditorState,
+  parseCategoryOrder,
+  parseCollapsedSections,
+  renameCategoryInOrder,
+  reorderCategories,
   selectCategory,
   shouldAutoCheckUpdate,
   toggleGlobalConfirm,
   toggleInstallSelection,
   UPDATE_CHECK_STORAGE_KEY,
-  COLLAPSED_SECTIONS_STORAGE_KEY,
-  isSkillOn,
-  parseCollapsedSections,
-  type SectionId,
+  updateCategoryRenameInputState,
   updateTagInputState,
+  validateCategoryRenameState,
   validateTagEditorState,
-  type PanelState
+  type PanelState,
+  type SectionId
 } from './state'
 
 export type FrameDisposable = { dispose(): void }
@@ -197,10 +206,28 @@ export class PanelController {
   }
 
   private async initialLoad(): Promise<void> {
-    await Promise.all([this.loadListCache(), this.loadCollapsedSections()])
+    await Promise.all([
+      this.loadListCache(),
+      this.loadCollapsedSections(),
+      this.loadCategoryOrder()
+    ])
     if (this.disposed) return
     this.ready = true
     await this.checkWorkspace({ force: true })
+  }
+
+  private async loadCategoryOrder(): Promise<void> {
+    if (!this.bridge.storage) return
+    try {
+      const stored = await this.bridge.storage.get(CATEGORY_ORDER_STORAGE_KEY)
+      if (stored != null) this.patchState({ categoryOrder: parseCategoryOrder(stored) })
+    } catch {
+      // Unreadable: keep default order.
+    }
+  }
+
+  private saveCategoryOrder(order: string[]): void {
+    void this.bridge.storage?.set(CATEGORY_ORDER_STORAGE_KEY, order).catch(() => undefined)
   }
 
   private async loadCollapsedSections(): Promise<void> {
@@ -264,6 +291,8 @@ export class PanelController {
       doctor: null,
       skillNotices: {},
       editingTags: null,
+      categoryMenu: null,
+      renamingCategory: null,
       pendingDelete: null,
       pendingGlobalConfirm: null,
       stickySections: {}
@@ -433,6 +462,141 @@ export class PanelController {
     if (this.state.pendingGlobalConfirm !== null) {
       this.patchState({ pendingGlobalConfirm: null })
     }
+  }
+
+  openCategoryMenu(tag: string, x: number, y: number): void {
+    if (isPanelBusy(this.state)) return
+    this.patchState({ categoryMenu: { tag, x, y } })
+  }
+
+  closeCategoryMenu(): void {
+    if (this.state.categoryMenu !== null) {
+      this.patchState({ categoryMenu: null })
+    }
+  }
+
+  startCategoryRename(tag: string): void {
+    this.setState(openCategoryRenameState(this.state, tag))
+  }
+
+  updateCategoryRenameInput(value: string): void {
+    const hadError = Boolean(this.state.renamingCategory?.error)
+    const next = updateCategoryRenameInputState(this.state, value)
+    this.setState(next, { inputOnly: !hadError })
+  }
+
+  cancelCategoryRename(): void {
+    if (this.state.renamingCategory !== null) {
+      this.patchState({ renamingCategory: null })
+    }
+  }
+
+  /** Moves `fromTag` to `toTag`'s slot and saves the resulting order locally. */
+  reorderCategory(fromTag: string, toTag: string): void {
+    if (fromTag === toTag) return
+    const visibleTags = getOrderedTagCounts(this.state.list, this.state.categoryOrder).map(
+      (c) => c.tag
+    )
+    const nextOrder = reorderCategories(visibleTags, this.state.categoryOrder, fromTag, toTag)
+    this.patchState({ categoryOrder: nextOrder, categoryMenu: null })
+    this.saveCategoryOrder(nextOrder)
+  }
+
+  async saveCategoryRename(): Promise<void> {
+    if (isPanelBusy(this.state)) return
+    const { state: validatedState, oldTag, newTag } = validateCategoryRenameState(this.state)
+    if (newTag === null) {
+      this.setState(validatedState)
+      return
+    }
+    if (newTag === oldTag) {
+      this.patchState({ renamingCategory: null })
+      return
+    }
+
+    const list = this.state.list
+    const affectedSkills = (list?.skills ?? []).filter((s) => s.tags?.includes(oldTag))
+    const wasGlobal = isCategoryGlobal(list, oldTag)
+    const targetAlreadyGlobal = isCategoryGlobal(list, newTag)
+
+    this.patchState({
+      pendingAction: { kind: 'renameCategory', category: oldTag },
+      categoryMenu: null,
+      error: null
+    })
+
+    let firstError: SkillsResponse['error'] | null = null
+    try {
+      // Enable the new global category BEFORE moving skills so global symlinks are never dropped.
+      if (wasGlobal && !targetAlreadyGlobal) {
+        const res = (await this.bridge.plugin.request(
+          'skills.setGlobalCategory',
+          { category: newTag, global: true },
+          { signal: this.signal, timeoutMs: 60_000 }
+        )) as SkillsResponse<GlobalResult>
+        if (this.signal.aborted || this.disposed) return
+        if (!res.ok && res.error && res.error.code !== 'LINK_CONFLICT') {
+          firstError = res.error
+        }
+      }
+
+      if (!firstError) {
+        for (const skill of affectedSkills) {
+          const nextTags: string[] = []
+          for (const t of skill.tags ?? []) {
+            const mapped = t === oldTag ? newTag : t
+            if (!nextTags.includes(mapped)) nextTags.push(mapped)
+          }
+          const res = (await this.bridge.plugin.request(
+            'skills.setTags',
+            { name: skill.name, tags: nextTags },
+            { signal: this.signal, timeoutMs: 60_000 }
+          )) as SkillsResponse
+          if (this.signal.aborted || this.disposed) return
+          if (!res.ok && res.error && res.error.code !== 'LINK_CONFLICT') {
+            firstError = res.error
+            break
+          }
+        }
+      }
+
+      if (!firstError && wasGlobal) {
+        const res = (await this.bridge.plugin.request(
+          'skills.setGlobalCategory',
+          { category: oldTag, global: false },
+          { signal: this.signal, timeoutMs: 60_000 }
+        )) as SkillsResponse<GlobalResult>
+        if (this.signal.aborted || this.disposed) return
+        if (!res.ok && res.error && res.error.code !== 'LINK_CONFLICT') {
+          firstError = res.error
+        }
+      }
+    } catch (err) {
+      firstError = failure(err).error ?? null
+    }
+
+    if (this.signal.aborted || this.disposed) return
+
+    if (!firstError) {
+      const visibleTags = getOrderedTagCounts(list, this.state.categoryOrder).map((c) => c.tag)
+      const baseOrder = this.state.categoryOrder.length > 0 ? this.state.categoryOrder : visibleTags
+      const nextOrder = renameCategoryInOrder(baseOrder, oldTag, newTag)
+      this.patchState({
+        categoryOrder: nextOrder,
+        selectedTag: this.state.selectedTag === oldTag ? newTag : this.state.selectedTag,
+        renamingCategory: null
+      })
+      this.saveCategoryOrder(nextOrder)
+    }
+
+    await this.fetchList()
+    if (this.signal.aborted || this.disposed) return
+
+    this.patchState({
+      pendingAction: null,
+      ...(firstError ? { error: firstError } : {})
+    })
+    this.drainQueuedRefresh()
   }
 
   async confirmGlobalCategory(category: string, targetGlobal: boolean): Promise<void> {
@@ -689,6 +853,8 @@ export class PanelController {
     this.patchState({
       pendingAction: { kind: 'deletePreview', skill: name },
       editingTags: null,
+      categoryMenu: null,
+      renamingCategory: null,
       pendingDelete: null,
       error: null
     })
