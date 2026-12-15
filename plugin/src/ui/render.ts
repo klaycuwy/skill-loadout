@@ -567,10 +567,14 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   let bodyHtml = ''
   if (state.list) {
     if (state.list.skills.length === 0 && state.list.missingFromLibrary.length === 0) {
+      const emptyDesc =
+        state.target?.location === 'local'
+          ? '点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到本机的 ~/.orca-skill-library/skills/ 目录（或运行同步脚本从服务器拉取），再点刷新。'
+          : '点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到服务器的 ~/.orca-skill-library/skills/ 目录中，再点刷新。'
       bodyHtml = `<section class="empty-state">
         <span class="empty-state-icon">${iconPackage(22)}</span>
         <div class="empty-state-title">Skill 仓库为空</div>
-        <p class="empty-state-desc">点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到服务器的 ~/.orca-skill-library/skills/ 目录中，再点刷新。</p>
+        <p class="empty-state-desc">${emptyDesc}</p>
         <button type="button" class="dialog-btn dialog-btn--primary empty-state-btn" data-action="open-install"${isBusy ? ' disabled' : ''}>${iconPlus(12)}从 GitHub 安装</button>
       </section>`
     } else {

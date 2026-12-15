@@ -1,0 +1,223 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { assert, test } from 'orca/testing'
+import {
+  resolveLocalCliScript,
+  resolveNodeExecutable,
+  runLocalSkillCommand
+} from './localCli'
+import { buildSkillArgv } from './skills'
+
+test('resolveNodeExecutable finds node.exe on Windows PATH, standard folders, or falls back to Electron', () => {
+  const foundPath = 'C:\\Program Files\\nodejs\\node.exe'
+  assert.deepEqual(
+    resolveNodeExecutable({
+      platform: 'win32',
+      env: { Path: 'C:\\Windows\\System32;C:\\Program Files\\nodejs' },
+      execPath: 'C:\\Users\\lenovo\\AppData\\Local\\Programs\\orca\\Orca.exe',
+      isExecutable: (p) => p === foundPath
+    }),
+    { executable: foundPath }
+  )
+
+  // Falls back to ProgramFiles\nodejs\node.exe when PATH lacks node
+  assert.deepEqual(
+    resolveNodeExecutable({
+      platform: 'win32',
+      env: { Path: 'C:\\Windows\\System32', ProgramFiles: 'C:\\Program Files' },
+      execPath: 'C:\\Users\\lenovo\\AppData\\Local\\Programs\\orca\\Orca.exe',
+      isExecutable: (p) => p === foundPath
+    }),
+    { executable: foundPath }
+  )
+
+  // Falls back to Electron binary with ELECTRON_RUN_AS_NODE=1 when no system node exists
+  const orcaExe = 'C:\\Users\\lenovo\\AppData\\Local\\Programs\\orca\\Orca.exe'
+  assert.deepEqual(
+    resolveNodeExecutable({
+      platform: 'win32',
+      env: { Path: 'C:\\Windows\\System32' },
+      execPath: orcaExe,
+      isExecutable: (p) => p === orcaExe
+    }),
+    { executable: orcaExe, envOverrides: { ELECTRON_RUN_AS_NODE: '1' } }
+  )
+
+  // Throws node_not_found when nothing is runnable
+  assert.throws(
+    () =>
+      resolveNodeExecutable({
+        platform: 'win32',
+        env: { Path: '' },
+        execPath: '',
+        isExecutable: () => false
+      }),
+    (err: { code?: string }) => err.code === 'node_not_found'
+  )
+})
+
+test('resolveLocalCliScript prefers explicit setting, then installed library bin, then repo cli/orca-skill.mjs', () => {
+  const explicit = 'D:\\tools\\orca-skill.mjs'
+  assert.equal(
+    resolveLocalCliScript({
+      platform: 'win32',
+      localCliPath: `"${explicit}"`,
+      env: { USERPROFILE: 'C:\\Users\\lenovo' },
+      isFile: (p) => p === explicit
+    }),
+    explicit
+  )
+
+  // Explicit setting never silently falls back
+  assert.throws(
+    () =>
+      resolveLocalCliScript({
+        platform: 'win32',
+        localCliPath: 'D:\\missing\\orca-skill.mjs',
+        env: { USERPROFILE: 'C:\\Users\\lenovo' },
+        isFile: () => false
+      }),
+    (err: { code?: string }) => err.code === 'local_cli_not_installed'
+  )
+
+  // Installed copy under %USERPROFILE%\.orca-skill-library\bin\orca-skill.mjs
+  const installed = 'C:\\Users\\lenovo\\.orca-skill-library\\bin\\orca-skill.mjs'
+  assert.equal(
+    resolveLocalCliScript({
+      platform: 'win32',
+      env: { USERPROFILE: 'C:\\Users\\lenovo' },
+      moduleDir: null,
+      cwd: 'C:\\Other',
+      isFile: (p) => p === installed
+    }),
+    installed
+  )
+
+  // Bundled cli/orca-skill.mjs inside plugin repo root
+  const repoRoot = 'C:\\Users\\lenovo\\orca-skill-sync'
+  const bundled = `${repoRoot}\\cli\\orca-skill.mjs`
+  const manifest = `${repoRoot}\\plugin\\orca-plugin.json`
+  const existing = new Set([`${repoRoot}\\.git`, manifest, bundled])
+  assert.equal(
+    resolveLocalCliScript({
+      platform: 'win32',
+      env: { USERPROFILE: 'C:\\Users\\lenovo' },
+      moduleDir: `${repoRoot}\\plugin\\src`,
+      cwd: 'C:\\Other',
+      exists: (p) => existing.has(p),
+      isFile: (p) => p === bundled,
+      readFile: () => JSON.stringify({ id: 'skill-sync' })
+    }),
+    bundled
+  )
+})
+
+test('buildSkillArgv builds clean unquoted argv arrays for all subcommands', () => {
+  const ws = "C:\\Users\\lenovo\\OneDrive\\综合 & bob's"
+  assert.deepEqual(buildSkillArgv({ subcommand: 'list' }, { workspacePath: ws }), [
+    'list',
+    '--workspace',
+    ws,
+    '--json'
+  ])
+  assert.deepEqual(
+    buildSkillArgv({ subcommand: 'enable', names: ['a', 'b'], agents: ['codex', 'claude'] }, { workspacePath: ws }),
+    ['enable', '--agents', 'claude,codex', '--workspace', ws, '--json', '--', 'a', 'b']
+  )
+  assert.deepEqual(
+    buildSkillArgv({ subcommand: 'global', action: 'set', category: '01 常用', global: true }, { workspacePath: ws }),
+    ['global', 'set', '--workspace', ws, '--json', '--', '01 常用', 'on']
+  )
+  assert.deepEqual(
+    buildSkillArgv({ subcommand: 'doctor', fix: true }, { workspacePath: ws }),
+    ['doctor', '--fix', '--workspace', ws, '--json']
+  )
+  assert.deepEqual(
+    buildSkillArgv(
+      { subcommand: 'install', from: '0123456789abcdef01234567', names: ['my-skill'], replace: true },
+      { workspacePath: ws }
+    ),
+    [
+      'install',
+      '--from',
+      '0123456789abcdef01234567',
+      '--replace',
+      '--workspace',
+      ws,
+      '--json',
+      '--',
+      'my-skill'
+    ]
+  )
+})
+
+test('runLocalSkillCommand executes the real cli/orca-skill.mjs end-to-end (including non-zero conflict JSON)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'loadout-local-cli-'))
+  try {
+    const library = join(root, 'library')
+    const home = join(root, 'home')
+    const workspace = join(root, 'workspace with spaces')
+    mkdirSync(join(library, 'skills', 'alpha'), { recursive: true })
+    mkdirSync(home, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(
+      join(library, 'skills', 'alpha', 'SKILL.md'),
+      '---\nname: Alpha\ndescription: Local test skill\n---\n# Alpha\n',
+      'utf8'
+    )
+
+    const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)))
+    const cliScript = join(repoRoot, 'cli', 'orca-skill.mjs')
+    const nodeEnv = {
+      ...process.env,
+      ORCA_SKILL_HOME: home,
+      ORCA_SKILL_LINK_MODE: 'mirror'
+    }
+
+    const enableRes = await runLocalSkillCommand(
+      { path: workspace },
+      { subcommand: 'enable', names: ['alpha'] },
+      {
+        timeoutMs: 15_000,
+        libraryPath: library,
+        resolveCliOptions: { localCliPath: cliScript },
+        resolveNodeOptions: { env: nodeEnv }
+      }
+    )
+    assert.equal(enableRes.ok, true)
+
+    const listRes = await runLocalSkillCommand(
+      { path: workspace },
+      { subcommand: 'list' },
+      {
+        timeoutMs: 15_000,
+        libraryPath: library,
+        resolveCliOptions: { localCliPath: cliScript },
+        resolveNodeOptions: { env: nodeEnv }
+      }
+    )
+    assert.equal(listRes.ok, true)
+    assert.equal((listRes as { skills?: { name: string; enabled: boolean }[] }).skills?.[0]?.enabled, true)
+
+    // Non-zero exit (LINK_CONFLICT = exit 2) still returns parsed JSON payload instead of throwing
+    mkdirSync(join(workspace, '.claude', 'skills', 'beta'), { recursive: true })
+    mkdirSync(join(library, 'skills', 'beta'), { recursive: true })
+    writeFileSync(join(library, 'skills', 'beta', 'SKILL.md'), '# Beta\n', 'utf8')
+    const conflictRes = await runLocalSkillCommand(
+      { path: workspace },
+      { subcommand: 'enable', names: ['beta'], agents: ['claude'] },
+      {
+        timeoutMs: 15_000,
+        libraryPath: library,
+        resolveCliOptions: { localCliPath: cliScript },
+        resolveNodeOptions: { env: nodeEnv }
+      }
+    )
+    assert.equal(conflictRes.ok, false)
+    assert.equal(conflictRes.errors[0]?.code, 'LINK_CONFLICT')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

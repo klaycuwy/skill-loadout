@@ -46,7 +46,7 @@ export function worktreeSelector(id: string): string {
   return /^(?:identity|folder):/.test(id) ? id : `id:${id}`
 }
 
-function isWindowsPath(path: string): boolean {
+export function isWindowsPath(path: string): boolean {
   return /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path)
 }
 
@@ -124,11 +124,11 @@ function unknownPath(target: TargetInfo): ResolvedTarget {
 
 function checkPath(target: TargetInfo): ResolvedTarget | null {
   const { path } = target
-  if (isWindowsPath(path)) {
+  if (target.location !== 'local' && isWindowsPath(path)) {
     return fail(
       target,
       'unsupported_workspace',
-      'Loadout manages workspaces on a Linux or macOS server. Focus a server workspace.'
+      'Loadout manages local workspaces and remote Linux/macOS server workspaces. Remote Windows servers are not supported.'
     )
   }
   if (hasControlCharacters(path)) {

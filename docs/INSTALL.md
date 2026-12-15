@@ -2,8 +2,8 @@
 
 Loadout 分两部分：
 
-- **服务器端 CLI `orca-skill`**：放在服务器上，管理共享 skill 库，并在每个工作区里建/删指向库的软链接。
-- **本地 Orca 插件**：装在你 Windows 电脑的 Orca 客户端里，提供右侧边栏面板；它只通过本地的 `orca` 命令远程执行服务器上的 `orca-skill`，不直接读写服务器文件。
+- **CLI `orca-skill`**：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux/macOS 服务器装在服务器上；Windows 本机插件会自动直接调用仓库里的 `cli/orca-skill.mjs`）。
+- **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区通过本地 `orca` 命令执行服务器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行 `cli/orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用硬链接/复制镜像模式，无需管理员权限或开发者模式）。
 
 按下面顺序做一遍即可。命令可以直接复制粘贴。
 
@@ -125,6 +125,34 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 ---
 
+## 三之二、Windows 本机工作区使用与同步服务器 Skill 库
+
+Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记的项目）：
+
+- **开箱即用**：插件会自动查找你本机仓库里的 `cli\orca-skill.mjs`（或 `%USERPROFILE%\.orca-skill-library\bin\orca-skill.mjs`），在 Windows 本机使用独立的技能库 `%USERPROFILE%\.orca-skill-library\skills\`，所有目标目录均采用安全的硬链接/复制镜像模式，无需管理员权限。
+- **可选：安装本机 `orca-skill` 命令**（方便在 PowerShell 直接手动调用）：
+
+  ```powershell
+  cd C:\Users\lenovo\orca-skill-sync
+  powershell -ExecutionPolicy Bypass -File scripts\install-local.ps1
+  ```
+
+- **一键从服务器同步 skill 库和分类到本机**（使用本机已配好的 SSH 免密连接；不会覆盖本机 `workspaces.json`，也会保留仅在本机安装的 skill）：
+
+  ```powershell
+  cd C:\Users\lenovo\orca-skill-sync
+  powershell -ExecutionPolicy Bypass -File scripts\sync-from-server.ps1 -Server klaycuwy@100.119.10.86
+  ```
+
+  常用可选参数：
+  - `-DryRun`：仅预览会新增/更新哪些 skill，不改动本地文件
+  - `-SyncGlobal`：连同服务器的全局分类设置一起同步到本机 `meta.json`
+  - `-Prune`：删除本机存在但服务器上已删除的 skill
+
+  同步完成后，在 Orca 右侧 **Loadout** 面板点一次 **刷新** 即可看到全部 skill 和分类。
+
+---
+
 ## 四、使用
 
 1. 在 Orca 里打开服务器上的工作区。**当前聚焦的工作区就是开关的作用范围。**
@@ -169,7 +197,9 @@ Orca → 设置 → 插件 → 找到开发插件 **Loadout**。三个设置项�
 | `environment_ambiguous` | 本地存了多个服务器；在插件设置 Server environment 里填 `100.119.10.86`。 |
 | `environment_not_found` | 本地没有可用的服务器环境；在 Orca 里重新配对服务器，或检查设置里填的名称。 |
 | `orca_cli_not_found` | 本地找不到 `orca` 命令；在插件设置 Orca CLI path 里填 `orca.exe` 的完整路径。 |
-| `unsupported_workspace` | 当前工作区在 Windows 本地磁盘；本插件只管理 Linux/macOS 服务器上的工作区，请切到服务器工作区。 |
+| `unsupported_workspace` | 当前工作区位于远程 Windows 服务器；本插件支持本机工作区（含 Windows）和 Linux/macOS 远程服务器工作区。 |
+| `local_cli_not_installed` | 本机未找到 `cli/orca-skill.mjs`；请运行 `scripts/install-local.ps1`，或在插件设置 `Plugin repo path` 中填写本机仓库路径。 |
+| `node_not_found` | 本机未找到 Node.js 20+；请安装 Node.js 并重启 Orca。 |
 | `timeout` | 命令 45 秒内没跑完；检查服务器是否在线、终端是否有卡住的命令，然后重试。 |
 | `output_truncated` | 输出超过终端约 2000 行（通常是 skill 太多）；减少一次要看的数量，或直接在服务器上用 `orca-skill list` 查。 |
 | `LINK_CONFLICT`（链接冲突） | 工作区里已经有同名的真实文件夹或别的软链接；手动改名或移走后重试，插件不会覆盖或删除它们。 |

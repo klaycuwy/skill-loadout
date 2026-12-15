@@ -17,6 +17,12 @@ import type {
   TargetInfo,
   UpdateResult
 } from './protocol'
+import {
+  runLocalSkillCommand,
+  type LocalProcessRunner,
+  type ResolveLocalCliOptions,
+  type ResolveNodeOptions
+} from './localCli'
 import { createSerialQueue } from './remote'
 import { checkUpdate, runUpdate, type SelfUpdateOptions } from './selfUpdate'
 import {
@@ -30,12 +36,16 @@ import {
   validateTags,
   type SkillCommand
 } from './skills'
-import { resolveTarget, type EnvironmentCache } from './target'
+import { isWindowsPath, resolveTarget, type EnvironmentCache } from './target'
 
 export type WorkerDeps = {
   /** Returns the runner for the `orcaCliPath` setting; tests pass a fake. */
   createRunner?: (orcaCliPath: string) => CliRunner
   createGitRunner?: (executable: string) => CliRunner
+  /** Runs `cli/orca-skill.mjs` directly for local Windows workspaces; tests pass a fake. */
+  localRunner?: LocalProcessRunner
+  localCliOptions?: Partial<ResolveLocalCliOptions>
+  localNodeOptions?: Partial<ResolveNodeOptions>
   selfUpdateOptions?: Partial<SelfUpdateOptions>
   timeoutMs?: number
   pollIntervalMs?: number
@@ -125,17 +135,32 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         }
         if (!skillCommand) return { ok: true, target }
 
-        const result = await runSkillCommand(target, skillCommand, {
-          cli,
-          queue,
-          signal,
-          timeoutMs:
-            deps.timeoutMs ??
-            (skillCommand.subcommand === 'install' ? INSTALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS),
-          pollIntervalMs: deps.pollIntervalMs,
-          serverCliPath: stringSetting(settings, 'serverCliPath'),
-          log: (message) => orca.log(message)
-        })
+        const timeoutMs =
+          deps.timeoutMs ??
+          (skillCommand.subcommand === 'install' ? INSTALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
+        const result =
+          target.location === 'local' && isWindowsPath(target.path)
+            ? await runLocalSkillCommand(target, skillCommand, {
+                queue,
+                signal,
+                timeoutMs,
+                log: (message) => orca.log(message),
+                runner: deps.localRunner,
+                resolveCliOptions: {
+                  pluginRepoPath: stringSetting(settings, 'pluginRepoPath'),
+                  ...deps.localCliOptions
+                },
+                resolveNodeOptions: deps.localNodeOptions
+              })
+            : await runSkillCommand(target, skillCommand, {
+                cli,
+                queue,
+                signal,
+                timeoutMs,
+                pollIntervalMs: deps.pollIntervalMs,
+                serverCliPath: stringSetting(settings, 'serverCliPath'),
+                log: (message) => orca.log(message)
+              })
         orca.log(`orca-skill ${skillCommand.subcommand}: ${Date.now() - startedAt} ms in all`)
         if (result.ok) return { ok: true, target, result }
         const errors = result.errors ?? []

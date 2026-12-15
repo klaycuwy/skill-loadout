@@ -138,6 +138,57 @@ export function serverCliWord(serverCliPath: string | undefined): string {
   return home ? `"$HOME"${quoteValue(path.slice(home[0].length))}` : quoteValue(path)
 }
 
+export type LocalBuildOptions = {
+  workspacePath: string
+  libraryPath?: string
+}
+
+/** Builds the raw argv array for running `orca-skill.mjs` directly (no shell, `--json`). */
+export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions): string[] {
+  if (hasControlCharacters(options.workspacePath)) {
+    throw new SkillSyncError(
+      'invalid_path',
+      `Path contains control characters: ${JSON.stringify(options.workspacePath)}`
+    )
+  }
+  if (options.libraryPath && hasControlCharacters(options.libraryPath)) {
+    throw new SkillSyncError(
+      'invalid_path',
+      `Path contains control characters: ${JSON.stringify(options.libraryPath)}`
+    )
+  }
+  const args: string[] = [command.subcommand]
+  if (command.subcommand === 'global') args.push(command.action)
+  if (command.subcommand === 'doctor' && command.fix) args.push('--fix')
+  if (command.subcommand === 'remove' && command.dryRun) args.push('--dry-run')
+  if (command.subcommand === 'install' && 'from' in command) {
+    args.push('--from', validateInstallToken(command.from))
+    if (command.replace) args.push('--replace')
+  }
+  if (command.subcommand === 'enable' && command.agents !== undefined) {
+    const validated = validateAgentIds(command.agents)
+    if (validated.length === 0) {
+      throw new SkillSyncError('invalid_agent', 'Give at least one agent id for enable.')
+    }
+    args.push('--agents', validated.join(','))
+  }
+  args.push('--workspace', options.workspacePath, '--json')
+  if (options.libraryPath) args.push('--library', options.libraryPath)
+  if (command.subcommand === 'enable' || command.subcommand === 'disable') {
+    args.push('--', ...validateSkillNames(command.names))
+  } else if (command.subcommand === 'tags') {
+    args.push('--', validateSkillName(command.name), ...validateTags(command.tags))
+  } else if (command.subcommand === 'remove') {
+    args.push('--', validateSkillName(command.name))
+  } else if (command.subcommand === 'install') {
+    if ('from' in command) args.push('--', ...validateSkillNames(command.names))
+    else args.push('--', validateInstallUrl(command.url))
+  } else if (command.subcommand === 'global') {
+    args.push('--', validateCategory(command.category), command.global ? 'on' : 'off')
+  }
+  return args
+}
+
 export function buildSkillCommand(command: SkillCommand, options: BuildOptions): string {
   const words = [serverCliWord(options.serverCliPath), command.subcommand]
   if (command.subcommand === 'global') words.push(command.action)

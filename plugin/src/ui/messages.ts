@@ -354,8 +354,8 @@ export function formatSkillError(error: SkillError): FormattedError {
       }
     case 'GIT_NOT_FOUND':
       return {
-        title: '服务器未安装 git',
-        message: '从 GitHub 安装需要服务器上有 git 命令。',
+        title: '未安装 git',
+        message: '从 GitHub 安装需要当前环境有 git 命令。',
         showDetails: false
       }
     case 'no_focused_workspace':
@@ -377,6 +377,28 @@ export function formatSkillError(error: SkillError): FormattedError {
         message: '服务器上尚未安装 orca-skill 工具。请查看项目中的 docs/INSTALL.md 完成服务器端安装后再试。',
         showDetails: Boolean(error.output),
         detailsText: error.output
+      }
+    case 'local_cli_not_installed':
+      return {
+        title: '本机未找到 orca-skill 脚本',
+        message:
+          '未在本机找到 cli/orca-skill.mjs。请运行仓库中的 scripts/install-local.ps1，或在插件设置中填写「Plugin repo path」指向本机仓库目录。',
+        showDetails: Boolean(error.output || error.message),
+        detailsText: error.output || error.message
+      }
+    case 'node_not_found':
+      return {
+        title: '本机未找到 Node.js',
+        message: '本机 Windows 工作区需要 Node.js 20+ 运行 orca-skill。请安装 Node.js 并重启 Orca 后重试。',
+        showDetails: Boolean(error.output || error.message),
+        detailsText: error.output || error.message
+      }
+    case 'local_command_failed':
+      return {
+        title: `本机同步工具执行失败 (${error.code})`,
+        message: `本机 orca-skill 执行出错，请展开详细信息查看日志。${error.message}`,
+        showDetails: true,
+        detailsText: error.output || error.message
       }
     case 'environment_ambiguous': {
       const names = extractParenNames(error.message)
@@ -402,7 +424,7 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'unsupported_workspace':
       return {
         title: `不支持的 Workspace (${error.code})`,
-        message: `Loadout 仅支持 Linux 或 macOS 服务器（或本机）Workspace。${error.message}`,
+        message: `Loadout 支持本机工作区以及 Linux / macOS 远程服务器工作区，暂不支持远程 Windows 服务器。${error.message}`,
         showDetails: true,
         detailsText: error.output || error.message
       }

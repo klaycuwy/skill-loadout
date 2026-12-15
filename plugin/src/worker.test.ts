@@ -235,20 +235,66 @@ test('a local workspace runs without --environment, using the listed path', asyn
   assert.ok(fake.commands[0].includes("--workspace '/home/me/project'"))
 })
 
-test('a listed runtime: workspace is remote; a local Windows folder is unsupported', async () => {
+test('a listed runtime: workspace is remote; local Windows runs directly; remote Windows is unsupported', async () => {
   const remote = await start(answers(LIST), {
     rows: [{ id: ID, path: PATH, hostId: 'runtime:env-1' }]
   })
   assert.equal((await remote.worker.request('skills.list')).target?.environment, 'env-1')
   await remote.worker.deactivate()
 
+  const localCalls: { scriptPath: string; args: readonly string[] }[] = []
   const windows = await start(
     {},
-    { focused: 'w1', rows: [{ id: 'w1', path: 'C:\\Users\\lenovo\\x', hostId: null }] }
+    {
+      focused: 'w1',
+      rows: [{ id: 'w1', path: 'C:\\Users\\lenovo\\综合', hostId: null }],
+      deps: {
+        localRunner: async (scriptPath, args) => {
+          localCalls.push({ scriptPath, args })
+          return { stdout: JSON.stringify(LIST), stderr: '', exitCode: 0 }
+        }
+      }
+    }
   )
-  const response = await windows.worker.request('skills.list')
-  assert.equal(response.error?.code, 'unsupported_workspace')
+  const localRes = await windows.worker.request('skills.list')
+  assert.equal(localRes.ok, true)
+  assert.equal(localRes.target?.location, 'local')
+  assert.equal(localRes.target?.environment, null)
+  assert.equal(localRes.target?.path, 'C:\\Users\\lenovo\\综合')
   assert.deepEqual(windows.fake.calls, [])
+  assert.equal(localCalls.length, 1)
+  assert.deepEqual(localCalls[0].args, ['list', '--workspace', 'C:\\Users\\lenovo\\综合', '--json'])
+
+  const enableRes = await windows.worker.request('skills.setAgents', {
+    name: 'alpha',
+    agents: ['claude', 'codex'],
+    workspaceId: 'w1'
+  })
+  assert.equal(enableRes.ok, true)
+  assert.deepEqual(localCalls[1].args, [
+    'enable',
+    '--agents',
+    'claude,codex',
+    '--workspace',
+    'C:\\Users\\lenovo\\综合',
+    '--json',
+    '--',
+    'alpha'
+  ])
+  assert.deepEqual(windows.fake.calls, [])
+  await windows.worker.deactivate()
+
+  const remoteWin = await start(
+    {},
+    {
+      focused: 'r::C:\\Users\\admin\\proj',
+      rows: [{ id: 'r::C:\\Users\\admin\\proj', path: 'C:\\Users\\admin\\proj', hostId: 'runtime:env-1' }]
+    }
+  )
+  const remoteWinRes = await remoteWin.worker.request('skills.list')
+  assert.equal(remoteWinRes.error?.code, 'unsupported_workspace')
+  assert.deepEqual(remoteWin.fake.calls, [])
+  await remoteWin.worker.deactivate()
 })
 
 test('no focused workspace, and an id without a path, are clear errors', async () => {

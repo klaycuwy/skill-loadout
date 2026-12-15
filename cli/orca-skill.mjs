@@ -48,24 +48,30 @@ export const AGENTS = Object.freeze([
 export const ALL_AGENT_IDS = Object.freeze(AGENTS.map((a) => a.id));
 const AGENT_ID_SET = new Set(ALL_AGENT_IDS);
 
+const IS_WINDOWS = process.platform === 'win32';
+const DEFAULT_LINK_MODE =
+  IS_WINDOWS || process.env.ORCA_SKILL_LINK_MODE === 'mirror' ? 'mirror' : 'symlink';
+
 /**
  * Single editable table of target project-level skill directories.
  * mode: 'symlink' creates a directory symlink; 'mirror' creates a real directory
  * with hard-linked (or copied on EXDEV/EPERM) files and an ownership marker.
+ * On Windows, all targets default to 'mirror' so no Administrator / Developer Mode
+ * symlink privilege is required.
  */
 export const TARGETS = Object.freeze([
-  Object.freeze({ id: 'claude', dir: '.claude/skills', mode: 'symlink', agents: Object.freeze(['Claude Code']) }),
+  Object.freeze({ id: 'claude', dir: '.claude/skills', mode: DEFAULT_LINK_MODE, agents: Object.freeze(['Claude Code']) }),
   Object.freeze({ id: 'agents', dir: '.agents/skills', mode: 'mirror', agents: Object.freeze(['Codex', 'Antigravity']) }),
   Object.freeze({ id: 'agent', dir: '.agent/skills', mode: 'mirror', agents: Object.freeze(['Antigravity']) }),
-  Object.freeze({ id: 'codebuddy', dir: '.codebuddy/skills', mode: 'symlink', agents: Object.freeze(['CodeBuddy']) }),
+  Object.freeze({ id: 'codebuddy', dir: '.codebuddy/skills', mode: DEFAULT_LINK_MODE, agents: Object.freeze(['CodeBuddy']) }),
 ]);
 
 /**
  * User-level global skill directories (under ORCA_SKILL_HOME || os.homedir()).
  */
 export const GLOBAL_TARGETS = Object.freeze([
-  Object.freeze({ id: 'claude', key: '~/.claude/skills', relDir: '.claude/skills', mode: 'symlink', agents: Object.freeze(['Claude Code']) }),
-  Object.freeze({ id: 'codebuddy', key: '~/.codebuddy/skills', relDir: '.codebuddy/skills', mode: 'symlink', agents: Object.freeze(['CodeBuddy']) }),
+  Object.freeze({ id: 'claude', key: '~/.claude/skills', relDir: '.claude/skills', mode: DEFAULT_LINK_MODE, agents: Object.freeze(['Claude Code']) }),
+  Object.freeze({ id: 'codebuddy', key: '~/.codebuddy/skills', relDir: '.codebuddy/skills', mode: DEFAULT_LINK_MODE, agents: Object.freeze(['CodeBuddy']) }),
   Object.freeze({ id: 'agents', key: '~/.agents/skills', relDir: '.agents/skills', mode: 'mirror', agents: Object.freeze(['Codex', 'Antigravity']) }),
 ]);
 
@@ -96,6 +102,126 @@ function expandHome(rawPath) {
   return rawPath;
 }
 
+const realpathSyncNative = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
+
+function sleepSyncMs(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // fallback busy wait if SharedArrayBuffer is unavailable
+    }
+  }
+}
+
+function isWinRetryableError(err) {
+  return (
+    IS_WINDOWS &&
+    Boolean(err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES'))
+  );
+}
+
+function withWinRetry(fn, maxAttempts = 5) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return fn();
+    } catch (err) {
+      if (!isWinRetryableError(err) || attempt >= maxAttempts) throw err;
+      sleepSyncMs(25 * attempt);
+    }
+  }
+}
+
+function renameSyncSafe(src, dst) {
+  withWinRetry(() => fs.renameSync(src, dst));
+}
+
+function unlinkSyncSafe(targetPath) {
+  withWinRetry(() => {
+    try {
+      fs.unlinkSync(targetPath);
+    } catch (err) {
+      if (IS_WINDOWS && err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        try {
+          fs.chmodSync(targetPath, 0o666);
+        } catch {
+          // ignore chmod error
+        }
+        try {
+          fs.unlinkSync(targetPath);
+          return;
+        } catch {
+          // Directory symlinks / junctions on Windows may require rmdirSync
+          fs.rmdirSync(targetPath);
+          return;
+        }
+      }
+      throw err;
+    }
+  });
+}
+
+function rmdirSyncSafe(dirPath) {
+  withWinRetry(() => fs.rmdirSync(dirPath));
+}
+
+function clearReadOnlyRecursive(dirPath) {
+  if (!IS_WINDOWS) return;
+  let dirents;
+  try {
+    dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const d of dirents) {
+    const child = path.join(dirPath, d.name);
+    let lst;
+    try {
+      lst = fs.lstatSync(child);
+    } catch {
+      continue;
+    }
+    if (lst.isSymbolicLink()) continue;
+    if (lst.isDirectory()) {
+      clearReadOnlyRecursive(child);
+    } else {
+      try {
+        fs.chmodSync(child, 0o666);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function rmDirBestEffort(dirPath) {
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
+  } catch {
+    clearReadOnlyRecursive(dirPath);
+    try {
+      fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+}
+
+export function normalizePathForCompare(p, platform = process.platform) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  let norm = pathMod.normalize(p);
+  const root = pathMod.parse(norm).root;
+  if (norm !== root) {
+    norm = norm.replace(/[\\/]+$/, '');
+  }
+  return platform === 'win32' ? norm.toLowerCase() : norm;
+}
+
+export function pathsEqual(a, b, platform = process.platform) {
+  return normalizePathForCompare(a, platform) === normalizePathForCompare(b, platform);
+}
+
 /**
  * Resolve a path to its canonical form by calling realpathSync on the deepest
  * existing ancestor and joining the remaining segments.
@@ -103,7 +229,7 @@ function expandHome(rawPath) {
 export function canonicalPath(inputPath) {
   const abs = path.resolve(expandHome(inputPath));
   try {
-    return fs.realpathSync(abs);
+    return realpathSyncNative(abs);
   } catch {
     const tail = [];
     let cur = abs;
@@ -115,7 +241,7 @@ export function canonicalPath(inputPath) {
       tail.unshift(path.basename(cur));
       cur = parent;
       try {
-        const realBase = fs.realpathSync(cur);
+        const realBase = realpathSyncNative(cur);
         return path.join(realBase, ...tail);
       } catch {
         // keep walking up
@@ -238,7 +364,7 @@ function resolveWorkspaceDir(cliWorkspace) {
     return { ok: false, error: makeError('WORKSPACE_NOT_DIRECTORY', `Workspace path is not a directory: ${abs}`, { path: abs }), exitCode: EXIT_CODES.USAGE };
   }
   try {
-    return { ok: true, workspace: fs.realpathSync(abs) };
+    return { ok: true, workspace: realpathSyncNative(abs) };
   } catch (err) {
     return { ok: false, error: makeError('WORKSPACE_ACCESS_ERROR', `Cannot resolve workspace ${abs}: ${err.message}`, { path: abs }), exitCode: EXIT_CODES.FAILURE };
   }
@@ -252,10 +378,10 @@ function writeFileAtomic(filePath, content, mode) {
   try {
     const opts = mode !== undefined ? { encoding: 'utf8', mode } : { encoding: 'utf8' };
     fs.writeFileSync(tmpPath, content, opts);
-    fs.renameSync(tmpPath, filePath);
+    renameSyncSafe(tmpPath, filePath);
   } catch (err) {
     try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      if (fs.existsSync(tmpPath)) unlinkSyncSafe(tmpPath);
     } catch {
       // ignore cleanup failure
     }
@@ -936,7 +1062,7 @@ function readWorkspaceRegistry(libraryRoot, { pruneWrite = true } = {}) {
     };
   }
 
-  const kept = new Set();
+  const kept = new Map();
   const pruned = [];
   let changed = false;
 
@@ -949,19 +1075,22 @@ function readWorkspaceRegistry(libraryRoot, { pruneWrite = true } = {}) {
         changed = true;
         continue;
       }
-      real = fs.realpathSync(p);
+      real = realpathSyncNative(p);
     } catch {
       pruned.push(p);
       changed = true;
       continue;
     }
-    if (real !== p || kept.has(real)) {
+    const key = normalizePathForCompare(real);
+    if (real !== p || kept.has(key)) {
       changed = true;
     }
-    kept.add(real);
+    if (!kept.has(key)) {
+      kept.set(key, real);
+    }
   }
 
-  const sorted = Array.from(kept).sort(cmpAscii);
+  const sorted = Array.from(kept.values()).sort(cmpAscii);
   if (
     !changed &&
     (sorted.length !== parsed.workspaces.length || sorted.some((v, idx) => v !== parsed.workspaces[idx]))
@@ -987,9 +1116,15 @@ function registerWorkspace(libraryRoot, workspace) {
   if (!existing.ok) {
     return existing;
   }
-  const set = new Set(existing.workspaces);
-  set.add(realWs);
-  const sorted = Array.from(set).sort(cmpAscii);
+  const byKey = new Map();
+  for (const ws of existing.workspaces) {
+    byKey.set(normalizePathForCompare(ws), ws);
+  }
+  const realKey = normalizePathForCompare(realWs);
+  if (!byKey.has(realKey)) {
+    byKey.set(realKey, realWs);
+  }
+  const sorted = Array.from(byKey.values()).sort(cmpAscii);
 
   const needsWrite =
     !existing.exists ||
@@ -1038,18 +1173,18 @@ function safeRemoveDirectory(dirPath) {
       const childPath = path.join(curDir, d.name);
       const lst = fs.lstatSync(childPath);
       if (lst.isSymbolicLink()) {
-        fs.unlinkSync(childPath);
+        unlinkSyncSafe(childPath);
       } else if (lst.isDirectory()) {
         walkRemove(childPath);
-        fs.rmdirSync(childPath);
+        rmdirSyncSafe(childPath);
       } else {
-        fs.unlinkSync(childPath);
+        unlinkSyncSafe(childPath);
       }
     }
   }
 
   walkRemove(dirPath);
-  fs.rmdirSync(dirPath);
+  rmdirSyncSafe(dirPath);
 }
 
 /**
@@ -1244,19 +1379,45 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
       };
     }
 
-    // Reproduce internal relative symlinks
+    // Reproduce internal relative symlinks (on Windows without symlink privilege, fall back cleanly)
     const sortedSymlinkKeys = Array.from(tree.symlinks.keys()).sort(cmpAscii);
     for (const relPosix of sortedSymlinkKeys) {
       const linkTarget = tree.symlinks.get(relPosix);
       const dstLink = path.join(tmpNew, ...relPosix.split('/'));
       fs.mkdirSync(path.dirname(dstLink), { recursive: true });
-      fs.symlinkSync(linkTarget, dstLink);
-      markerFiles[relPosix] = {
-        size: Buffer.byteLength(linkTarget, 'utf8'),
-        sha256: sha256String(linkTarget),
-        hardlink: false,
-        symlink: linkTarget,
-      };
+      try {
+        fs.symlinkSync(linkTarget, dstLink);
+        markerFiles[relPosix] = {
+          size: Buffer.byteLength(linkTarget, 'utf8'),
+          sha256: sha256String(linkTarget),
+          hardlink: false,
+          symlink: linkTarget,
+        };
+      } catch (symErr) {
+        if (!IS_WINDOWS || !symErr || (symErr.code !== 'EPERM' && symErr.code !== 'EACCES')) {
+          throw symErr;
+        }
+        const srcLinkPath = path.join(tree.libReal, ...relPosix.split('/'));
+        const resolvedTarget = path.resolve(path.dirname(srcLinkPath), linkTarget);
+        const targetStat = fs.statSync(resolvedTarget);
+        if (targetStat.isDirectory()) {
+          fs.symlinkSync(resolvedTarget, dstLink, 'junction');
+          markerFiles[relPosix] = {
+            size: Buffer.byteLength(linkTarget, 'utf8'),
+            sha256: sha256String(linkTarget),
+            hardlink: false,
+            symlink: linkTarget,
+          };
+        } else {
+          const { hardlink } = hardlinkOrCopy(resolvedTarget, dstLink, targetStat.mode & 0o777);
+          if (!hardlink) allRegularHardlinked = false;
+          markerFiles[relPosix] = {
+            size: targetStat.size,
+            sha256: sha256File(resolvedTarget),
+            hardlink,
+          };
+        }
+      }
     }
 
     // Sort keys deterministically in marker
@@ -1287,15 +1448,15 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
     }
 
     if (!hadExisting) {
-      fs.renameSync(tmpNew, destPath);
+      renameSyncSafe(tmpNew, destPath);
     } else {
-      fs.renameSync(destPath, tmpOld);
+      renameSyncSafe(destPath, tmpOld);
       try {
-        fs.renameSync(tmpNew, destPath);
+        renameSyncSafe(tmpNew, destPath);
       } catch (swapErr) {
         try {
           if (!fs.existsSync(destPath)) {
-            fs.renameSync(tmpOld, destPath);
+            renameSyncSafe(tmpOld, destPath);
           }
         } catch {
           // ignore rollback error
@@ -1307,7 +1468,7 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
       try {
         const oldStat = fs.lstatSync(tmpOld);
         if (oldStat.isSymbolicLink() || !oldStat.isDirectory()) {
-          fs.unlinkSync(tmpOld);
+          unlinkSyncSafe(tmpOld);
         } else {
           safeRemoveDirectory(tmpOld);
         }
@@ -1321,7 +1482,7 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
       if (st.isDirectory() && !st.isSymbolicLink()) {
         safeRemoveDirectory(tmpNew);
       } else {
-        fs.unlinkSync(tmpNew);
+        unlinkSyncSafe(tmpNew);
       }
     } catch {
       // ignore cleanup error
@@ -1380,7 +1541,7 @@ function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
     targetStat = fs.statSync(linkPath);
   } catch {
     // Dangling / broken symlink (ENOENT or ELOOP)
-    if (resolvedLexical === expectedTarget) {
+    if (pathsEqual(resolvedLexical, expectedTarget)) {
       return {
         status: 'broken',
         owned: true,
@@ -1402,12 +1563,12 @@ function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
 
   let realTarget;
   try {
-    realTarget = fs.realpathSync(linkPath);
+    realTarget = realpathSyncNative(linkPath);
   } catch {
     realTarget = resolvedLexical;
   }
 
-  if (realTarget === expectedTarget) {
+  if (pathsEqual(realTarget, expectedTarget)) {
     if (!targetStat.isDirectory()) {
       return {
         status: 'broken',
@@ -1485,13 +1646,13 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
     let realTarget = resolvedLexical;
     try {
       fs.statSync(linkPath);
-      realTarget = fs.realpathSync(linkPath);
+      realTarget = realpathSyncNative(linkPath);
     } catch {
       isDangling = true;
     }
 
     const targetToCheck = isDangling ? resolvedLexical : realTarget;
-    if (targetToCheck === expectedTarget) {
+    if (pathsEqual(targetToCheck, expectedTarget)) {
       return {
         status: 'broken',
         owned: true,
@@ -1530,7 +1691,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
   }
 
   const marker = markerRes.marker;
-  if (marker.skill !== skillName || canonicalPath(marker.library) !== expectedTarget) {
+  if (marker.skill !== skillName || !pathsEqual(canonicalPath(marker.library), expectedTarget)) {
     return {
       status: 'conflict',
       owned: false,
@@ -1615,7 +1776,11 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         const matchesRecordedHash = lst.size === rec.size && mSha === rec.sha256;
         const libFile = libTree ? libTree.files.get(relPosix) : null;
         const stillHardlinkedToLib =
-          rec.hardlink === true && libFile != null && libFile.dev === lst.dev && libFile.ino === lst.ino;
+          rec.hardlink === true &&
+          libFile != null &&
+          lst.ino !== 0 &&
+          libFile.dev === lst.dev &&
+          libFile.ino === lst.ino;
         if (!matchesRecordedHash && !stillHardlinkedToLib) {
           userModified = true;
         }
@@ -1716,7 +1881,8 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         break;
       }
       if (rec.hardlink === true) {
-        if (mFile.dev !== lFile.dev || mFile.ino !== lFile.ino) {
+        const sameInode = mFile.ino !== 0 && mFile.dev === lFile.dev && mFile.ino === lFile.ino;
+        if (!sameInode && (mFile.ino !== 0 || mFile.size !== lFile.size || mFile.sha256 !== sha256File(lFile.absPath))) {
           outOfDate = true;
           break;
         }
@@ -1803,20 +1969,20 @@ function isSymlinkIntoLibrary(entryPath, libraryRoot) {
     return { isLibraryLink: false };
   }
   const rawTarget = fs.readlinkSync(entryPath);
-  const libSkillsPrefix = canonicalPath(getLibrarySkillsDir(libraryRoot)) + path.sep;
+  const libSkillsDir = canonicalPath(getLibrarySkillsDir(libraryRoot));
   const resolvedLexical = canonicalPath(path.resolve(path.dirname(entryPath), rawTarget));
 
   let broken = false;
   let realTarget = resolvedLexical;
   try {
     fs.statSync(entryPath);
-    realTarget = fs.realpathSync(entryPath);
+    realTarget = realpathSyncNative(entryPath);
   } catch {
     broken = true;
   }
 
   const targetToCheck = broken ? resolvedLexical : realTarget;
-  if (targetToCheck.startsWith(libSkillsPrefix)) {
+  if (isPathInside(libSkillsDir, targetToCheck) && !pathsEqual(libSkillsDir, targetToCheck)) {
     return { isLibraryLink: true, broken, target: rawTarget, resolvedTarget: targetToCheck };
   }
   return { isLibraryLink: false, broken, target: rawTarget };
@@ -1861,9 +2027,13 @@ function inspectManagedTargetEntry(workspace, libraryRoot, target, entryName) {
     return { managed: false };
   }
 
-  const libSkillsPrefix = canonicalPath(getLibrarySkillsDir(libraryRoot)) + path.sep;
+  const libSkillsDir = canonicalPath(getLibrarySkillsDir(libraryRoot));
   const markerLibCanonical = canonicalPath(markerRes.marker.library);
-  if (markerRes.marker.skill !== entryName || !markerLibCanonical.startsWith(libSkillsPrefix)) {
+  if (
+    markerRes.marker.skill !== entryName ||
+    !isPathInside(libSkillsDir, markerLibCanonical) ||
+    pathsEqual(libSkillsDir, markerLibCanonical)
+  ) {
     return { managed: false };
   }
 
@@ -1903,7 +2073,7 @@ function removeManagedEntry(entryPath, { isMirror, legacySymlink }) {
     if (!lst.isSymbolicLink()) {
       throw new Error('target changed to non-symlink');
     }
-    fs.unlinkSync(entryPath);
+    unlinkSyncSafe(entryPath);
   }
 }
 
@@ -2215,6 +2385,7 @@ function runGit(workspace, args) {
     return execFileSync('git', ['-C', workspace, ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     }).trim();
   } catch {
     return null;
@@ -2918,8 +3089,13 @@ function cmdDisable({ workspace, library, names }) {
 // Import command (safe recursive scan + copy with limits and symlink guard)
 // ---------------------------------------------------------------------------
 
-function isPathInside(rootReal, candidateReal) {
-  return candidateReal === rootReal || candidateReal.startsWith(rootReal + path.sep);
+export function isPathInside(rootReal, candidateReal, platform = process.platform) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const rootNorm = normalizePathForCompare(rootReal, platform);
+  const candNorm = normalizePathForCompare(candidateReal, platform);
+  if (candNorm === rootNorm) return true;
+  const prefix = rootNorm.endsWith(pathMod.sep) ? rootNorm : rootNorm + pathMod.sep;
+  return candNorm.startsWith(prefix);
 }
 
 /**
@@ -3248,7 +3424,20 @@ function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
           // ignore chmod failures on filesystems that do not support it
         }
       } else if (entry.type === 'symlink') {
-        fs.symlinkSync(entry.linkTarget, outPath);
+        try {
+          fs.symlinkSync(entry.linkTarget, outPath);
+        } catch (symErr) {
+          if (!IS_WINDOWS || !symErr || (symErr.code !== 'EPERM' && symErr.code !== 'EACCES')) {
+            throw symErr;
+          }
+          const resolvedSrc = path.resolve(path.dirname(entry.srcPath), entry.linkTarget);
+          const targetStat = fs.statSync(resolvedSrc);
+          if (targetStat.isDirectory()) {
+            fs.symlinkSync(resolvedSrc, outPath, 'junction');
+          } else {
+            fs.copyFileSync(resolvedSrc, outPath);
+          }
+        }
       }
     }
 
@@ -3260,17 +3449,17 @@ function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
       if (fs.existsSync(candidateTrash)) {
         candidateTrash = path.join(trashRoot, `${skillName}-${ts}-${crypto.randomBytes(3).toString('hex')}`);
       }
-      fs.renameSync(destDir, candidateTrash);
+      renameSyncSafe(destDir, candidateTrash);
       trashedPath = candidateTrash;
     }
 
     try {
-      fs.renameSync(stagingDir, destDir);
+      renameSyncSafe(stagingDir, destDir);
     } catch (renameErr) {
       // Roll back trash move if final rename fails
       if (trashedPath && !fs.existsSync(destDir)) {
         try {
-          fs.renameSync(trashedPath, destDir);
+          renameSyncSafe(trashedPath, destDir);
         } catch {
           // ignore rollback error
         }
@@ -3278,11 +3467,7 @@ function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
       throw renameErr;
     }
   } catch (err) {
-    try {
-      fs.rmSync(stagingDir, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup error
-    }
+    rmDirBestEffort(stagingDir);
     return {
       exitCode: EXIT_CODES.FAILURE,
       payload: {
@@ -3395,6 +3580,7 @@ function runGitCommand(args, cwd) {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: GIT_TIMEOUT_MS,
+    windowsHide: true,
     env: {
       ...process.env,
       // Public repositories only: never wait for a password or use stored credentials.
@@ -3451,7 +3637,7 @@ function pruneDownloads(libraryRoot, now = Date.now()) {
     const full = path.join(root, entry.name);
     try {
       if (now - fs.lstatSync(full).mtimeMs > DOWNLOAD_TTL_MS) {
-        fs.rmSync(full, { recursive: true, force: true });
+        rmDirBestEffort(full);
       }
     } catch {
       // best-effort cleanup
@@ -3576,7 +3762,7 @@ function cmdInstallScan({ workspace, library, url }) {
   try {
     commit = downloadGithubSource(source, checkoutDir);
   } catch (err) {
-    fs.rmSync(downloadDir, { recursive: true, force: true });
+    rmDirBestEffort(downloadDir);
     const stderr = err && typeof err.stderr === 'string' ? err.stderr : '';
     let code = 'DOWNLOAD_FAILED';
     if (err && err.code === 'ENOENT') code = 'GIT_NOT_FOUND';
@@ -3602,7 +3788,7 @@ function cmdInstallScan({ workspace, library, url }) {
     scopeOk = false;
   }
   if (!scopeOk) {
-    fs.rmSync(downloadDir, { recursive: true, force: true });
+    rmDirBestEffort(downloadDir);
     return {
       exitCode: EXIT_CODES.NOT_FOUND,
       payload: installPayload(base, {
@@ -3614,7 +3800,7 @@ function cmdInstallScan({ workspace, library, url }) {
 
   const { candidates, truncated } = describeCandidates(checkoutDir, scopeDir, source, library);
   if (candidates.length === 0) {
-    fs.rmSync(downloadDir, { recursive: true, force: true });
+    rmDirBestEffort(downloadDir);
   } else {
     writeFileAtomic(
       path.join(downloadDir, 'download.json'),
@@ -3754,7 +3940,7 @@ function cmdInstallFrom({ workspace, library, home, token, names, replace }) {
       if (item.replaced) errors.push(...resyncReplacedSkill(library, home, item.name));
     }
   }
-  fs.rmSync(downloadDir, { recursive: true, force: true });
+  rmDirBestEffort(downloadDir);
 
   const exitCode =
     failed.length === 0 ? (errors.length === 0 ? EXIT_CODES.OK : EXIT_CODES.PARTIAL) : installed.length > 0 ? EXIT_CODES.PARTIAL : EXIT_CODES.FAILURE;
@@ -5076,7 +5262,7 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
     if (fs.existsSync(candidateTrash)) {
       candidateTrash = path.join(trashRoot, `${name}-${ts}-${crypto.randomBytes(3).toString('hex')}`);
     }
-    fs.renameSync(skillDir, candidateTrash);
+    renameSyncSafe(skillDir, candidateTrash);
     trashedTo = canonicalPath(candidateTrash);
   } catch (err) {
     return {
@@ -5752,7 +5938,7 @@ export function runCli(argv) {
 const isMain = (() => {
   if (!process.argv[1]) return false;
   try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+    return pathsEqual(realpathSyncNative(process.argv[1]), realpathSyncNative(fileURLToPath(import.meta.url)));
   } catch {
     return false;
   }
