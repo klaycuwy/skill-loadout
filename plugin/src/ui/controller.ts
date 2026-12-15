@@ -177,7 +177,7 @@ export class PanelController {
     this.listeners.clear()
   }
 
-  /** `reorder` re-sorts the 全部 view (enabled first); changes keep the order the user sees. */
+  /** `reorder` re-sorts the list (enabled first); changes keep the order the user sees. */
   private async fetchList(options?: { reorder?: boolean }): Promise<void> {
     let response: SkillsResponse<ListResult>
     try {

@@ -48,7 +48,7 @@ export type PanelState = {
   target: TargetInfo | null
   list: ListResult | null
   /**
-   * Order of the 全部 view: enabled skills first. Set on a full reload only, so a card does not
+   * Order of the list in every view: enabled skills first. Set on a full reload only, so a card does not
    * jump away from the pointer when one of its agents is toggled.
    */
   skillOrder: string[] | null
@@ -106,8 +106,11 @@ export function getCategorySkillCount(list: ListResult | null, category: string)
 
 export function getVisibleSkills(state: PanelState): SkillItem[] {
   if (!state.list) return []
-  if (state.selectedTag === null) return orderSkills(state.list.skills, state.skillOrder)
-  return state.list.skills.filter((s) => s.tags?.includes(state.selectedTag as string))
+  const skills =
+    state.selectedTag === null
+      ? state.list.skills
+      : state.list.skills.filter((s) => s.tags?.includes(state.selectedTag as string))
+  return orderSkills(skills, state.skillOrder)
 }
 
 export function getSkillActiveAgents(skill: SkillItem): AgentId[] {

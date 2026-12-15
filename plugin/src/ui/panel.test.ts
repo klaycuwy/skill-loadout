@@ -356,7 +356,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   localCtrl.dispose()
 })
 
-test('全部 lists enabled skills first, keeps the order on a toggle and re-sorts on refresh', async () => {
+test('every view lists enabled skills first, keeps the order on a toggle and re-sorts on refresh', async () => {
   const server: Record<string, AgentId[]> = { alpha: [], beta: ['claude'], gamma: [], delta: [] }
   const bridge = createMockBridge({
     requests: {
@@ -364,8 +364,8 @@ test('全部 lists enabled skills first, keeps the order on a toggle and re-sort
         ok: true,
         target: remoteTarget,
         result: makeListResultFixture('/srv/w', LIB, [
-          makeSkillFixture('/srv/w', LIB, 'alpha', { agents: server.alpha }),
-          makeSkillFixture('/srv/w', LIB, 'beta', { agents: server.beta }),
+          makeSkillFixture('/srv/w', LIB, 'alpha', { agents: server.alpha, tags: ['t'] }),
+          makeSkillFixture('/srv/w', LIB, 'beta', { agents: server.beta, tags: ['t'] }),
           makeSkillFixture('/srv/w', LIB, 'gamma', { agents: server.gamma }),
           makeSkillFixture('/srv/w', LIB, 'delta', { global: true })
         ])
@@ -392,6 +392,9 @@ test('全部 lists enabled skills first, keeps the order on a toggle and re-sort
   await flushMicrotasks()
   assert.deepEqual(names(), ['beta', 'gamma', 'delta', 'alpha'])
 
+  // A category view uses the same order.
+  controller.selectCategory('t')
+  assert.deepEqual(names(), ['beta', 'alpha'])
   controller.dispose()
 })
 
