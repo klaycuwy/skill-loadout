@@ -25,6 +25,7 @@ import {
 export const UPDATE_CHECK_STORAGE_KEY = 'skill-sync.updateCheck'
 export const COLLAPSED_SECTIONS_STORAGE_KEY = 'skill-sync.collapsedSections'
 export const CATEGORY_ORDER_STORAGE_KEY = 'skill-sync.categoryOrder'
+export const SKILL_SUMMARIES_STORAGE_KEY = 'skill-sync.skillSummaries'
 
 export type SectionId = 'global' | 'enabled' | 'disabled'
 export const SECTION_IDS: readonly SectionId[] = ['global', 'enabled', 'disabled']
@@ -87,7 +88,7 @@ export type PanelState = {
   selectedTag: string | null
   pendingGlobalConfirm: { category: string; targetGlobal: boolean } | null
   coupledHint: { shown: boolean; skill: string | null }
-  editingTags: { name: string; input: string; error: string | null } | null
+  editingTags: { name: string; input: string; summary: string; error: string | null } | null
   pendingDelete: { name: string; preview: RemoveResult } | null
   install: InstallUiState | null
   /** Shown after an install, until dismissed. */
@@ -105,6 +106,8 @@ export type PanelState = {
   categoryMenu: { tag: string; x: number; y: number } | null
   /** Inline rename state for a category card. */
   renamingCategory: { tag: string; input: string; error: string | null } | null
+  /** User-written one-line summaries per skill, overriding the auto-distilled SKILL.md line. */
+  skillSummaries: Record<string, string>
   /** Skills whose description is temporarily expanded in the list. */
   expandedSkills: string[]
   /**
@@ -140,6 +143,7 @@ export function createInitialState(): PanelState {
     categoryOrder: [],
     categoryMenu: null,
     renamingCategory: null,
+    skillSummaries: {},
     expandedSkills: [],
     stickySections: {}
   }
@@ -184,6 +188,18 @@ export function parseCategoryOrder(stored: unknown): string[] {
   for (const item of stored) {
     if (typeof item === 'string' && item.trim() && !result.includes(item)) {
       result.push(item)
+    }
+  }
+  return result
+}
+
+export function parseSkillSummaries(stored: unknown): Record<string, string> {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {}
+  const result: Record<string, string> = {}
+  for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {
+    if (typeof key === 'string' && typeof value === 'string') {
+      const trimmed = value.trim()
+      if (trimmed) result[key] = trimmed
     }
   }
   return result
@@ -367,13 +383,14 @@ export function toggleGlobalConfirm(state: PanelState, category: string): PanelS
 export function openTagEditorState(
   state: PanelState,
   name: string,
-  tags: readonly string[]
+  tags: readonly string[],
+  summary: string = ''
 ): PanelState {
   if (isPanelBusy(state)) return state
   return {
     ...state,
     pendingDelete: null,
-    editingTags: { name, input: tags.join(', '), error: null }
+    editingTags: { name, input: tags.join(', '), summary, error: null }
   }
 }
 
@@ -382,6 +399,14 @@ export function updateTagInputState(state: PanelState, value: string): PanelStat
   return {
     ...state,
     editingTags: { ...state.editingTags, input: value, error: null }
+  }
+}
+
+export function updateSummaryInputState(state: PanelState, value: string): PanelState {
+  if (!state.editingTags) return state
+  return {
+    ...state,
+    editingTags: { ...state.editingTags, summary: value, error: null }
   }
 }
 

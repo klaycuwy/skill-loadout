@@ -557,6 +557,46 @@ export function collectTagCounts(
 export const TAG_RULES_HINT = '分类规则：每个分类 1–32 个字符，不能包含逗号或换行；多个分类用逗号分隔。'
 export const SINGLE_TAG_RULES_HINT = '分类名需为 1–32 个字符，不能包含逗号或换行。'
 
+/** Distills a verbose SKILL.md description into a clean one-line summary for the card. */
+export function formatShortDescription(raw: string | undefined): string {
+  let text = (raw ?? '').replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+
+  // Strip common LLM trigger boilerplate at the start.
+  text = text.replace(
+    /^(?:this skill (?:should be used|helps users) (?:when|to)\s+|use (?:this skill )?when (?:the user (?:wants to|asks to|mentions|needs to)\s+)?)/i,
+    ''
+  )
+
+  // Drop trailing trigger clauses ("Use when ...", "This skill should be used when ...").
+  const triggerIdx = text.search(
+    /(?:[。.!！?？]\s*|\s+)(?:use (?:this skill )?when|this skill should be used when|trigger when|不做[：:])/i
+  )
+  if (triggerIdx > 6) {
+    text = text.slice(0, triggerIdx)
+  }
+
+  // Keep only the first sentence.
+  const sentenceMatch = /^(.*?)(?:[。！？]|(?:\.\s|[!?]\s))/.exec(text)
+  if (sentenceMatch && sentenceMatch[1].trim().length >= 6) {
+    text = sentenceMatch[1].trim()
+  }
+
+  // If still long, trim at a natural clause boundary (" when ...", ": ...", "；...").
+  if (text.length > 64) {
+    const clauseMatch = /^(.{18,64}?)(?:\s+when\s+|[:：;；])/.exec(text)
+    if (clauseMatch) {
+      text = clauseMatch[1].trim()
+    }
+  }
+
+  text = text.replace(/[。.!！?？:：,，;；]+$/, '').trim()
+  if (/^[a-z]/.test(text)) {
+    text = text[0].toUpperCase() + text.slice(1)
+  }
+  return text
+}
+
 export function parseSingleCategoryName(raw: string): { name: string | null; error: string | null } {
   const trimmed = raw.trim()
   if (

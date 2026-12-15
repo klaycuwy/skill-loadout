@@ -40,6 +40,7 @@ import {
   formatGlobalEnableConfirm,
   formatGlobalToggleTooltip,
   formatRemoveConfirm,
+  formatShortDescription,
   formatSkillError,
   formatTargetLine,
   formatUpdateTooltip,
@@ -374,14 +375,21 @@ function renderSkillCard(
   }
 
   const desc = skill.description?.replace(/\s+/g, ' ').trim() || ''
-  const isDescExpanded = Boolean(desc) && state.expandedSkills.includes(skill.name)
+  const customSummary = state.skillSummaries[skill.name] ?? ''
+  const shortDesc = customSummary || formatShortDescription(desc)
+  const canExpand = Boolean(desc) && desc !== shortDesc
+  const isDescExpanded = canExpand && state.expandedSkills.includes(skill.name)
   const actionsHtml = renderCardActions(skill.name, isBusy)
 
-  const titleHtml = desc
+  const titleHtml = canExpand
     ? `<button type="button" class="skill-title skill-title--toggle" data-action="toggle-skill-desc" data-skill="${escapeHtml(skill.name)}" title="${escapeHtml(desc)}" aria-expanded="${isDescExpanded ? 'true' : 'false'}">${escapeHtml(title)}</button>`
-    : `<span class="skill-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>`
+    : `<span class="skill-title" title="${escapeHtml(desc || title)}">${escapeHtml(title)}</span>`
 
-  const descHtml = isDescExpanded ? `<p class="skill-desc">${escapeHtml(desc)}</p>` : ''
+  const summaryHtml = isDescExpanded
+    ? `<p class="skill-desc">${escapeHtml(desc)}</p>`
+    : shortDesc
+      ? `<p class="skill-summary" title="${escapeHtml(desc || shortDesc)}">${escapeHtml(shortDesc)}</p>`
+      : ''
 
   const metaParts: string[] = []
   for (const tag of visibleTags) {
@@ -407,7 +415,8 @@ function renderSkillCard(
       ? `<div class="tag-error">${escapeHtml(state.editingTags.error)}</div>`
       : ''
     tagEditorHtml = `<div class="tag-editor" data-role="tag-editor" data-skill="${escapeHtml(skill.name)}">
-      <input type="text" class="tag-input" data-action="tag-input" data-skill="${escapeHtml(skill.name)}" value="${escapeHtml(state.editingTags.input)}" placeholder="分类名，例如：04 网页与界面（多个用逗号分隔）" aria-label="修改 ${escapeHtml(title)} 的分类"${isBusy ? ' disabled' : ''} />
+      <input type="text" class="tag-input" data-action="tag-input" data-skill="${escapeHtml(skill.name)}" value="${escapeHtml(state.editingTags.input)}" placeholder="分类名，例如：网页与界面（多个用逗号分隔）" aria-label="修改 ${escapeHtml(title)} 的分类"${isBusy ? ' disabled' : ''} />
+      <input type="text" class="tag-input" data-action="summary-input" data-skill="${escapeHtml(skill.name)}" value="${escapeHtml(state.editingTags.summary)}" placeholder="一句话简短介绍（留空自动提炼）" maxlength="80" aria-label="修改 ${escapeHtml(title)} 的简短介绍"${isBusy ? ' disabled' : ''} />
       ${errHtml}
       <div class="callout-actions">
         <button type="button" class="dialog-btn dialog-btn--primary" data-action="save-tags" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>保存</button>
@@ -443,7 +452,7 @@ function renderSkillCard(
         ${actionsHtml}
         ${row1Right}
       </div>
-      ${descHtml}
+      ${summaryHtml}
       ${row3Html}
       ${tagEditorHtml}
       ${deleteConfirmHtml}
@@ -830,6 +839,8 @@ export function mountPanelView(
     const target = event.target as HTMLElement | null
     if (target instanceof HTMLInputElement && target.dataset.action === 'tag-input') {
       controller.updateTagInput(target.value)
+    } else if (target instanceof HTMLInputElement && target.dataset.action === 'summary-input') {
+      controller.updateSummaryInput(target.value)
     } else if (target instanceof HTMLInputElement && target.dataset.action === 'install-url') {
       controller.updateInstallUrl(target.value)
     } else if (
@@ -867,7 +878,11 @@ export function mountPanelView(
       }
       return
     }
-    if (!(target instanceof HTMLInputElement) || target.dataset.action !== 'tag-input') return
+    if (
+      !(target instanceof HTMLInputElement) ||
+      (target.dataset.action !== 'tag-input' && target.dataset.action !== 'summary-input')
+    )
+      return
     if (event.key === 'Enter') {
       event.preventDefault()
       const skill = target.dataset.skill

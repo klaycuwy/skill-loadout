@@ -38,7 +38,8 @@ import {
   toggleGlobalConfirm,
   UPDATE_CHECK_STORAGE_KEY,
   COLLAPSED_SECTIONS_STORAGE_KEY,
-  CATEGORY_ORDER_STORAGE_KEY
+  CATEGORY_ORDER_STORAGE_KEY,
+  SKILL_SUMMARIES_STORAGE_KEY
 } from './state'
 
 const TEST_ASSETS = AGENT_LOGOS
@@ -1941,34 +1942,51 @@ test('selecting a category always starts with all sections expanded without alte
   controller.dispose()
 })
 
-test('skill cards stay single-row by default and expand full description on title click', async () => {
+test('skill cards show a distilled one-line summary, expand full description on click, and support custom summaries', async () => {
+  const fullDesc =
+    'Recursively deep-dive into a concept. AI explains, identifies deeper sub-topics, and lets you choose your own depth direction.'
+  let setTagsCalls = 0
   const list = makeListResultFixture('/srv/w', LIB, [
     makeSkillFixture('/srv/w', LIB, 'explain', {
-      description: 'Recursively deep-dive into a concept with examples.'
+      tags: ['系统学习'],
+      description: fullDesc
     })
   ])
   const bridge = createMockBridge({
-    requests: { 'skills.list': () => ({ ok: true, target: remoteTarget, result: list }) }
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: list }),
+      'skills.setTags': () => {
+        setTagsCalls += 1
+        return { ok: true, target: remoteTarget, result: { ok: true, command: 'tags', workspace: '/srv/w', library: LIB, name: 'explain', tags: ['系统学习'], errors: [] } }
+      }
+    }
   })
   const controller = new PanelController(bridge)
   controller.start()
   await flushMicrotasks()
 
   let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  // Distilled first sentence is shown as a clean one-line summary.
+  assert.ok(html.includes('<p class="skill-summary" title="' + fullDesc + '">Recursively deep-dive into a concept</p>'))
   assert.ok(!html.includes('class="skill-desc"'))
-  assert.ok(
-    html.includes(
-      'data-action="toggle-skill-desc" data-skill="explain" title="Recursively deep-dive into a concept with examples." aria-expanded="false"'
-    )
-  )
 
+  // Clicking title expands full description.
   controller.toggleSkillDescription('explain')
   html = renderPanelHtml(controller.getState(), TEST_ASSETS)
-  assert.ok(html.includes('<p class="skill-desc">Recursively deep-dive into a concept with examples.</p>'))
+  assert.ok(html.includes(`<p class="skill-desc">${fullDesc}</p>`))
   assert.ok(html.includes('aria-expanded="true"'))
 
   controller.toggleSkillDescription('explain')
   html = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(!html.includes('class="skill-desc"'))
+
+  // Editing only the summary saves locally without calling skills.setTags.
+  controller.openTagEditor('explain')
+  controller.updateSummaryInput('递归深入讲解一个概念')
+  await controller.saveTags('explain')
+  assert.equal(setTagsCalls, 0)
+  assert.deepEqual(bridge.stored.get(SKILL_SUMMARIES_STORAGE_KEY), { explain: '递归深入讲解一个概念' })
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('>递归深入讲解一个概念</p>'))
   controller.dispose()
 })

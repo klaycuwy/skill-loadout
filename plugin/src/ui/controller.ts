@@ -34,14 +34,17 @@ import {
   openTagEditorState,
   parseCategoryOrder,
   parseCollapsedSections,
+  parseSkillSummaries,
   renameCategoryInOrder,
   reorderCategories,
   selectCategory,
   shouldAutoCheckUpdate,
+  SKILL_SUMMARIES_STORAGE_KEY,
   toggleGlobalConfirm,
   toggleInstallSelection,
   UPDATE_CHECK_STORAGE_KEY,
   updateCategoryRenameInputState,
+  updateSummaryInputState,
   updateTagInputState,
   validateCategoryRenameState,
   validateTagEditorState,
@@ -209,11 +212,26 @@ export class PanelController {
     await Promise.all([
       this.loadListCache(),
       this.loadCollapsedSections(),
-      this.loadCategoryOrder()
+      this.loadCategoryOrder(),
+      this.loadSkillSummaries()
     ])
     if (this.disposed) return
     this.ready = true
     await this.checkWorkspace({ force: true })
+  }
+
+  private async loadSkillSummaries(): Promise<void> {
+    if (!this.bridge.storage) return
+    try {
+      const stored = await this.bridge.storage.get(SKILL_SUMMARIES_STORAGE_KEY)
+      if (stored != null) this.patchState({ skillSummaries: parseSkillSummaries(stored) })
+    } catch {
+      // Unreadable: keep empty map.
+    }
+  }
+
+  private saveSkillSummaries(summaries: Record<string, string>): void {
+    void this.bridge.storage?.set(SKILL_SUMMARIES_STORAGE_KEY, summaries).catch(() => undefined)
   }
 
   private async loadCategoryOrder(): Promise<void> {
@@ -811,12 +829,20 @@ export class PanelController {
   openTagEditor(name: string): void {
     const skill = this.state.list?.skills.find((s) => s.name === name)
     if (!skill) return
-    this.setState(openTagEditorState(this.state, name, skill.tags ?? []))
+    this.setState(
+      openTagEditorState(this.state, name, skill.tags ?? [], this.state.skillSummaries[name] ?? '')
+    )
   }
 
   updateTagInput(value: string): void {
     const hadError = Boolean(this.state.editingTags?.error)
     const next = updateTagInputState(this.state, value)
+    this.setState(next, { inputOnly: !hadError })
+  }
+
+  updateSummaryInput(value: string): void {
+    const hadError = Boolean(this.state.editingTags?.error)
+    const next = updateSummaryInputState(this.state, value)
     this.setState(next, { inputOnly: !hadError })
   }
 
@@ -831,6 +857,25 @@ export class PanelController {
     const { state: validatedState, tags } = validateTagEditorState(this.state, name)
     if (tags === null) {
       this.setState(validatedState)
+      return
+    }
+
+    const prevSummary = this.state.skillSummaries[name] ?? ''
+    const nextSummary = (this.state.editingTags?.summary ?? '').replace(/\s+/g, ' ').trim()
+    const summaryChanged = nextSummary !== prevSummary
+    if (summaryChanged) {
+      const nextSummaries = { ...this.state.skillSummaries }
+      if (nextSummary) nextSummaries[name] = nextSummary
+      else delete nextSummaries[name]
+      this.patchState({ skillSummaries: nextSummaries })
+      this.saveSkillSummaries(nextSummaries)
+    }
+
+    const currentTags = this.state.list?.skills.find((s) => s.name === name)?.tags ?? []
+    const tagsSame =
+      currentTags.length === tags.length && currentTags.every((t, i) => t === tags[i])
+    if (summaryChanged && tagsSame) {
+      this.patchState({ editingTags: null })
       return
     }
 

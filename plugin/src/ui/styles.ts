@@ -1106,7 +1106,17 @@ button:focus-visible, input:focus-visible {
   color: var(--orca-primary);
 }
 
-/* Expanded description & hover actions */
+/* Short summary & expanded description & hover actions */
+.skill-summary {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--orca-muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .skill-desc {
   margin: 0;
   font-size: 11.5px;
