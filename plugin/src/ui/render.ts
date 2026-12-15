@@ -405,7 +405,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   const agents = getResolvedAgents(state.list)
   const visibleSkills = getVisibleSkills(state)
 
-  const headerSpinner = isBusy
+  const headerSpinner = isBusy || state.revalidating
     ? `<span class="header-spinner" aria-label="正在同步">${iconSpinner(14)}</span>`
     : ''
 

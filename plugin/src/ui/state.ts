@@ -45,6 +45,8 @@ export type PluginUpdateUiState =
 
 export type PanelState = {
   pendingAction: PendingAction | null
+  /** A cached list is shown and being reloaded behind it; the panel stays usable meanwhile. */
+  revalidating: boolean
   target: TargetInfo | null
   list: ListResult | null
   error: SkillError | null
@@ -64,6 +66,7 @@ export type PanelState = {
 export function createInitialState(): PanelState {
   return {
     pendingAction: null,
+    revalidating: false,
     target: null,
     list: null,
     error: null,

@@ -127,6 +127,13 @@ export class PanelController {
 
   private setState(next: PanelState, meta?: { inputOnly?: boolean }): void {
     if (this.disposed) return
+    // Any change the user starts drops a background reload: its answer predates the change, and
+    // the worker runs one command at a time, so the change would otherwise wait behind it.
+    if (next.revalidating && next.pendingAction && next.pendingAction.kind !== 'refresh') {
+      this.listAbort?.abort()
+      this.listAbort = null
+      next = { ...next, revalidating: false }
+    }
     this.state = next
     for (const listener of this.listeners) {
       listener(this.state, meta)
@@ -228,7 +235,7 @@ export class PanelController {
       pendingDelete: null,
       pendingGlobalConfirm: null
     })
-    void this.refreshList({ restart: true })
+    void this.refreshList({ restart: true, background: true })
   }
 
   dispose(): void {
@@ -276,18 +283,26 @@ export class PanelController {
     }
   }
 
-  /** `restart` drops a list load already in flight (it is for another workspace) and starts over. */
-  async refreshList(options?: { restart?: boolean }): Promise<void> {
+  /**
+   * `restart` drops a list load already in flight (it is for another workspace) and starts over.
+   * `background` keeps a shown list usable while it reloads; without a list it loads as usual.
+   */
+  async refreshList(options?: { restart?: boolean; background?: boolean }): Promise<void> {
     if (options?.restart && this.state.pendingAction?.kind === 'refresh') {
       this.listAbort?.abort()
     } else if (isPanelBusy(this.state)) {
       this.queuedRefresh = true
       return
+    } else if (this.state.revalidating) {
+      // A new load supersedes the background one.
+      this.listAbort?.abort()
     }
     const load = new AbortController()
     this.listAbort = load
+    const background = options?.background === true && this.state.list !== null
     this.patchState({
-      pendingAction: { kind: 'refresh' },
+      pendingAction: background ? null : { kind: 'refresh' },
+      revalidating: background,
       error: null,
       doctor: null,
       skillNotices: {},
@@ -303,7 +318,7 @@ export class PanelController {
       if (this.listAbort === load) {
         this.listAbort = null
         if (!this.signal.aborted && !this.disposed) {
-          this.patchState({ pendingAction: null })
+          this.patchState({ pendingAction: null, revalidating: false })
           this.drainQueuedRefresh()
         }
       }

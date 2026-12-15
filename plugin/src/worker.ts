@@ -73,6 +73,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
       expectWorkspaceId?: unknown
     ): Promise<SkillsResponse> {
       let target: TargetInfo | null = null
+      const startedAt = Date.now()
       try {
         // Validates the panel's input before anything is run.
         const skillCommand = command()
@@ -81,7 +82,13 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         let runner: CliRunner | undefined
         const cli = createOrcaCli(async (args, options) => {
           runner ??= createRunner(stringSetting(settings, 'orcaCliPath'))
-          return runner(args, options)
+          const startedAt = Date.now()
+          try {
+            return await runner(args, options)
+          } finally {
+            // `orca plugin logs skill-sync` shows where a slow request spent its time.
+            orca.log(`orca ${args.slice(0, 2).join(' ')}: ${Date.now() - startedAt} ms`)
+          }
         })
 
         const resolved = await resolveTarget({
@@ -121,6 +128,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           serverCliPath: stringSetting(settings, 'serverCliPath'),
           log: (message) => orca.log(message)
         })
+        orca.log(`orca-skill ${skillCommand.subcommand}: ${Date.now() - startedAt} ms in all`)
         if (result.ok) return { ok: true, target, result }
         const errors = result.errors ?? []
         return {

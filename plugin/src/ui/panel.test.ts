@@ -1095,6 +1095,64 @@ test('switching back shows the cached list at once; a switch drops the load in f
   controller2.dispose()
 })
 
+test('a cached workspace is usable at once; a toggle drops the background reload', async () => {
+  const other: TargetInfo = { ...remoteTarget, workspaceId: 'r::/srv/ppt-master', name: 'main', path: '/srv/ppt-master' }
+  let focused = remoteTarget
+  const loads: { signal?: AbortSignal; resolve: (v: unknown) => void }[] = []
+  const sent: unknown[] = []
+  const bridge = createMockBridge({
+    requests: {
+      'skills.target': () => ({ ok: true, target: focused }),
+      'skills.setAgents': (input) => {
+        sent.push(input)
+        return makeSetAgentsResponse('beta', ['claude'])
+      }
+    }
+  })
+  const request = bridge.plugin.request
+  bridge.plugin.request = (name, input, options) =>
+    name === 'skills.list'
+      ? new Promise((resolve) => loads.push({ signal: options?.signal, resolve }))
+      : request(name, input, options)
+  const listFor = (t: TargetInfo) => ({
+    ok: true,
+    target: t,
+    result: makeListResultFixture(t.path, LIB, [makeSkillFixture(t.path, LIB, 'beta', { agents: [] })])
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  loads[0].resolve(listFor(remoteTarget))
+  await flushMicrotasks()
+  focused = other
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'main', terminals: [] } })
+  await flushMicrotasks()
+  loads[1].resolve(listFor(other))
+  await flushMicrotasks()
+
+  // Back to the first workspace: its cached list is shown and usable while it reloads.
+  focused = remoteTarget
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'main', terminals: [] } })
+  await flushMicrotasks()
+  let state = controller.getState()
+  assert.equal(state.target?.workspaceId, remoteTarget.workspaceId)
+  assert.equal(state.pendingAction, null)
+  assert.equal(state.revalidating, true)
+  assert.ok(renderPanelHtml(state, TEST_ASSETS).includes('class="header-spinner"'))
+
+  await controller.toggleSkillAgent('beta', 'claude')
+  assert.equal(loads[2].signal?.aborted, true)
+  assert.deepEqual(sent, [{ name: 'beta', agents: ['claude'], workspaceId: remoteTarget.workspaceId }])
+  state = controller.getState()
+  assert.equal(state.revalidating, false)
+  assert.deepEqual(state.list?.skills[0].agents, ['claude'])
+  // The dropped reload's late answer changes nothing.
+  loads[2].resolve(listFor(remoteTarget))
+  await flushMicrotasks()
+  assert.deepEqual(controller.getState().list?.skills[0].agents, ['claude'])
+  controller.dispose()
+})
+
 test('a toggle shows at once and is put back when the change fails', async () => {
   let answer!: (v: unknown) => void
   const bridge = createMockBridge({
