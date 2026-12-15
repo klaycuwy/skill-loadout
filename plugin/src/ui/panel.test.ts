@@ -32,6 +32,7 @@ import { renderPanelHtml } from './render'
 import { PANEL_STYLES } from './styles'
 import {
   createInitialState,
+  getVisibleSkills,
   selectCategory,
   toggleGlobalConfirm,
   UPDATE_CHECK_STORAGE_KEY
@@ -353,6 +354,45 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   await flushMicrotasks()
   assert.ok(renderPanelHtml(localCtrl.getState(), TEST_ASSETS).includes('本机'))
   localCtrl.dispose()
+})
+
+test('全部 lists enabled skills first, keeps the order on a toggle and re-sorts on refresh', async () => {
+  const server: Record<string, AgentId[]> = { alpha: [], beta: ['claude'], gamma: [], delta: [] }
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [
+          makeSkillFixture('/srv/w', LIB, 'alpha', { agents: server.alpha }),
+          makeSkillFixture('/srv/w', LIB, 'beta', { agents: server.beta }),
+          makeSkillFixture('/srv/w', LIB, 'gamma', { agents: server.gamma }),
+          makeSkillFixture('/srv/w', LIB, 'delta', { global: true })
+        ])
+      }),
+      'skills.setAgents': (input) => {
+        const { name, agents } = input as { name: string; agents: AgentId[] }
+        server[name] = agents
+        return makeSetAgentsResponse(name, agents)
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  const names = () => getVisibleSkills(controller.getState()).map((s) => s.name)
+  // A global skill counts as on; each group keeps the library order.
+  assert.deepEqual(names(), ['beta', 'delta', 'alpha', 'gamma'])
+
+  await controller.toggleSkillAgent('gamma', 'claude')
+  await flushMicrotasks()
+  assert.deepEqual(names(), ['beta', 'delta', 'alpha', 'gamma'])
+
+  await controller.refreshList()
+  await flushMicrotasks()
+  assert.deepEqual(names(), ['beta', 'gamma', 'delta', 'alpha'])
+
+  controller.dispose()
 })
 
 test('agent logo toggle sends skills.setAgents, shows per-logo spinner overlay while pending, and updates state', async () => {

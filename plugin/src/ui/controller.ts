@@ -17,6 +17,7 @@ import {
   applyDisableMissingSuccess,
   applySetAgentsSuccess,
   createInitialState,
+  enabledFirstOrder,
   getSkillActiveAgents,
   isPanelBusy,
   isValidCachedUpdateCheck,
@@ -176,7 +177,8 @@ export class PanelController {
     this.listeners.clear()
   }
 
-  private async fetchList(): Promise<void> {
+  /** `reorder` re-sorts the 全部 view (enabled first); changes keep the order the user sees. */
+  private async fetchList(options?: { reorder?: boolean }): Promise<void> {
     let response: SkillsResponse<ListResult>
     try {
       response = (await this.bridge.plugin.request('skills.list', undefined, {
@@ -195,6 +197,9 @@ export class PanelController {
       this.patchState({
         target: nextTarget,
         list: response.result,
+        ...(options?.reorder || this.state.skillOrder === null
+          ? { skillOrder: enabledFirstOrder(response.result.skills) }
+          : {}),
         error: response.ok ? null : (response.error ?? null)
       })
     } else {
@@ -222,7 +227,7 @@ export class PanelController {
         : this.state.coupledHint
     })
     try {
-      await this.fetchList()
+      await this.fetchList({ reorder: true })
     } finally {
       if (!this.signal.aborted && !this.disposed) {
         this.patchState({ pendingAction: null })
