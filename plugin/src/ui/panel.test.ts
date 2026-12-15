@@ -980,6 +980,33 @@ test('workspace.changed with the same name still reloads when the focused worksp
   controller.dispose()
 })
 
+test("the panel's own terminal events during a reload do not cause endless reloads", async () => {
+  let listCalls = 0
+  let targetCalls = 0
+  let bridge!: ReturnType<typeof createMockBridge>
+  bridge = createMockBridge({
+    requests: {
+      'skills.list': async () => {
+        listCalls += 1
+        // The worker opens and closes a terminal in the workspace: Orca reports both.
+        bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'main', terminals: [{ id: 't' }] } })
+        bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'main', terminals: [] } })
+        return { ok: true, target: remoteTarget, result: makeList() }
+      },
+      'skills.target': () => {
+        targetCalls += 1
+        return { ok: true, target: remoteTarget }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  for (let i = 0; i < 10; i += 1) await flushMicrotasks()
+  assert.equal(listCalls, 1)
+  assert.ok(targetCalls <= 1, `expected at most one id check, got ${targetCalls}`)
+  controller.dispose()
+})
+
 test('a toggle on a stale list is refused, the list reloads and nothing is applied', async () => {
   const other: TargetInfo = { ...remoteTarget, workspaceId: 'r::/srv/ppt-master', name: 'ppt-master', path: '/srv/ppt-master' }
   let focused = remoteTarget

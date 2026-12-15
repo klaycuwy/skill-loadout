@@ -73,6 +73,9 @@ export class PanelController {
   /** Workspace the current list belongs to; sent with changes so the worker can refuse stale ones. */
   private listWorkspaceId: string | null = null
   private lastFocusCheckAt = 0
+  /** A focus check was asked for while busy; run it (a cheap id check, not a reload) once idle. */
+  private pendingFocusCheck = false
+  private focusCheckInFlight = false
   private queuedRefresh = false
   private disposed = false
 
@@ -118,9 +121,13 @@ export class PanelController {
   }
 
   private drainQueuedRefresh(): void {
-    if (this.queuedRefresh && !this.disposed) {
+    if (this.disposed) return
+    if (this.queuedRefresh) {
       this.queuedRefresh = false
+      this.pendingFocusCheck = false
       void this.refreshList()
+    } else if (this.pendingFocusCheck) {
+      void this.checkWorkspace({ force: true })
     }
   }
 
@@ -231,14 +238,17 @@ export class PanelController {
    */
   async checkWorkspace(options?: { force?: boolean }): Promise<void> {
     if (this.disposed) return
-    if (isPanelBusy(this.state)) {
-      // A forced check comes from a focus change: make sure the list is reloaded afterwards.
-      if (options?.force) this.queuedRefresh = true
+    if (isPanelBusy(this.state) || this.focusCheckInFlight) {
+      // The panel's own terminals fire workspace.changed while it works. Queue only the id check:
+      // queuing a reload here would open another terminal, fire another event, and never stop.
+      if (options?.force) this.pendingFocusCheck = true
       return
     }
     const at = this.now()
     if (!options?.force && at - this.lastFocusCheckAt < 2_000) return
     this.lastFocusCheckAt = at
+    this.pendingFocusCheck = false
+    this.focusCheckInFlight = true
     let response: SkillsResponse | undefined
     try {
       response = (await this.bridge.plugin.request('skills.target', undefined, {
@@ -246,11 +256,17 @@ export class PanelController {
         timeoutMs: 20_000
       })) as SkillsResponse
     } catch {
-      return
+      response = undefined
+    } finally {
+      this.focusCheckInFlight = false
     }
-    if (this.signal.aborted || this.disposed) return
-    const focusedId = response?.target?.workspaceId ?? null
-    if (focusedId !== this.listWorkspaceId) void this.refreshList()
+    if (this.signal.aborted || this.disposed || !response) return
+    const focusedId = response.target?.workspaceId ?? null
+    if (focusedId !== this.listWorkspaceId) {
+      void this.refreshList()
+    } else if (this.pendingFocusCheck) {
+      void this.checkWorkspace({ force: true })
+    }
   }
 
   /** A change came back for a workspace other than the listed one: reload and say so. */
