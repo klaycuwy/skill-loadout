@@ -21,6 +21,8 @@ export type RunOptions = {
   pollIntervalMs?: number
   queue?: SerialQueue
   log?: (message: string) => void
+  /** Waits before each retry of a call that could not reach the server; tests pass short ones. */
+  connectRetryDelaysMs?: readonly number[]
 }
 
 export type RemoteOutput = {
@@ -40,6 +42,38 @@ const READ_LIMIT = '2000'
 const CREATE_TIMEOUT_MS = 30_000
 const READ_TIMEOUT_MS = 15_000
 const CLOSE_TIMEOUT_MS = 15_000
+/** A slow relayed link (hundreds of ms per round trip) sometimes fails the CLI's connect. */
+const CONNECT_RETRY_DELAYS_MS = [1_500, 3_000, 5_000]
+
+function isConnectFailure(err: unknown): boolean {
+  return err instanceof SkillSyncError && err.code === 'remote_runtime_unavailable'
+}
+
+/**
+ * Retries a CLI call that failed because the local `orca` could not connect to the server.
+ * Such a call never reached the server, so running it again cannot do anything twice.
+ */
+export function withConnectRetry(
+  cli: OrcaCli,
+  signal?: AbortSignal,
+  delaysMs: readonly number[] = CONNECT_RETRY_DELAYS_MS,
+  log?: (message: string) => void
+): OrcaCli {
+  return {
+    async call(args, callOptions) {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await cli.call(args, callOptions)
+        } catch (err) {
+          if (!isConnectFailure(err) || attempt >= delaysMs.length || signal?.aborted) throw err
+          log?.(`orca ${args.slice(0, 2).join(' ')}: server unreachable, retry ${attempt + 1}/${delaysMs.length}`)
+          await sleep(delaysMs[attempt], signal)
+          if (signal?.aborted) throw cancelledError()
+        }
+      }
+    }
+  }
+}
 
 /** Runs tasks one at a time. A task whose signal aborts while it waits is never started. */
 export function createSerialQueue(): SerialQueue {
@@ -146,7 +180,8 @@ async function runNow(
   shellCommand: string,
   options: RunOptions
 ): Promise<RemoteOutput> {
-  const { cli, signal, timeoutMs } = options
+  const { signal, timeoutMs } = options
+  const cli = withConnectRetry(options.cli, signal, options.connectRetryDelaysMs, options.log)
   const nonce = options.nonce ?? createNonce()
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
   const environmentArgs = target.environment ? ['--environment', target.environment] : []
@@ -158,7 +193,7 @@ async function runNow(
     target,
     environmentArgs,
     withSentinel(shellCommand, nonce),
-    options
+    { ...options, cli }
   )
 
   let lines: string[] = []

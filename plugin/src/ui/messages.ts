@@ -313,6 +313,13 @@ export function formatSkillError(error: SkillError): FormattedError {
         showDetails: true,
         detailsText: error.output || `${error.code}: ${error.message}`
       }
+    case 'remote_runtime_unavailable':
+      return {
+        title: '暂时连不上服务器',
+        message: '本机的 orca 命令连不上服务器，已自动重试 3 次。通常是网络走了中转、太慢，稍后点「刷新」再试。',
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
     case 'WORKSPACE_CHANGED':
       return {
         title: '工作区已切换',

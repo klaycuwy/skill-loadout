@@ -194,3 +194,50 @@ test('a command without a trailing newline still completes', async () => {
   })
   assert.equal(output.exitCode, 3)
 })
+
+test('a call that could not reach the server is retried; other failures are not', async () => {
+  const { SkillSyncError } = await import('./errors')
+  const { withConnectRetry } = await import('./remote')
+  let calls = 0
+  const flaky = withConnectRetry(
+    {
+      async call() {
+        calls += 1
+        if (calls < 3) throw new SkillSyncError('remote_runtime_unavailable', 'host did not answer')
+        return { ok: true }
+      }
+    },
+    undefined,
+    [1, 1, 1]
+  )
+  assert.deepEqual(await flaky.call(['terminal', 'create'], { timeoutMs: 10 }), { ok: true })
+  assert.equal(calls, 3)
+
+  let downCalls = 0
+  const down = withConnectRetry(
+    {
+      async call() {
+        downCalls += 1
+        throw new SkillSyncError('remote_runtime_unavailable', 'host did not answer')
+      }
+    },
+    undefined,
+    [1, 1]
+  )
+  assert.equal(await codeOf(down.call(['terminal', 'create'], { timeoutMs: 10 })), 'remote_runtime_unavailable')
+  assert.equal(downCalls, 3)
+
+  let otherCalls = 0
+  const other = withConnectRetry(
+    {
+      async call() {
+        otherCalls += 1
+        throw new SkillSyncError('orca_cli_failed', 'refused')
+      }
+    },
+    undefined,
+    [1, 1]
+  )
+  assert.equal(await codeOf(other.call(['terminal', 'create'], { timeoutMs: 10 })), 'orca_cli_failed')
+  assert.equal(otherCalls, 1)
+})
