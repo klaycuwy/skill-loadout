@@ -98,8 +98,8 @@ function renderDoctorBanner(
   if (doctor.healthy && doctor.issues.length === 0) {
     const body =
       doctor.fixed.length > 0
-        ? `已自动修复 ${doctor.fixed.length} 项问题，当前工作区状态正常。`
-        : '当前工作区的 Skill 链接状态正常，没有发现问题。'
+        ? `已自动修复 ${doctor.fixed.length} 项问题，当前 Workspace 状态正常。`
+        : '当前 Workspace 的 Skill 链接状态正常，没有发现问题。'
     return `<section class="callout callout--success" role="status">
       <div class="callout-header">
         <div class="callout-title">体检通过</div>
@@ -507,7 +507,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
 
   const targetRow = state.target
     ? `<div class="target-row">
-        <span class="target-label">工作区：</span><span class="target-name" title="${escapeHtml(state.target.name || '未命名工作区')}">${escapeHtml(state.target.name || '未命名工作区')}</span>
+        <span class="target-label">Workspace：</span><span class="target-name" title="${escapeHtml(state.target.name || '未命名 Workspace')}">${escapeHtml(state.target.name || '未命名 Workspace')}</span>
         <span class="location-chip location-chip--${state.target.location === 'local' ? 'local' : 'remote'}"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(formatTargetLine(state.target))}</span>
       </div>`
     : ''

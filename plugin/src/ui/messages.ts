@@ -75,8 +75,8 @@ export const GLOBAL_SWITCH_LABEL = '设为全局（服务器上所有项目都�
 export const GLOBAL_INSTALLED_TEXT = '已安装到服务器所有项目、所有 Agent'
 export const PANEL_TITLE = 'Loadout'
 export const SECTION_GLOBAL = '全局 · 所有项目'
-export const SECTION_WORKSPACE = '本工作区'
-export const WORKSPACE_SECTION_TIP = '只在当前工作区生效，可按 Agent 单独开关'
+export const SECTION_WORKSPACE = '本 Workspace'
+export const WORKSPACE_SECTION_TIP = '只在当前 Workspace 生效，可按 Agent 单独开关'
 export const GLOBAL_DISABLE_CONFIRM =
   '取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。'
 
@@ -250,7 +250,7 @@ export function summarizeMissingEntry(
   if (broken.length > 0) parts.push(`${broken.join('、')} 存在失效链接`)
   if (linked.length > 0) parts.push(`${linked.join('、')} 仍有链接`)
   if (conflicts.length > 0) parts.push(`${conflicts.join('、')} 有同名文件冲突（不会删除）`)
-  return parts.join('；') || '仅工作区记录中残留'
+  return parts.join('；') || '仅 Workspace 记录中残留'
 }
 
 export function formatToggleConflict(
@@ -358,14 +358,14 @@ export function formatSkillError(error: SkillError): FormattedError {
       }
     case 'no_focused_workspace':
       return {
-        title: '未选中工作区',
-        message: '请先在 Orca 中打开或选中一个工作区，然后再点「刷新」。',
+        title: '未选中 Workspace',
+        message: '请先在 Orca 中打开或选中一个 Workspace，然后再点「刷新」。',
         showDetails: false
       }
     case 'workspace_path_unknown':
       return {
-        title: '找不到工作区的文件夹',
-        message: '服务器没有告诉我这个工作区在哪个文件夹。如果是刚建好的工作区，稍等几秒再点「刷新」。',
+        title: '找不到 Workspace 的文件夹',
+        message: '服务器没有告诉我这个 Workspace 在哪个文件夹。如果是刚建好的 Workspace，稍等几秒再点「刷新」。',
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -399,8 +399,8 @@ export function formatSkillError(error: SkillError): FormattedError {
       }
     case 'unsupported_workspace':
       return {
-        title: `不支持的工作区 (${error.code})`,
-        message: `Loadout 仅支持 Linux 或 macOS 服务器（或本机）工作区。${error.message}`,
+        title: `不支持的 Workspace (${error.code})`,
+        message: `Loadout 仅支持 Linux 或 macOS 服务器（或本机）Workspace。${error.message}`,
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -434,8 +434,8 @@ export function formatSkillError(error: SkillError): FormattedError {
       }
     case 'WORKSPACE_CHANGED':
       return {
-        title: '工作区已切换',
-        message: '列表已刷新为当前工作区，刚才的操作没有执行，请再点一次。',
+        title: 'Workspace 已切换',
+        message: '列表已刷新为当前 Workspace，刚才的操作没有执行，请再点一次。',
         showDetails: false
       }
     case 'SKILL_IS_GLOBAL':
@@ -582,8 +582,8 @@ export function formatRemoveConfirm(name: string, result: RemoveResult): string 
     (w) => w.action === 'would_disable' || w.action === 'disabled' || w.present
   )
   if (affected.length === 0) {
-    return `删除 ${name}？当前没有工作区启用它，将移到服务器的回收目录 ~/.orca-skill-library/.trash/。`
+    return `删除 ${name}？当前没有 Workspace 启用它，将移到服务器的回收目录 ~/.orca-skill-library/.trash/。`
   }
   const names = affected.map((w) => folderNameOf(w.path))
-  return `删除 ${name}？它会从 ${affected.length} 个工作区中移除（${names.join('、')}），并移到服务器的回收目录 ~/.orca-skill-library/.trash/。`
+  return `删除 ${name}？它会从 ${affected.length} 个 Workspace 中移除（${names.join('、')}），并移到服务器的回收目录 ~/.orca-skill-library/.trash/。`
 }

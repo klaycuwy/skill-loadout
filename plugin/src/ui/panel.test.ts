@@ -242,7 +242,7 @@ test('pure helpers: computeNextAgents, parseTagInput, collectTagCounts, and form
       trashedTo: null,
       errors: []
     }),
-    /删除 alpha？它会从 1 个工作区中移除（proj-a）/
+    /删除 alpha？它会从 1 个 Workspace 中移除（proj-a）/
   )
 })
 
@@ -306,7 +306,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assertCleanHtml(html)
   assert.ok(html.includes('<h1 class="panel-title">Loadout</h1>'))
   assert.ok(!html.includes('技能装配'))
-  assert.ok(html.includes('<span class="target-label">工作区：</span>'))
+  assert.ok(html.includes('<span class="target-label">Workspace：</span>'))
   assert.ok(!html.includes('Skill 同步'))
   assert.ok(html.includes('data-action="refresh" title="刷新" aria-label="刷新"'))
   assert.ok(html.includes('data-action="doctor" title="体检" aria-label="体检"'))
@@ -327,7 +327,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assert.match(PANEL_STYLES, /\.card-actions\s*\{[^}]*opacity:\s*0;/)
   assert.match(PANEL_STYLES, /\.skill-card--open \.card-actions\s*\{[^}]*opacity:\s*1/)
   // Only workspace skills here: one section, no global section header
-  assert.ok(html.includes('<span>本工作区</span>'))
+  assert.ok(html.includes('<span>本 Workspace</span>'))
   assert.ok(!html.includes('<span>全局 · 所有项目</span>'))
   // Tooltips on agent buttons and all-agents icon button
   assert.ok(html.includes('title="Claude：已安装，点击移除"'))
@@ -621,7 +621,7 @@ test('renders global skills in their own neutral section, with globalLinks warni
   // Scope is shown by a section header (tooltip explains it), not by a coloured badge per card
   assert.ok(html.includes('class="section-label" title="已安装到服务器所有项目、所有 Agent"'))
   assert.ok(html.includes('<span>全局 · 所有项目</span>'))
-  assert.ok(!html.includes('<span>本工作区</span>'))
+  assert.ok(!html.includes('<span>本 Workspace</span>'))
   assert.ok(!html.includes('global-badge'))
   assert.ok(!html.includes('>已安装到服务器所有项目、所有 Agent<'))
   // The global globe is never drawn in the accent colour
@@ -925,7 +925,7 @@ test('empty library and known error codes render Chinese messages and expandable
   emptyCtrl.dispose()
 
   const cases = [
-    { code: 'no_focused_workspace', message: 'No workspace.', expected: /请先在 Orca 中打开或选中一个工作区/ },
+    { code: 'no_focused_workspace', message: 'No workspace.', expected: /请先在 Orca 中打开或选中一个 Workspace/ },
     { code: 'server_cli_not_installed', message: 'missing', expected: /docs\/INSTALL\.md/ },
     { code: 'environment_ambiguous', message: 'Several (srv-a, srv-b).', expected: /srv-a, srv-b.*Server environment/ },
     { code: 'environment_not_found', message: 'None', expected: /Server environment/ },
@@ -1356,7 +1356,7 @@ test('delete flow runs dry-run preview, cancels or confirms, and refreshes', asy
   assert.deepEqual(removeCalls, [{ name: 'alpha', dryRun: true }])
   assert.ok(
     renderPanelHtml(controller.getState(), TEST_ASSETS).includes(
-      '删除 alpha？它会从 2 个工作区中移除（proj-a、proj-b）'
+      '删除 alpha？它会从 2 个 Workspace 中移除（proj-a、proj-b）'
     )
   )
 
