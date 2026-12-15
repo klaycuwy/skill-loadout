@@ -1,6 +1,7 @@
 // Builds the `orca-skill` shell command, runs it in the workspace and decodes its framed reply
 // (docs/cli-protocol.md, "--frame <nonce>").
 
+import { gunzipSync } from 'node:zlib'
 import { SkillSyncError } from './errors'
 import { outputTail, runInWorkspace, type RemoteTarget, type RunOptions } from './remote'
 import { AGENT_IDS, type AgentId, type OrcaSkillResult } from './protocol'
@@ -129,7 +130,7 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
     }
     words.push('--agents', quoteValue(validated.join(',')))
   }
-  words.push('--workspace', quoteValue(options.workspacePath), '--frame', quoteValue(options.nonce))
+  words.push('--workspace', quoteValue(options.workspacePath), '--frame', quoteValue(options.nonce), '--gzip')
   if (options.libraryPath) words.push('--library', quoteValue(options.libraryPath))
   if (command.subcommand === 'enable' || command.subcommand === 'disable') {
     words.push('--', ...validateSkillNames(command.names).map(quoteValue))
@@ -172,7 +173,10 @@ export function parseFrame(lines: readonly string[], nonce: string): Frame {
     .join('')
   let payload: unknown
   try {
-    payload = JSON.parse(Buffer.from(base64, 'base64').toString('utf8'))
+    const body = Buffer.from(base64, 'base64')
+    // `--gzip` replies start with the gzip magic bytes; plain JSON never does.
+    const json = body[0] === 0x1f && body[1] === 0x8b ? gunzipSync(body) : body
+    payload = JSON.parse(json.toString('utf8'))
   } catch {
     payload = null
   }

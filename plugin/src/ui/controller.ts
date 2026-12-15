@@ -211,8 +211,15 @@ export class PanelController {
   /** Shows `target` at once, from the cache when it has been listed before, then reloads it. */
   private showWorkspace(target: TargetInfo): void {
     this.listWorkspaceId = target.workspaceId
+    // The quick focus check names the workspace but not its server; until the list arrives, keep
+    // the server already known for a workspace in the same place, instead of showing "未指定".
+    const known = this.state.target
+    const shown =
+      !target.environmentName && known?.environmentName && known.location === target.location
+        ? { ...target, environment: known.environment, environmentName: known.environmentName }
+        : target
     this.patchState({
-      target,
+      target: shown,
       list: this.listCache.get(target.workspaceId) ?? null,
       error: null,
       doctor: null,

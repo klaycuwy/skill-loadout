@@ -1421,3 +1421,36 @@ test('categoryColorIndex: numbered categories get their own fixed colour, stable
   assert.equal(new Set(indexes).size, 4)
   assert.equal(categoryColorIndex('自定义'), categoryColorIndex('自定义'))
 })
+
+test('switching workspaces keeps the known server name while the new list loads', async () => {
+  const other: TargetInfo = { ...remoteTarget, workspaceId: 'r::/srv/ppt-master', name: 'main', path: '/srv/ppt-master' }
+  let focused = remoteTarget
+  let releaseList: (() => void) | undefined
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': async () => {
+        listCalls += 1
+        if (listCalls > 1) await new Promise<void>((resolve) => { releaseList = resolve })
+        return { ok: true, target: focused, result: makeList() }
+      },
+      // The quick check answers with the id only, no server.
+      'skills.target': () => ({ ok: true, target: { ...focused, environment: null, environmentName: null } })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  for (let i = 0; i < 6; i += 1) await flushMicrotasks()
+  assert.equal(controller.getState().target?.environmentName, remoteTarget.environmentName)
+
+  focused = other
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'main', terminals: [] } })
+  for (let i = 0; i < 6; i += 1) await flushMicrotasks()
+  try {
+    assert.equal(controller.getState().target?.workspaceId, other.workspaceId)
+    assert.equal(controller.getState().target?.environmentName, remoteTarget.environmentName)
+  } finally {
+    releaseList?.()
+    controller.dispose()
+  }
+})
