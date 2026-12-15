@@ -66,6 +66,7 @@ import {
   getSkillSections,
   isCategoryGlobal,
   isPanelBusy,
+  isSectionCollapsed,
   type PanelState,
   type SectionId
 } from './state'
@@ -566,7 +567,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
       const renderGroup = (id: SectionId, label: string, icon: string, tip: string): string => {
         const skills = sections[id]
         if (skills.length === 0) return ''
-        const open = !state.collapsedSections[id]
+        const open = !isSectionCollapsed(state, id)
         // Folding is local to the panel, so the header stays usable while a change runs.
         return `<section class="skill-section${open ? '' : ' skill-section--collapsed'}" aria-label="${escapeHtml(label)}">
             <h2 class="section-heading"><button type="button" class="section-label" data-action="toggle-section" data-section="${id}" aria-expanded="${open}" title="${escapeHtml(tip)}"><span class="section-chevron">${iconChevronRight(12)}</span>${icon}<span>${escapeHtml(label)}</span><span class="section-count">${skills.length}</span></button></h2>

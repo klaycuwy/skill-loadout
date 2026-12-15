@@ -34,6 +34,12 @@ export const DEFAULT_COLLAPSED_SECTIONS: Record<SectionId, boolean> = {
   enabled: false,
   disabled: false
 }
+/** Inside a specific category filter, every section starts expanded. */
+export const ALL_EXPANDED_SECTIONS: Record<SectionId, boolean> = {
+  global: false,
+  enabled: false,
+  disabled: false
+}
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 
 export type PendingAction =
@@ -91,6 +97,8 @@ export type PanelState = {
   updateBusy: boolean
   updateState: PluginUpdateUiState
   collapsedSections: Record<SectionId, boolean>
+  /** Transient fold state while viewing a specific category; resets to all-expanded on switch. */
+  categoryCollapsedSections: Record<SectionId, boolean>
   /** Saved display order of categories; categories not listed here follow in default order. */
   categoryOrder: string[]
   /** Right-click context menu for a category card. */
@@ -126,6 +134,7 @@ export function createInitialState(): PanelState {
     updateBusy: false,
     updateState: { kind: 'idle' },
     collapsedSections: { ...DEFAULT_COLLAPSED_SECTIONS },
+    categoryCollapsedSections: { ...ALL_EXPANDED_SECTIONS },
     categoryOrder: [],
     categoryMenu: null,
     renamingCategory: null,
@@ -281,6 +290,12 @@ export function parseCollapsedSections(stored: unknown): Record<SectionId, boole
   return result
 }
 
+export function isSectionCollapsed(state: PanelState, id: SectionId): boolean {
+  return state.selectedTag === null
+    ? state.collapsedSections[id]
+    : state.categoryCollapsedSections[id]
+}
+
 export function getSkillActiveAgents(skill: SkillItem): AgentId[] {
   if (skill.global === true) return []
   return skill.agents ?? (skill.enabled ? [...AGENT_IDS] : [])
@@ -328,7 +343,8 @@ export function selectCategory(state: PanelState, tag: string | null): PanelStat
     ...state,
     selectedTag: tag,
     pendingGlobalConfirm: null,
-    categoryMenu: null
+    categoryMenu: null,
+    ...(state.selectedTag !== tag ? { categoryCollapsedSections: { ...ALL_EXPANDED_SECTIONS } } : {})
   }
 }
 

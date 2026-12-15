@@ -240,8 +240,16 @@ export class PanelController {
     }
   }
 
-  /** Folds or unfolds a list section; remembered for every workspace. Allowed while busy. */
+  /** Folds or unfolds a list section. Remembered in the "全部" view; transient inside a category. */
   toggleSection(id: SectionId): void {
+    if (this.state.selectedTag !== null) {
+      const categoryCollapsedSections = {
+        ...this.state.categoryCollapsedSections,
+        [id]: !this.state.categoryCollapsedSections[id]
+      }
+      this.patchState({ categoryCollapsedSections })
+      return
+    }
     const collapsedSections = { ...this.state.collapsedSections, [id]: !this.state.collapsedSections[id] }
     this.patchState({ collapsedSections })
     void this.bridge.storage?.set(COLLAPSED_SECTIONS_STORAGE_KEY, collapsedSections).catch(() => undefined)

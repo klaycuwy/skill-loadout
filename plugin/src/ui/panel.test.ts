@@ -1892,3 +1892,51 @@ test('right-click context menu opens inline rename and renames global category c
   assert.ok(!(bridge.stored.get(CATEGORY_ORDER_STORAGE_KEY) as string[]).includes('00 通用辅助'))
   controller.dispose()
 })
+
+test('selecting a category always starts with all sections expanded without altering the All-view fold state', async () => {
+  const list = makeListResultFixture(
+    '/srv/w',
+    LIB,
+    [
+      makeSkillFixture('/srv/w', LIB, 'g1', { tags: ['通用辅助'], global: true }),
+      makeSkillFixture('/srv/w', LIB, 'off1', { tags: ['网页与界面'], agents: [] })
+    ],
+    { globalCategories: ['通用辅助'] }
+  )
+  const bridge = createMockBridge({
+    requests: { 'skills.list': () => ({ ok: true, target: remoteTarget, result: list }) }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  // In "全部", global is collapsed by default; user also collapses disabled.
+  controller.toggleSection('disabled')
+  let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(!html.includes('data-skill="g1"'))
+  assert.ok(!html.includes('data-skill="off1"'))
+
+  // Selecting a category expands its sections automatically.
+  controller.selectCategory('网页与界面')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-skill="off1"'))
+  assert.ok(html.includes('data-section="disabled" aria-expanded="true"'))
+
+  // Folding inside a category is transient and does not touch the saved "全部" state.
+  controller.toggleSection('disabled')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(!html.includes('data-skill="off1"'))
+
+  // Selecting the global category also starts expanded.
+  controller.selectCategory('通用辅助')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-skill="g1"'))
+  assert.ok(html.includes('data-section="global" aria-expanded="true"'))
+
+  // Returning to "全部" restores the saved fold state.
+  controller.selectCategory(null)
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(!html.includes('data-skill="g1"'))
+  assert.ok(!html.includes('data-skill="off1"'))
+  controller.dispose()
+})
