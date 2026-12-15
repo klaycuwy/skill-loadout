@@ -141,7 +141,11 @@ export class PanelController {
       if (nextKey !== this.knownWorkspaceKey) {
         this.knownWorkspaceKey = nextKey
         void this.refreshList()
+        return
       }
+      // Same key is not proof of the same workspace: a name fallback ("name:main") is shared by
+      // every repo's main worktree. Ask the worker for the real focused id.
+      void this.checkWorkspace({ force: true })
     })
     this.disposables.push(sub)
 
@@ -225,10 +229,15 @@ export class PanelController {
    * shown. Called when the panel becomes visible or the window regains focus, in case a
    * `workspace.changed` event never reached the panel.
    */
-  async checkWorkspace(): Promise<void> {
-    if (this.disposed || isPanelBusy(this.state)) return
+  async checkWorkspace(options?: { force?: boolean }): Promise<void> {
+    if (this.disposed) return
+    if (isPanelBusy(this.state)) {
+      // A forced check comes from a focus change: make sure the list is reloaded afterwards.
+      if (options?.force) this.queuedRefresh = true
+      return
+    }
     const at = this.now()
-    if (at - this.lastFocusCheckAt < 2_000) return
+    if (!options?.force && at - this.lastFocusCheckAt < 2_000) return
     this.lastFocusCheckAt = at
     let response: SkillsResponse | undefined
     try {

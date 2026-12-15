@@ -53,10 +53,14 @@ const recheck = () => {
 }
 document.addEventListener('visibilitychange', recheck)
 window.addEventListener('focus', recheck)
+// Clicking a workspace in Orca's sidebar never focuses this frame, so also re-check when the
+// pointer comes back into the panel (throttled in checkWorkspace).
+document.documentElement.addEventListener('pointerenter', recheck)
 
 window.addEventListener('beforeunload', () => {
   document.removeEventListener('visibilitychange', recheck)
   window.removeEventListener('focus', recheck)
+  document.documentElement.removeEventListener('pointerenter', recheck)
   themeSub.dispose()
   unmount()
   controller.dispose()

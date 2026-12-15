@@ -951,6 +951,35 @@ test('workspace.changed without workspaceId still refreshes when the name change
   controller.dispose()
 })
 
+test('workspace.changed with the same name still reloads when the focused workspace differs', async () => {
+  // Every repo's main worktree is called "main", so the name fallback cannot tell them apart.
+  const other: TargetInfo = { ...remoteTarget, workspaceId: 'r::/srv/ppt-master', name: 'main', path: '/srv/ppt-master' }
+  let focused = remoteTarget
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: focused, result: makeList() }
+      },
+      'skills.target': () => ({ ok: true, target: focused })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'main', terminals: [] } })
+  await flushMicrotasks()
+  assert.equal(listCalls, 1)
+
+  focused = other
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'main', terminals: [] } })
+  await flushMicrotasks()
+  assert.equal(listCalls, 2)
+  assert.equal(controller.getState().target?.workspaceId, other.workspaceId)
+  controller.dispose()
+})
+
 test('a toggle on a stale list is refused, the list reloads and nothing is applied', async () => {
   const other: TargetInfo = { ...remoteTarget, workspaceId: 'r::/srv/ppt-master', name: 'ppt-master', path: '/srv/ppt-master' }
   let focused = remoteTarget
