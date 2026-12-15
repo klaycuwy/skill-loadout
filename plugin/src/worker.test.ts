@@ -87,7 +87,7 @@ test('skills.list sends the documented argument arrays and returns the decoded J
     ['environment', 'list', '--json'],
     ['terminal', 'create', ...env, '--worktree', `id:${ID}`, '--title', 'skill-sync', '--command', command, '--json'],
     ['terminal', 'read', ...env, '--terminal', 'term_1', '--cursor', '0', '--limit', '2000', '--json'],
-    ['terminal', 'close', ...env, '--terminal', 'term_1', '--json']
+    ['terminal', 'close', ...env, '--terminal', 'term_1', '--tab', '--json']
   ])
   assert.deepEqual(worker.refusals, [])
 })

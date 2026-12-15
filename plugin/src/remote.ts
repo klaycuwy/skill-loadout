@@ -261,8 +261,10 @@ async function runNow(
     throw err
   } finally {
     // Not awaited: the answer is already in hand, and closing costs one more CLI process.
+    // `--tab` removes the whole tab: closing only the pane leaves an empty tab on a paired client,
+    // which then keeps trying to reconnect to the terminal that is gone.
     void cli
-      .call(['terminal', 'close', ...environmentArgs, '--terminal', handle], {
+      .call(['terminal', 'close', ...environmentArgs, '--terminal', handle, '--tab'], {
         timeoutMs: CLOSE_TIMEOUT_MS
       })
       .catch((err: unknown) => {
