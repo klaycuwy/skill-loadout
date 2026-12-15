@@ -22,6 +22,16 @@ import {
 } from './messages'
 
 export const UPDATE_CHECK_STORAGE_KEY = 'skill-sync.updateCheck'
+export const COLLAPSED_SECTIONS_STORAGE_KEY = 'skill-sync.collapsedSections'
+
+export type SectionId = 'global' | 'enabled' | 'disabled'
+export const SECTION_IDS: readonly SectionId[] = ['global', 'enabled', 'disabled']
+/** Global skills have nothing to switch per workspace, so their section starts folded. */
+export const DEFAULT_COLLAPSED_SECTIONS: Record<SectionId, boolean> = {
+  global: true,
+  enabled: false,
+  disabled: false
+}
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 
 export type PendingAction =
@@ -77,6 +87,13 @@ export type PanelState = {
   updateChecking: boolean
   updateBusy: boolean
   updateState: PluginUpdateUiState
+  collapsedSections: Record<SectionId, boolean>
+  /**
+   * Skills switched since the last refresh or workspace switch, with the on/off state they were
+   * listed under before. They keep that section until then, so a row does not jump under the
+   * pointer while it is being toggled.
+   */
+  stickySections: Record<string, boolean>
 }
 
 export function createInitialState(): PanelState {
@@ -98,7 +115,9 @@ export function createInitialState(): PanelState {
     updateCheck: null,
     updateChecking: false,
     updateBusy: false,
-    updateState: { kind: 'idle' }
+    updateState: { kind: 'idle' },
+    collapsedSections: { ...DEFAULT_COLLAPSED_SECTIONS },
+    stickySections: {}
   }
 }
 
@@ -119,14 +138,38 @@ export function getCategorySkillCount(list: ListResult | null, category: string)
   return list.skills.filter((s) => s.tags?.includes(category)).length
 }
 
+/** The skills of the selected category, split into the three list sections, each in library order. */
+export function getSkillSections(state: PanelState): Record<SectionId, SkillItem[]> {
+  const sections: Record<SectionId, SkillItem[]> = { global: [], enabled: [], disabled: [] }
+  if (!state.list) return sections
+  for (const skill of state.list.skills) {
+    if (state.selectedTag !== null && !skill.tags?.includes(state.selectedTag)) continue
+    if (skill.global === true) {
+      sections.global.push(skill)
+      continue
+    }
+    const on = state.stickySections[skill.name] ?? isSkillOn(skill)
+    sections[on ? 'enabled' : 'disabled'].push(skill)
+  }
+  return sections
+}
+
+/** Visible skills in display order: global, enabled, then not enabled. */
 export function getVisibleSkills(state: PanelState): SkillItem[] {
-  if (!state.list) return []
-  const skills =
-    state.selectedTag === null
-      ? state.list.skills
-      : state.list.skills.filter((s) => s.tags?.includes(state.selectedTag as string))
-  // Enabled first, each group in library order. Re-sorted on every change, toggles included.
-  return [...skills.filter(isSkillOn), ...skills.filter((s) => !isSkillOn(s))]
+  const sections = getSkillSections(state)
+  return [...sections.global, ...sections.enabled, ...sections.disabled]
+}
+
+/** Keeps only known section ids with boolean values; anything else falls back to the default. */
+export function parseCollapsedSections(stored: unknown): Record<SectionId, boolean> {
+  const result = { ...DEFAULT_COLLAPSED_SECTIONS }
+  if (stored && typeof stored === 'object') {
+    for (const id of SECTION_IDS) {
+      const value = (stored as Record<string, unknown>)[id]
+      if (typeof value === 'boolean') result[id] = value
+    }
+  }
+  return result
 }
 
 export function getSkillActiveAgents(skill: SkillItem): AgentId[] {

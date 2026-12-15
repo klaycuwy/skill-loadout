@@ -75,8 +75,10 @@ export const GLOBAL_SWITCH_LABEL = '设为全局（服务器上所有项目都�
 export const GLOBAL_INSTALLED_TEXT = '已安装到服务器所有项目、所有 Agent'
 export const PANEL_TITLE = 'Loadout'
 export const SECTION_GLOBAL = '全局 · 所有项目'
-export const SECTION_WORKSPACE = '本 Workspace'
-export const WORKSPACE_SECTION_TIP = '只在当前 Workspace 生效，可按 Agent 单独开关'
+export const SECTION_ENABLED = '本 Workspace · 已启用'
+export const SECTION_DISABLED = '本 Workspace · 未启用'
+export const ENABLED_SECTION_TIP = '当前 Workspace 里至少有一个 Agent 已打开'
+export const DISABLED_SECTION_TIP = '当前 Workspace 里还没有 Agent 打开；点亮 logo 即可启用'
 export const GLOBAL_DISABLE_CONFIRM =
   '取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。'
 

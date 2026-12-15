@@ -67,6 +67,18 @@ export function iconCheck(size = 13): string {
   return svg(size, '<path d="M20 6 9 17l-5-5"/>')
 }
 
+export function iconChevronRight(size = 12): string {
+  return svg(size, '<path d="m9 18 6-6-6-6"/>')
+}
+
+export function iconCircleDashed(size = 12): string {
+  return svg(size, '<path d="M10.1 2.18a9.93 9.93 0 0 1 3.8 0"/><path d="M17.6 3.71a9.95 9.95 0 0 1 2.69 2.7"/><path d="M21.82 10.1a9.93 9.93 0 0 1 0 3.8"/><path d="M20.29 17.6a9.95 9.95 0 0 1-2.7 2.69"/><path d="M13.9 21.82a9.94 9.94 0 0 1-3.8 0"/><path d="M6.4 20.29a9.95 9.95 0 0 1-2.69-2.7"/><path d="M2.18 13.9a9.93 9.93 0 0 1 0-3.8"/><path d="M3.71 6.4a9.95 9.95 0 0 1 2.7-2.69"/>')
+}
+
+export function iconCircleCheck(size = 12): string {
+  return svg(size, '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>')
+}
+
 export function iconPlus(size = 15): string {
   return svg(size, '<path d="M12 5v14"/><path d="M5 12h14"/>')
 }

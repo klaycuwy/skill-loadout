@@ -3,7 +3,9 @@ import type { PanelController } from './controller'
 import {
   iconAlertTriangle,
   iconBrand,
-  iconFolder,
+  iconChevronRight,
+  iconCircleCheck,
+  iconCircleDashed,
   iconMinus,
   iconCheck,
   iconClose,
@@ -43,10 +45,12 @@ import {
   formatUpdateTooltip,
   GLOBAL_DISABLE_CONFIRM,
   GLOBAL_INSTALLED_TEXT,
-  WORKSPACE_SECTION_TIP,
+  DISABLED_SECTION_TIP,
+  ENABLED_SECTION_TIP,
   PANEL_TITLE,
+  SECTION_DISABLED,
+  SECTION_ENABLED,
   SECTION_GLOBAL,
-  SECTION_WORKSPACE,
   summarizeGlobalLinks,
   summarizeMissingEntry,
   summarizeSkillStatus,
@@ -59,9 +63,10 @@ import {
   getResolvedAgents,
   getSkillActiveAgents,
   getTagCounts,
-  getVisibleSkills,
+  getSkillSections,
   isPanelBusy,
-  type PanelState
+  type PanelState,
+  type SectionId
 } from './state'
 import { PANEL_STYLES } from './styles'
 
@@ -499,7 +504,7 @@ function renderFooter(state: PanelState): string {
 export function renderPanelHtml(state: PanelState, assets: AgentAssets): string {
   const isBusy = isPanelBusy(state)
   const agents = getResolvedAgents(state.list)
-  const visibleSkills = getVisibleSkills(state)
+  const sections = getSkillSections(state)
 
   const headerSpinner = isBusy || state.revalidating
     ? `<span class="header-spinner" aria-label="正在同步">${iconSpinner(14)}</span>`
@@ -527,18 +532,20 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
         <button type="button" class="dialog-btn dialog-btn--primary empty-state-btn" data-action="open-install"${isBusy ? ' disabled' : ''}>${iconPlus(12)}从 GitHub 安装</button>
       </section>`
     } else {
-      const renderGroup = (skills: readonly SkillItem[], label: string, icon: string, tip: string): string =>
-        skills.length === 0
-          ? ''
-          : `<section class="skill-section" aria-label="${escapeHtml(label)}">
-              <h2 class="section-label" title="${escapeHtml(tip)}">${icon}<span>${escapeHtml(label)}</span><span class="section-count">${skills.length}</span></h2>
-              <div class="skill-list">${skills.map((skill) => renderSkillCard(skill, state, agents, assets, isBusy)).join('')}</div>
-            </section>`
-      const globalSkills = visibleSkills.filter((skill) => skill.global === true)
-      const workspaceSkills = visibleSkills.filter((skill) => skill.global !== true)
+      const renderGroup = (id: SectionId, label: string, icon: string, tip: string): string => {
+        const skills = sections[id]
+        if (skills.length === 0) return ''
+        const open = !state.collapsedSections[id]
+        // Folding is local to the panel, so the header stays usable while a change runs.
+        return `<section class="skill-section${open ? '' : ' skill-section--collapsed'}" aria-label="${escapeHtml(label)}">
+            <h2 class="section-heading"><button type="button" class="section-label" data-action="toggle-section" data-section="${id}" aria-expanded="${open}" title="${escapeHtml(tip)}"><span class="section-chevron">${iconChevronRight(12)}</span>${icon}<span>${escapeHtml(label)}</span><span class="section-count">${skills.length}</span></button></h2>
+            ${open ? `<div class="skill-list">${skills.map((skill) => renderSkillCard(skill, state, agents, assets, isBusy)).join('')}</div>` : ''}
+          </section>`
+      }
       bodyHtml = `${renderCategorySection(state, isBusy)}
-        ${renderGroup(globalSkills, SECTION_GLOBAL, iconGlobe(12), GLOBAL_INSTALLED_TEXT)}
-        ${renderGroup(workspaceSkills, SECTION_WORKSPACE, iconFolder(12), WORKSPACE_SECTION_TIP)}
+        ${renderGroup('global', SECTION_GLOBAL, iconGlobe(12), GLOBAL_INSTALLED_TEXT)}
+        ${renderGroup('enabled', SECTION_ENABLED, iconCircleCheck(12), ENABLED_SECTION_TIP)}
+        ${renderGroup('disabled', SECTION_DISABLED, iconCircleDashed(12), DISABLED_SECTION_TIP)}
         ${renderMissingSection(state, isBusy)}`
     }
   }
@@ -638,6 +645,11 @@ export function mountPanelView(
       case 'dismiss-doctor':
         controller.dismissDoctor()
         break
+      case 'toggle-section': {
+        const id = btn.dataset.section
+        if (id === 'global' || id === 'enabled' || id === 'disabled') controller.toggleSection(id)
+        break
+      }
       case 'select-tag': {
         const tag = btn.dataset.tag ?? ''
         controller.selectCategory(tag === '' ? null : tag)

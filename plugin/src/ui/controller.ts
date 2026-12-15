@@ -31,6 +31,10 @@ import {
   toggleGlobalConfirm,
   toggleInstallSelection,
   UPDATE_CHECK_STORAGE_KEY,
+  COLLAPSED_SECTIONS_STORAGE_KEY,
+  isSkillOn,
+  parseCollapsedSections,
+  type SectionId,
   updateTagInputState,
   validateTagEditorState,
   type PanelState
@@ -193,10 +197,27 @@ export class PanelController {
   }
 
   private async initialLoad(): Promise<void> {
-    await this.loadListCache()
+    await Promise.all([this.loadListCache(), this.loadCollapsedSections()])
     if (this.disposed) return
     this.ready = true
     await this.checkWorkspace({ force: true })
+  }
+
+  private async loadCollapsedSections(): Promise<void> {
+    if (!this.bridge.storage) return
+    try {
+      const stored = await this.bridge.storage.get(COLLAPSED_SECTIONS_STORAGE_KEY)
+      if (stored != null) this.patchState({ collapsedSections: parseCollapsedSections(stored) })
+    } catch {
+      // Unreadable: keep the defaults.
+    }
+  }
+
+  /** Folds or unfolds a list section; remembered for every workspace. Allowed while busy. */
+  toggleSection(id: SectionId): void {
+    const collapsedSections = { ...this.state.collapsedSections, [id]: !this.state.collapsedSections[id] }
+    this.patchState({ collapsedSections })
+    void this.bridge.storage?.set(COLLAPSED_SECTIONS_STORAGE_KEY, collapsedSections).catch(() => undefined)
   }
 
   private async loadListCache(): Promise<void> {
@@ -244,7 +265,8 @@ export class PanelController {
       skillNotices: {},
       editingTags: null,
       pendingDelete: null,
-      pendingGlobalConfirm: null
+      pendingGlobalConfirm: null,
+      stickySections: {}
     })
     void this.refreshList({ restart: true, background: true })
   }
@@ -313,6 +335,8 @@ export class PanelController {
     this.queuedBackgroundRefresh = false
     const background = options?.background === true && this.state.list !== null
     this.patchState({
+      // A load the user asked for puts every skill back in its own section.
+      ...(background ? {} : { stickySections: {} }),
       pendingAction: background ? null : { kind: 'refresh' },
       revalidating: background,
       error: null,
@@ -478,8 +502,11 @@ export class PanelController {
   ): Promise<void> {
     if (isPanelBusy(this.state)) return
     const before = this.state.list?.skills.find((s) => s.name === name)
-    // Shown (and sorted) as on/off at once; put back below if the change fails.
+    // Shown as on/off at once; put back below if the change fails. The row stays in its section.
+    const sticky = this.state.stickySections
     this.patchState({
+      stickySections:
+        before && !(name in sticky) ? { ...sticky, [name]: isSkillOn(before) } : sticky,
       pendingAction: { kind: 'skillAgent', skill: name, agent: clickedAgent },
       error: null,
       list: withSkillAgents(this.state.list, name, nextAgents, nextAgents.length > 0)

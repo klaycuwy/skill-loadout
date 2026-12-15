@@ -693,15 +693,56 @@ button:focus-visible, input:focus-visible {
   gap: 6px;
 }
 
+.section-heading {
+  margin: 2px 0 0;
+  font: inherit;
+}
+
 .section-label {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 2px 2px 0;
+  width: 100%;
+  margin: 0;
+  padding: 4px 4px;
+  border: 0;
+  border-radius: var(--ss-radius-sm);
+  background: transparent;
+  font: inherit;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
+  text-align: left;
   color: var(--orca-muted-foreground);
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.section-label:hover {
+  color: var(--orca-foreground);
+  background: var(--ss-hover);
+}
+
+.section-label:focus-visible {
+  outline: 2px solid var(--orca-ring, #737373);
+  outline-offset: 1px;
+}
+
+.section-chevron {
+  display: inline-flex;
+  margin-right: -2px;
+  transition: transform 140ms ease;
+}
+
+.section-label[aria-expanded="true"] .section-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .section-label,
+  .section-chevron {
+    transition: none;
+  }
 }
 
 .section-count {

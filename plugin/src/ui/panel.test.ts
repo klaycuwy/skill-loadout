@@ -32,10 +32,12 @@ import { renderPanelHtml } from './render'
 import { PANEL_STYLES } from './styles'
 import {
   createInitialState,
+  getSkillSections,
   getVisibleSkills,
   selectCategory,
   toggleGlobalConfirm,
-  UPDATE_CHECK_STORAGE_KEY
+  UPDATE_CHECK_STORAGE_KEY,
+  COLLAPSED_SECTIONS_STORAGE_KEY
 } from './state'
 
 const TEST_ASSETS = AGENT_LOGOS
@@ -326,8 +328,9 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   // Edit/delete buttons are hidden at rest and shown on hover, focus, or while editing/confirming
   assert.match(PANEL_STYLES, /\.card-actions\s*\{[^}]*opacity:\s*0;/)
   assert.match(PANEL_STYLES, /\.skill-card--open \.card-actions\s*\{[^}]*opacity:\s*1/)
-  // Only workspace skills here: one section, no global section header
-  assert.ok(html.includes('<span>本 Workspace</span>'))
+  // Only workspace skills here: enabled and not-enabled sections, no global section header
+  assert.ok(html.includes('<span>本 Workspace · 已启用</span>'))
+  assert.ok(html.includes('<span>本 Workspace · 未启用</span>'))
   assert.ok(!html.includes('<span>全局 · 所有项目</span>'))
   // Tooltips on agent buttons and all-agents icon button
   assert.ok(html.includes('title="Claude：已安装，点击移除"'))
@@ -364,7 +367,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   localCtrl.dispose()
 })
 
-test('every view lists enabled skills first and re-sorts as soon as a toggle is clicked', async () => {
+test('skills are grouped global, enabled, not enabled; a toggled row keeps its section until a refresh', async () => {
   const server: Record<string, AgentId[]> = { alpha: [], beta: ['claude'], gamma: [], delta: [] }
   const bridge = createMockBridge({
     requests: {
@@ -389,18 +392,29 @@ test('every view lists enabled skills first and re-sorts as soon as a toggle is 
   controller.start()
   await flushMicrotasks()
   const names = () => getVisibleSkills(controller.getState()).map((s) => s.name)
-  // A global skill counts as on; each group keeps the library order.
-  assert.deepEqual(names(), ['beta', 'delta', 'alpha', 'gamma'])
+  const sections = () => {
+    const s = getSkillSections(controller.getState())
+    return { global: s.global.map((x) => x.name), enabled: s.enabled.map((x) => x.name), disabled: s.disabled.map((x) => x.name) }
+  }
+  // Global first, then enabled, then not enabled; each in library order.
+  assert.deepEqual(names(), ['delta', 'beta', 'alpha', 'gamma'])
 
-  // A toggle re-sorts at once, before the server answers.
+  // A toggle does not move the row: gamma stays under 未启用 while it is switched on.
   const toggled = controller.toggleSkillAgent('gamma', 'claude')
-  assert.deepEqual(names(), ['beta', 'gamma', 'delta', 'alpha'])
+  assert.deepEqual(sections(), { global: ['delta'], enabled: ['beta'], disabled: ['alpha', 'gamma'] })
   await toggled
-  assert.deepEqual(names(), ['beta', 'gamma', 'delta', 'alpha'])
+  assert.deepEqual(sections(), { global: ['delta'], enabled: ['beta'], disabled: ['alpha', 'gamma'] })
+  // Switching it off again keeps it there too, and so does switching beta off.
+  await controller.toggleSkillAgent('beta', 'claude')
+  assert.deepEqual(sections(), { global: ['delta'], enabled: ['beta'], disabled: ['alpha', 'gamma'] })
 
-  // A category view uses the same order.
+  // A refresh the user asks for puts each skill in its own section.
+  await controller.refreshList()
+  assert.deepEqual(sections(), { global: ['delta'], enabled: ['gamma'], disabled: ['alpha', 'beta'] })
+
+  // A category view uses the same sections (beta is off since the refresh).
   controller.selectCategory('t')
-  assert.deepEqual(names(), ['beta', 'alpha'])
+  assert.deepEqual(sections(), { global: [], enabled: [], disabled: ['alpha', 'beta'] })
   controller.dispose()
 })
 
@@ -617,11 +631,17 @@ test('renders global skills in their own neutral section, with globalLinks warni
   controller.start()
   await flushMicrotasks()
 
+  // The global section starts folded: header and count only.
+  const folded = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(folded.includes('data-action="toggle-section" data-section="global" aria-expanded="false"'))
+  assert.ok(!folded.includes('data-skill="global-clean"'))
+
+  controller.toggleSection('global')
   const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
   // Scope is shown by a section header (tooltip explains it), not by a coloured badge per card
-  assert.ok(html.includes('class="section-label" title="已安装到服务器所有项目、所有 Agent"'))
+  assert.ok(html.includes('aria-expanded="true" title="已安装到服务器所有项目、所有 Agent"'))
   assert.ok(html.includes('<span>全局 · 所有项目</span>'))
-  assert.ok(!html.includes('<span>本 Workspace</span>'))
+  assert.ok(!html.includes('<span>本 Workspace · 已启用</span>'))
   assert.ok(!html.includes('global-badge'))
   assert.ok(!html.includes('>已安装到服务器所有项目、所有 Agent<'))
   // The global globe is never drawn in the accent colour
@@ -1698,4 +1718,39 @@ test('install from GitHub: a failed check shows the error inside the box, and ed
   controller.closeInstall()
   assert.equal(controller.getState().install, null)
   controller.dispose()
+})
+
+test('section folding is remembered in plugin storage and restored on the next open', async () => {
+  const list = makeListResultFixture('/srv/w', LIB, [
+    makeSkillFixture('/srv/w', LIB, 'on-one', { agents: ['claude'] }),
+    makeSkillFixture('/srv/w', LIB, 'off-one', { agents: [] })
+  ])
+  const bridge = createMockBridge({
+    requests: { 'skills.list': () => ({ ok: true, target: remoteTarget, result: list }) }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  assert.deepEqual(controller.getState().collapsedSections, { global: true, enabled: false, disabled: false })
+
+  controller.toggleSection('disabled')
+  await flushMicrotasks()
+  const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-skill="on-one"'))
+  assert.ok(!html.includes('data-skill="off-one"'))
+  assert.ok(html.includes('data-section="disabled" aria-expanded="false"'))
+  assert.deepEqual(bridge.stored.get(COLLAPSED_SECTIONS_STORAGE_KEY), { global: true, enabled: false, disabled: true })
+  controller.dispose()
+
+  const reopened = new PanelController(
+    createMockBridge({
+      requests: { 'skills.list': () => ({ ok: true, target: remoteTarget, result: list }) },
+      storage: { [COLLAPSED_SECTIONS_STORAGE_KEY]: { global: false, enabled: true, disabled: 'x' } }
+    })
+  )
+  reopened.start()
+  await flushMicrotasks()
+  // Bad values fall back to the default.
+  assert.deepEqual(reopened.getState().collapsedSections, { global: false, enabled: true, disabled: false })
+  reopened.dispose()
 })
