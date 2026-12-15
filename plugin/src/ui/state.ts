@@ -105,6 +105,8 @@ export type PanelState = {
   categoryMenu: { tag: string; x: number; y: number } | null
   /** Inline rename state for a category card. */
   renamingCategory: { tag: string; input: string; error: string | null } | null
+  /** Skills whose description is temporarily expanded in the list. */
+  expandedSkills: string[]
   /**
    * Skills switched since the last refresh or workspace switch, with the on/off state they were
    * listed under before. They keep that section until then, so a row does not jump under the
@@ -138,6 +140,7 @@ export function createInitialState(): PanelState {
     categoryOrder: [],
     categoryMenu: null,
     renamingCategory: null,
+    expandedSkills: [],
     stickySections: {}
   }
 }

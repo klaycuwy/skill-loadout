@@ -889,7 +889,7 @@ button:focus-visible, input:focus-visible {
 .skill-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .skill-group {
@@ -901,8 +901,8 @@ button:focus-visible, input:focus-visible {
 .skill-card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 10px 9px 12px;
+  gap: 5px;
+  padding: 7px 10px 7px 12px;
   border-radius: var(--ss-radius);
   background: var(--orca-card);
   color: var(--orca-card-foreground, var(--orca-foreground));
@@ -932,13 +932,26 @@ button:focus-visible, input:focus-visible {
 }
 
 .skill-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.005em;
   color: var(--orca-card-foreground, var(--orca-foreground));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.skill-title--toggle {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.skill-title--toggle:hover {
+  color: var(--orca-primary);
 }
 
 
@@ -1093,23 +1106,13 @@ button:focus-visible, input:focus-visible {
   color: var(--orca-primary);
 }
 
-/* Row 2: description & hover actions */
-.skill-row-2 {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-}
-
+/* Expanded description & hover actions */
 .skill-desc {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--orca-muted-foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
 }
 
 .card-actions {
@@ -1117,18 +1120,22 @@ button:focus-visible, input:focus-visible {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  max-width: 0;
+  overflow: hidden;
   opacity: 0;
-  transition: opacity 140ms var(--ss-ease);
+  transition: opacity 140ms var(--ss-ease), max-width 140ms var(--ss-ease);
 }
 
 .skill-card:hover .card-actions,
 .skill-card:focus-within .card-actions,
 .skill-card--open .card-actions {
+  max-width: 56px;
   opacity: 1;
 }
 
 @media (hover: none) and (pointer: coarse) {
   .card-actions {
+    max-width: 56px;
     opacity: 1;
   }
 }

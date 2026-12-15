@@ -1940,3 +1940,35 @@ test('selecting a category always starts with all sections expanded without alte
   assert.ok(!html.includes('data-skill="off1"'))
   controller.dispose()
 })
+
+test('skill cards stay single-row by default and expand full description on title click', async () => {
+  const list = makeListResultFixture('/srv/w', LIB, [
+    makeSkillFixture('/srv/w', LIB, 'explain', {
+      description: 'Recursively deep-dive into a concept with examples.'
+    })
+  ])
+  const bridge = createMockBridge({
+    requests: { 'skills.list': () => ({ ok: true, target: remoteTarget, result: list }) }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(!html.includes('class="skill-desc"'))
+  assert.ok(
+    html.includes(
+      'data-action="toggle-skill-desc" data-skill="explain" title="Recursively deep-dive into a concept with examples." aria-expanded="false"'
+    )
+  )
+
+  controller.toggleSkillDescription('explain')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('<p class="skill-desc">Recursively deep-dive into a concept with examples.</p>'))
+  assert.ok(html.includes('aria-expanded="true"'))
+
+  controller.toggleSkillDescription('explain')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(!html.includes('class="skill-desc"'))
+  controller.dispose()
+})

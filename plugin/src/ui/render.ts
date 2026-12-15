@@ -374,14 +374,14 @@ function renderSkillCard(
   }
 
   const desc = skill.description?.replace(/\s+/g, ' ').trim() || ''
+  const isDescExpanded = Boolean(desc) && state.expandedSkills.includes(skill.name)
   const actionsHtml = renderCardActions(skill.name, isBusy)
 
-  let row2Html = ''
-  let actionsPlaced = false
-  if (desc) {
-    row2Html = `<div class="skill-row-2"><span class="skill-desc" title="${escapeHtml(desc)}">${escapeHtml(desc)}</span>${actionsHtml}</div>`
-    actionsPlaced = true
-  }
+  const titleHtml = desc
+    ? `<button type="button" class="skill-title skill-title--toggle" data-action="toggle-skill-desc" data-skill="${escapeHtml(skill.name)}" title="${escapeHtml(desc)}" aria-expanded="${isDescExpanded ? 'true' : 'false'}">${escapeHtml(title)}</button>`
+    : `<span class="skill-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>`
+
+  const descHtml = isDescExpanded ? `<p class="skill-desc">${escapeHtml(desc)}</p>` : ''
 
   const metaParts: string[] = []
   for (const tag of visibleTags) {
@@ -396,10 +396,10 @@ function renderSkillCard(
     )
   }
 
-  let row3Html = ''
-  if (metaParts.length > 0 || !actionsPlaced) {
-    row3Html = `<div class="skill-row-3"><div class="skill-meta">${metaParts.join('')}</div>${actionsPlaced ? '' : actionsHtml}</div>`
-  }
+  const row3Html =
+    metaParts.length > 0
+      ? `<div class="skill-row-3"><div class="skill-meta">${metaParts.join('')}</div></div>`
+      : ''
 
   let tagEditorHtml = ''
   if (isEditing && state.editingTags) {
@@ -438,11 +438,12 @@ function renderSkillCard(
     <article class="skill-card${isEditing || isConfirmingDelete ? ' skill-card--open' : ''}" data-skill="${escapeHtml(skill.name)}">
       <div class="skill-row-1">
         <div class="skill-title-wrap">
-          <span class="skill-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+          ${titleHtml}
         </div>
+        ${actionsHtml}
         ${row1Right}
       </div>
-      ${row2Html}
+      ${descHtml}
       ${row3Html}
       ${tagEditorHtml}
       ${deleteConfirmHtml}
@@ -757,6 +758,11 @@ export function mountPanelView(
       case 'toggle-all-agents': {
         const skill = btn.dataset.skill
         if (skill) void controller.toggleAllSkillAgents(skill)
+        break
+      }
+      case 'toggle-skill-desc': {
+        const skill = btn.dataset.skill
+        if (skill) controller.toggleSkillDescription(skill)
         break
       }
       case 'edit-tags': {

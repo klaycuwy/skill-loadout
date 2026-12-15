@@ -255,6 +255,15 @@ export class PanelController {
     void this.bridge.storage?.set(COLLAPSED_SECTIONS_STORAGE_KEY, collapsedSections).catch(() => undefined)
   }
 
+  /** Expands or collapses a skill's full description below its title row. */
+  toggleSkillDescription(name: string): void {
+    const current = this.state.expandedSkills
+    const expandedSkills = current.includes(name)
+      ? current.filter((n) => n !== name)
+      : [...current, name]
+    this.patchState({ expandedSkills })
+  }
+
   private async loadListCache(): Promise<void> {
     if (!this.bridge.storage) return
     try {
@@ -301,6 +310,7 @@ export class PanelController {
       editingTags: null,
       categoryMenu: null,
       renamingCategory: null,
+      expandedSkills: [],
       pendingDelete: null,
       pendingGlobalConfirm: null,
       stickySections: {}
@@ -863,6 +873,7 @@ export class PanelController {
       editingTags: null,
       categoryMenu: null,
       renamingCategory: null,
+      expandedSkills: [],
       pendingDelete: null,
       error: null
     })
