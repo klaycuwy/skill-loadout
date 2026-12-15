@@ -1,4 +1,4 @@
-// Crisp inline Lucide-style SVG icons used across the Skill Sync HTML panel.
+// Crisp inline Lucide-style SVG icons used across the Loadout HTML panel.
 
 function svg(size: number, body: string, className = 'icon'): string {
   return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`
@@ -102,4 +102,17 @@ export function iconAlertTriangle(size = 13): string {
 
 export function iconSpinner(size = 14): string {
   return `<span class="spinner" style="width:${size}px;height:${size}px" aria-hidden="true"></span>`
+}
+
+/** Loadout brand glyph: three fanned cards, the front one solid. Drawn in currentColor. */
+export function iconBrand(size = 14): string {
+  return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="9" width="12" height="12" rx="3" fill="currentColor" fill-opacity="0.4"/><rect x="6" y="6" width="12" height="12" rx="3" fill="currentColor" fill-opacity="0.65"/><rect x="9.5" y="3" width="12" height="12" rx="3" fill="currentColor"/></svg>`
+}
+
+export function iconMinus(size = 12): string {
+  return svg(size, '<path d="M6 12h12"/>')
+}
+
+export function iconFolder(size = 12): string {
+  return svg(size, '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>')
 }

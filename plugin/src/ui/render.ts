@@ -2,6 +2,9 @@ import { AGENT_IDS, type AgentDef, type AgentId, type DoctorResult, type SkillEr
 import type { PanelController } from './controller'
 import {
   iconAlertTriangle,
+  iconBrand,
+  iconFolder,
+  iconMinus,
   iconCheck,
   iconClose,
   iconDownload,
@@ -40,6 +43,11 @@ import {
   formatUpdateTooltip,
   GLOBAL_DISABLE_CONFIRM,
   GLOBAL_INSTALLED_TEXT,
+  PANEL_SUBTITLE,
+  WORKSPACE_SECTION_TIP,
+  PANEL_TITLE,
+  SECTION_GLOBAL,
+  SECTION_WORKSPACE,
   summarizeGlobalLinks,
   summarizeMissingEntry,
   summarizeSkillStatus,
@@ -207,8 +215,9 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
   if (tagCounts.length === 0 && state.selectedTag === null) return ''
 
   const globalSet = new Set(state.list?.globalCategories ?? [])
-  const allChip = `<div class="cat-chip${state.selectedTag === null ? ' cat-chip--active' : ''}">
-    <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="" aria-pressed="${state.selectedTag === null ? 'true' : 'false'}">全部</button>
+  const allActive = state.selectedTag === null
+  const allChip = `<div class="cat-chip${allActive ? ' cat-chip--active' : ''}">
+    <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="" aria-pressed="${allActive ? 'true' : 'false'}">${allActive ? `<span class="cat-check">${iconCheck(11)}</span>` : ''}全部</button>
   </div>`
 
   const tagChips = tagCounts
@@ -216,9 +225,9 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
       const active = state.selectedTag === tag
       const isGlobal = globalSet.has(tag)
       const globeTip = formatGlobalToggleTooltip(tag, isGlobal)
-      return `<div class="cat-chip cat-chip--has-globe cat-chip--colored cat-c${categoryColorIndex(tag)}${active ? ' cat-chip--active' : ''}">
+      return `<div class="cat-chip cat-chip--has-globe cat-c${categoryColorIndex(tag)}${active ? ' cat-chip--active' : ''}${isGlobal ? ' cat-chip--global' : ''}">
         <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="${escapeHtml(tag)}" aria-pressed="${active ? 'true' : 'false'}">
-          <span>${escapeHtml(tag)}</span><span class="cat-chip-count">· ${count}</span>
+          ${active ? `<span class="cat-check">${iconCheck(11)}</span>` : '<span class="cat-dot" aria-hidden="true"></span>'}<span class="cat-chip-name">${escapeHtml(tag)}</span><span class="cat-chip-count">${count}</span>
         </button>
         <button type="button" class="cat-globe-btn${isGlobal ? ' cat-globe-btn--global' : ''}" data-action="toggle-global" data-tag="${escapeHtml(tag)}" title="${escapeHtml(globeTip)}" aria-label="${escapeHtml(globeTip)}" aria-pressed="${isGlobal ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}>${iconGlobe(12, isGlobal)}</button>
       </div>`
@@ -307,10 +316,6 @@ function renderSkillCard(
       ? state.pendingAction.agent
       : null
 
-  const globalBadge = isGlobal
-    ? `<span class="global-badge" title="${GLOBAL_INSTALLED_TEXT}" aria-label="${GLOBAL_INSTALLED_TEXT}">${iconGlobe(12, true)}</span>`
-    : ''
-
   let row1Right = ''
   if (!isGlobal) {
     const agentButtons = agents
@@ -327,7 +332,8 @@ function renderSkillCard(
       .join('')
     const allTip = formatAllAgentsTooltip(allAgentsOn)
     const allPending = pendingAgent === 'all'
-    const allBtn = `<button type="button" class="all-agents-btn${allAgentsOn ? ' all-agents-btn--on' : ''}${allPending ? ' agent-btn--pending' : ''}" data-action="toggle-all-agents" data-skill="${escapeHtml(skill.name)}" title="${escapeHtml(allTip)}" aria-label="${escapeHtml(allTip)}" aria-pressed="${allAgentsOn ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}>${allPending ? iconSpinner(12) : iconLayers(13)}</button>`
+    const someAgentsOn = !allAgentsOn && activeAgents.length > 0
+    const allBtn = `<button type="button" class="all-agents-btn${allAgentsOn ? ' all-agents-btn--on' : ''}${someAgentsOn ? ' all-agents-btn--some' : ''}${allPending ? ' agent-btn--pending' : ''}" data-action="toggle-all-agents" data-skill="${escapeHtml(skill.name)}" title="${escapeHtml(allTip)}" aria-label="${escapeHtml(allTip)}" aria-pressed="${allAgentsOn ? 'true' : someAgentsOn ? 'mixed' : 'false'}"${isBusy ? ' disabled' : ''}>${allPending ? iconSpinner(12) : someAgentsOn ? iconMinus(13) : iconLayers(13)}</button>`
     row1Right = `<div class="agent-controls">${agentButtons}<span class="agent-divider" aria-hidden="true"></span>${allBtn}</div>`
   }
 
@@ -344,7 +350,7 @@ function renderSkillCard(
   const metaParts: string[] = []
   for (const tag of visibleTags) {
     metaParts.push(
-      `<span class="tag-badge tag-badge--colored cat-c${categoryColorIndex(tag)}">${escapeHtml(tag)}</span>`
+      `<span class="tag-badge tag-badge--colored cat-c${categoryColorIndex(tag)}"><span class="tag-dot" aria-hidden="true"></span>${escapeHtml(tag)}</span>`
     )
   }
   if (status) {
@@ -393,11 +399,10 @@ function renderSkillCard(
     : ''
 
   return `<div class="skill-group">
-    <article class="skill-card" data-skill="${escapeHtml(skill.name)}">
+    <article class="skill-card${isEditing || isConfirmingDelete ? ' skill-card--open' : ''}" data-skill="${escapeHtml(skill.name)}">
       <div class="skill-row-1">
         <div class="skill-title-wrap">
           <span class="skill-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
-          ${globalBadge}
         </div>
         ${row1Right}
       </div>
@@ -504,7 +509,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   const targetRow = state.target
     ? `<div class="target-row">
         <span class="target-name" title="${escapeHtml(state.target.name || '未命名工作区')}">${escapeHtml(state.target.name || '未命名工作区')}</span>
-        <span class="location-chip location-chip--${state.target.location === 'local' ? 'local' : 'remote'}">${escapeHtml(formatTargetLine(state.target))}</span>
+        <span class="location-chip location-chip--${state.target.location === 'local' ? 'local' : 'remote'}"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(formatTargetLine(state.target))}</span>
       </div>`
     : ''
 
@@ -517,16 +522,24 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   if (state.list) {
     if (state.list.skills.length === 0 && state.list.missingFromLibrary.length === 0) {
       bodyHtml = `<section class="empty-state">
-        ${iconPackage(26)}
+        <span class="empty-state-icon">${iconPackage(22)}</span>
         <div class="empty-state-title">Skill 仓库为空</div>
         <p class="empty-state-desc">点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到服务器的 ~/.orca-skill-library/skills/ 目录中，再点刷新。</p>
+        <button type="button" class="dialog-btn dialog-btn--primary empty-state-btn" data-action="open-install"${isBusy ? ' disabled' : ''}>${iconPlus(12)}从 GitHub 安装</button>
       </section>`
     } else {
-      const cardsHtml = visibleSkills
-        .map((skill) => renderSkillCard(skill, state, agents, assets, isBusy))
-        .join('')
+      const renderGroup = (skills: readonly SkillItem[], label: string, icon: string, tip: string): string =>
+        skills.length === 0
+          ? ''
+          : `<section class="skill-section" aria-label="${escapeHtml(label)}">
+              <h2 class="section-label" title="${escapeHtml(tip)}">${icon}<span>${escapeHtml(label)}</span><span class="section-count">${skills.length}</span></h2>
+              <div class="skill-list">${skills.map((skill) => renderSkillCard(skill, state, agents, assets, isBusy)).join('')}</div>
+            </section>`
+      const globalSkills = visibleSkills.filter((skill) => skill.global === true)
+      const workspaceSkills = visibleSkills.filter((skill) => skill.global !== true)
       bodyHtml = `${renderCategorySection(state, isBusy)}
-        <section class="skill-list" aria-label="Skill 列表">${cardsHtml}</section>
+        ${renderGroup(globalSkills, SECTION_GLOBAL, iconGlobe(12), GLOBAL_INSTALLED_TEXT)}
+        ${renderGroup(workspaceSkills, SECTION_WORKSPACE, iconFolder(12), WORKSPACE_SECTION_TIP)}
         ${renderMissingSection(state, isBusy)}`
     }
   }
@@ -534,7 +547,13 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   return `<main class="panel">
     <header class="panel-header">
       <div class="header-top">
-        <h1 class="panel-title">Skill 同步</h1>
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">${iconBrand(14)}</span>
+          <div class="brand-text">
+            <h1 class="panel-title">${PANEL_TITLE}</h1>
+            <span class="panel-subtitle">${PANEL_SUBTITLE}</span>
+          </div>
+        </div>
         <div class="header-actions">
           ${headerSpinner}
           <button type="button" class="icon-btn${state.install ? ' icon-btn--active' : ''}" data-action="open-install" title="${INSTALL_TOOLTIP}" aria-label="${INSTALL_TOOLTIP}"${isBusy ? ' disabled' : ''}>${iconPlus(15)}</button>

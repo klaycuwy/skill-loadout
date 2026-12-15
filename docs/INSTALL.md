@@ -1,6 +1,6 @@
-# 安装与使用（Skill 同步）
+# 安装与使用（Loadout）
 
-Skill 同步分两部分：
+Loadout 分两部分：
 
 - **服务器端 CLI `orca-skill`**：放在服务器上，管理共享 skill 库，并在每个工作区里建/删指向库的软链接。
 - **本地 Orca 插件**：装在你 Windows 电脑的 Orca 客户端里，提供右侧边栏面板；它只通过本地的 `orca` 命令远程执行服务器上的 `orca-skill`，不直接读写服务器文件。
@@ -107,7 +107,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
    orca plugin dev load ./plugin --approve <指纹>
    ```
 
-3. 打开面板：Orca 右侧边栏的面板列表里选 **Skill Sync**，或直接执行：
+3. 打开面板：Orca 右侧边栏的面板列表里选 **Loadout**，或直接执行：
 
    ```powershell
    orca plugin open skill-sync
@@ -128,7 +128,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 ## 四、使用
 
 1. 在 Orca 里打开服务器上的工作区。**当前聚焦的工作区就是开关的作用范围。**
-2. 打开右侧的 **Skill 同步** 面板，确认顶部显示的是这个工作区，以及「服务器 100.119.10.86」。面板打开时会自动读取列表，之后可以点 **刷新**。
+2. 打开右侧的 **Loadout** 面板，确认顶部显示的是这个工作区，以及「服务器 100.119.10.86」。面板打开时会自动读取列表，之后可以点 **刷新**。
 3. 列表里每个 skill 一行，直接拨动它的**开关**即可开启或关闭；状态显示「已同步到 3 个目录」就表示三个智能体都能看到了。点 **体检** 可以检查失效链接、同名冲突等问题，能自动修的会出现 **修复** 按钮。
    不方便用面板时，也可以在服务器终端用下面的命令开关（效果完全相同）：
 
@@ -146,7 +146,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 ## 五、插件设置
 
-Orca → 设置 → 插件 → 找到开发插件 **Skill Sync**。三个设置项按需填写：
+Orca → 设置 → 插件 → 找到开发插件 **Loadout**。三个设置项按需填写：
 
 | 设置 | 什么时候填 |
 |---|---|

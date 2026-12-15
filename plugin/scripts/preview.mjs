@@ -114,7 +114,7 @@ const SCENARIOS = [
   {
     name: 'preview-normal',
     theme: 'dark',
-    height: 940,
+    height: 1560,
     behind: 0,
     afterLoadScript: ''
   },
@@ -164,7 +164,15 @@ const SCENARIOS = [
   {
     name: 'preview-light',
     theme: 'light',
-    height: 940,
+    height: 1560,
+    behind: 0,
+    afterLoadScript: ''
+  },
+  {
+    name: 'preview-narrow',
+    theme: 'dark',
+    width: 320,
+    height: 1700,
     behind: 0,
     afterLoadScript: ''
   }
@@ -264,7 +272,7 @@ function buildScenarioHtml(scenario) {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Skill Sync Preview — ${scenario.name}</title>
+    <title>Loadout Preview — ${scenario.name}</title>
     <style>${ORCA_THEME_CSS}</style>
     <script>
       const FIXTURE = ${mockPayload};
@@ -417,14 +425,14 @@ try {
         '--disable-dev-shm-usage',
         '--hide-scrollbars',
         '--force-device-scale-factor=2',
-        `--window-size=${WIDTH},${scenario.height}`,
+        `--window-size=${scenario.width ?? WIDTH},${scenario.height}`,
         '--virtual-time-budget=2500',
         `--screenshot=${outPath}`,
         pageUrl
       ],
       { timeout: 30_000 }
     )
-    console.log(`wrote ${outPath} (${WIDTH}x${scenario.height}, ${scenario.theme || THEME})`)
+    console.log(`wrote ${outPath} (${scenario.width ?? WIDTH}x${scenario.height}, ${scenario.theme || THEME})`)
   }
 } finally {
   server.close()

@@ -1,4 +1,4 @@
-# Skill Sync
+# Loadout
 
 Orca `trusted-worker` plugin that turns shared skills on or off for the focused workspace.
 

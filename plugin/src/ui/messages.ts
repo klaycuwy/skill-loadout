@@ -73,6 +73,11 @@ export function formatInstallDone(names: readonly string[]): string {
 
 export const GLOBAL_SWITCH_LABEL = '设为全局（服务器上所有项目都安装）'
 export const GLOBAL_INSTALLED_TEXT = '已安装到服务器所有项目、所有 Agent'
+export const PANEL_TITLE = 'Loadout'
+export const PANEL_SUBTITLE = '技能装配'
+export const SECTION_GLOBAL = '全局 · 所有项目'
+export const SECTION_WORKSPACE = '本工作区'
+export const WORKSPACE_SECTION_TIP = '只在当前工作区生效，可按 Agent 单独开关'
 export const GLOBAL_DISABLE_CONFIRM =
   '取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。'
 
@@ -358,6 +363,13 @@ export function formatSkillError(error: SkillError): FormattedError {
         message: '请先在 Orca 中打开或选中一个工作区，然后再点「刷新」。',
         showDetails: false
       }
+    case 'workspace_path_unknown':
+      return {
+        title: '找不到工作区的文件夹',
+        message: '服务器没有告诉我这个工作区在哪个文件夹。如果是刚建好的工作区，稍等几秒再点「刷新」。',
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
     case 'server_cli_not_installed':
       return {
         title: '服务器未安装同步工具',
@@ -389,7 +401,7 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'unsupported_workspace':
       return {
         title: `不支持的工作区 (${error.code})`,
-        message: `Skill 同步仅支持 Linux 或 macOS 服务器（或本机）工作区。${error.message}`,
+        message: `Loadout 仅支持 Linux 或 macOS 服务器（或本机）工作区。${error.message}`,
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -501,19 +513,17 @@ export function formatSkillError(error: SkillError): FormattedError {
   }
 }
 
-const TAG_PALETTE = ['accent', 'success', 'warning', 'neutral'] as const
-
-/** Distinct hues for categories. A category named with a leading number ("03 笔记与知识")
+/** Distinct hues for categories, shown only as a small dot (never as a fill). A category named with a leading number ("03 笔记与知识")
  *  takes the hue at that number, so 00–09 never collide; other names fall back to a hash. */
 export const CATEGORY_COLORS = [
-  '#38bdf8', // 0 sky
+  '#2dd4bf', // 0 teal
   '#a78bfa', // 1 violet
   '#fb923c', // 2 orange
   '#34d399', // 3 emerald
   '#f472b6', // 4 pink
   '#a3e635', // 5 lime
   '#fbbf24', // 6 amber
-  '#2dd4bf', // 7 teal
+  '#38bdf8', // 7 sky
   '#f87171', // 8 red
   '#818cf8' // 9 indigo
 ] as const
@@ -527,15 +537,6 @@ export function categoryColorIndex(tag: string): number {
     hash = Math.imul(hash, 16777619)
   }
   return (hash >>> 0) % CATEGORY_COLORS.length
-}
-
-export function tagTone(tag: string): (typeof TAG_PALETTE)[number] {
-  let hash = 2166136261
-  for (let i = 0; i < tag.length; i += 1) {
-    hash ^= tag.charCodeAt(i)
-    hash = Math.imul(hash, 16777619)
-  }
-  return TAG_PALETTE[(hash >>> 0) % TAG_PALETTE.length]
 }
 
 export function collectTagCounts(

@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "skill-sync",
-  "name": "Skill Sync",
+  "name": "Loadout",
   "version": "0.5.0",
   "description": "Turns shared skills on or off per workspace by running orca-skill on the server through your local orca CLI.",
   "engines": {
@@ -14,7 +14,7 @@
     "panels": [
       {
         "id": "skill-sync",
-        "title": "Skill Sync",
+        "title": "Loadout",
         "icon": "terminal",
         "entry": "src/panel.ts"
       }
@@ -44,7 +44,7 @@
       {
         "key": "pluginRepoPath",
         "title": "Plugin repo path",
-        "description": "Local git clone folder of the Skill Sync plugin. Leave empty to find it automatically.",
+        "description": "Local git clone folder of the Loadout plugin. Leave empty to find it automatically.",
         "type": "string",
         "default": ""
       }

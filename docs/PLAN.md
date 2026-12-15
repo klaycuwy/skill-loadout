@@ -1,4 +1,4 @@
-# Orca Skill 同步插件：方案
+# Orca Loadout 插件：方案
 
 状态：方案已确认（2026-12-14），尚未开始实现。
 
@@ -35,7 +35,7 @@
 ```
 本地电脑 (Orca 客户端)                        服务器
 ┌────────────────────────┐               ┌──────────────────────────────────┐
-│ 插件「Skill 同步」        │               │ ~/.orca-skill-library/            │
+│ 插件「Loadout」          │               │ ~/.orca-skill-library/            │
 │  ├ 侧边栏面板：开关列表   │  terminal.create│   ├ skills/<名字>/SKILL.md (仓库) │
 │  └ worker              ─┼──────────────→│   └ bin/orca-skill  (CLI)         │
 │     只传话，不碰文件       │ ←─terminal.read─┼─                                 │

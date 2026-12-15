@@ -213,7 +213,7 @@ export function findPluginRepoRoot(options: FindRepoOptions = {}): string {
 
   throw new SkillSyncError(
     'plugin_repo_not_found',
-    'Could not find the Skill Sync git repository. Set "Plugin repo path" in the Skill Sync plugin settings.'
+    'Could not find the Loadout git repository. Set "Plugin repo path" in the Loadout plugin settings.'
   )
 }
 

@@ -304,7 +304,9 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
 
   const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assertCleanHtml(html)
-  assert.ok(html.includes('<h1 class="panel-title">Skill 同步</h1>'))
+  assert.ok(html.includes('<h1 class="panel-title">Loadout</h1>'))
+  assert.ok(html.includes('<span class="panel-subtitle">技能装配</span>'))
+  assert.ok(!html.includes('Skill 同步'))
   assert.ok(html.includes('data-action="refresh" title="刷新" aria-label="刷新"'))
   assert.ok(html.includes('data-action="doctor" title="体检" aria-label="体检"'))
   assert.ok(html.includes('orca skill'))
@@ -320,8 +322,12 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assert.ok(html.includes(`src="${AGENT_LOGOS.antigravity}"`))
   assert.ok(html.includes(`src="${AGENT_LOGOS.codebuddy}"`))
   assert.ok(html.includes(`src="${AGENT_LOGOS.codex}"`))
-  // Edit/delete buttons always visible at low opacity (~0.45) at rest
-  assert.match(PANEL_STYLES, /\.card-actions\s*\{[^}]*opacity:\s*0\.45/)
+  // Edit/delete buttons are hidden at rest and shown on hover, focus, or while editing/confirming
+  assert.match(PANEL_STYLES, /\.card-actions\s*\{[^}]*opacity:\s*0;/)
+  assert.match(PANEL_STYLES, /\.skill-card--open \.card-actions\s*\{[^}]*opacity:\s*1/)
+  // Only workspace skills here: one section, no global section header
+  assert.ok(html.includes('<span>本工作区</span>'))
+  assert.ok(!html.includes('<span>全局 · 所有项目</span>'))
   // Tooltips on agent buttons and all-agents icon button
   assert.ok(html.includes('title="Claude：已安装，点击移除"'))
   assert.ok(html.includes('title="Claude：点击安装"'))
@@ -506,9 +512,16 @@ test('all-agents icon button turns all 4 on when partial and clears all when all
   controller.start()
   await flushMicrotasks()
 
+  // One of four on: the all-agents button shows the mixed (indeterminate) state
+  const partial = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(partial.includes('all-agents-btn--some'))
+  assert.ok(partial.includes('aria-pressed="mixed"'))
+
   await controller.toggleAllSkillAgents('beta')
   assert.deepEqual(received[0], { name: 'beta', agents: [...AGENT_IDS], workspaceId: remoteTarget.workspaceId })
-  assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('all-agents-btn--on'))
+  const allOn = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(allOn.includes('all-agents-btn--on'))
+  assert.ok(!allOn.includes('all-agents-btn--some'))
 
   await controller.toggleAllSkillAgents('beta')
   assert.deepEqual(received[1], { name: 'beta', agents: [], workspaceId: remoteTarget.workspaceId })
@@ -572,7 +585,7 @@ test('shows conflict notice when setAgents encounters LINK_CONFLICT', async () =
   controller.dispose()
 })
 
-test('renders global skill card with globe badge tooltip, no global body text line, globalLinks warning, and no agent buttons', async () => {
+test('renders global skills in their own neutral section, with globalLinks warning and no agent buttons', async () => {
   const listWithGlobals = makeListResultFixture(
     '/srv/w',
     LIB,
@@ -604,12 +617,14 @@ test('renders global skill card with globe badge tooltip, no global body text li
   await flushMicrotasks()
 
   const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
-  assert.ok(
-    html.includes(
-      'class="global-badge" title="已安装到服务器所有项目、所有 Agent" aria-label="已安装到服务器所有项目、所有 Agent"'
-    )
-  )
+  // Scope is shown by a section header (tooltip explains it), not by a coloured badge per card
+  assert.ok(html.includes('class="section-label" title="已安装到服务器所有项目、所有 Agent"'))
+  assert.ok(html.includes('<span>全局 · 所有项目</span>'))
+  assert.ok(!html.includes('<span>本工作区</span>'))
+  assert.ok(!html.includes('global-badge'))
   assert.ok(!html.includes('>已安装到服务器所有项目、所有 Agent<'))
+  // The global globe is never drawn in the accent colour
+  assert.match(PANEL_STYLES, /\.cat-globe-btn--global\s*\{[^}]*color:\s*var\(--orca-foreground\)/)
   assert.ok(html.includes('~/.claude/skills 里已有同名 skill，未覆盖'))
   assert.ok(!html.includes('data-action="toggle-agent"'))
   assert.ok(!html.includes('data-action="toggle-all-agents"'))
