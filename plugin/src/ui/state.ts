@@ -47,11 +47,6 @@ export type PanelState = {
   pendingAction: PendingAction | null
   target: TargetInfo | null
   list: ListResult | null
-  /**
-   * Order of the list in every view: enabled skills first. Set on a full reload only, so a card does not
-   * jump away from the pointer when one of its agents is toggled.
-   */
-  skillOrder: string[] | null
   error: SkillError | null
   doctor: DoctorResult | null
   skillNotices: Record<string, string>
@@ -71,7 +66,6 @@ export function createInitialState(): PanelState {
     pendingAction: null,
     target: null,
     list: null,
-    skillOrder: null,
     error: null,
     doctor: null,
     skillNotices: {},
@@ -110,7 +104,8 @@ export function getVisibleSkills(state: PanelState): SkillItem[] {
     state.selectedTag === null
       ? state.list.skills
       : state.list.skills.filter((s) => s.tags?.includes(state.selectedTag as string))
-  return orderSkills(skills, state.skillOrder)
+  // Enabled first, each group in library order. Re-sorted on every change, toggles included.
+  return [...skills.filter(isSkillOn), ...skills.filter((s) => !isSkillOn(s))]
 }
 
 export function getSkillActiveAgents(skill: SkillItem): AgentId[] {
@@ -121,20 +116,6 @@ export function getSkillActiveAgents(skill: SkillItem): AgentId[] {
 /** On in this workspace: some agent is enabled, or its category is installed globally. */
 export function isSkillOn(skill: SkillItem): boolean {
   return skill.global === true || getSkillActiveAgents(skill).length > 0
-}
-
-/** Skill names with the enabled ones first; each group keeps its incoming order. */
-export function enabledFirstOrder(skills: readonly SkillItem[]): string[] {
-  return [...skills.filter(isSkillOn), ...skills.filter((s) => !isSkillOn(s))].map((s) => s.name)
-}
-
-/** Sorts by `order`; skills it does not know yet go after, enabled ones first. */
-export function orderSkills(skills: readonly SkillItem[], order: readonly string[] | null): SkillItem[] {
-  const rank = new Map((order ?? []).map((name, i) => [name, i]))
-  const known = skills.filter((s) => rank.has(s.name))
-  known.sort((a, b) => (rank.get(a.name) as number) - (rank.get(b.name) as number))
-  const fresh = skills.filter((s) => !rank.has(s.name))
-  return [...known, ...fresh.filter(isSkillOn), ...fresh.filter((s) => !isSkillOn(s))]
 }
 
 export function isCategoryGlobal(list: ListResult | null, category: string): boolean {

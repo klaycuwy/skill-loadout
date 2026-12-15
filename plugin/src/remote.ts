@@ -260,13 +260,14 @@ async function runNow(
     if (err instanceof SkillSyncError && err.output === undefined) err.output = outputTail(lines)
     throw err
   } finally {
-    try {
-      await cli.call(['terminal', 'close', ...environmentArgs, '--terminal', handle], {
+    // Not awaited: the answer is already in hand, and closing costs one more CLI process.
+    void cli
+      .call(['terminal', 'close', ...environmentArgs, '--terminal', handle], {
         timeoutMs: CLOSE_TIMEOUT_MS
       })
-    } catch (err) {
-      options.log?.(`skill-sync: could not close terminal ${handle}: ${errorMessageOf(err)}`)
-    }
+      .catch((err: unknown) => {
+        options.log?.(`skill-sync: could not close terminal ${handle}: ${errorMessageOf(err)}`)
+      })
   }
 }
 

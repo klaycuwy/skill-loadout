@@ -14,7 +14,15 @@ export type ResolveTargetOptions = {
   /** The `environment` plugin setting. */
   environment?: string
   signal?: AbortSignal
+  /** Stop before the environment lookup: enough to learn which workspace is focused, runs no CLI. */
+  idOnly?: boolean
+  /** Remembers `orca environment list` between requests; each lookup otherwise starts a process. */
+  environmentCache?: { current: EnvironmentCache }
 }
+
+export type EnvironmentCache = { at: number; environments: SavedEnvironment[] } | null
+/** How long a saved-environment list is reused. */
+export const ENVIRONMENT_CACHE_MS = 10 * 60 * 1000
 
 const ENVIRONMENT_LIST_TIMEOUT_MS = 15_000
 
@@ -69,21 +77,14 @@ export async function resolveTarget(options: ResolveTargetOptions): Promise<Reso
   if (hasControlCharacters(path)) {
     return fail(target, 'invalid_path', `Workspace path contains control characters: ${JSON.stringify(path)}`)
   }
-  if (local) return { target }
+  if (local || options.idOnly) return { target }
 
   const setting = options.environment?.trim()
   if (setting) {
     return { target: { ...target, environment: setting, environmentName: setting } }
   }
 
-  const result = (await cli.call(['environment', 'list'], {
-    timeoutMs: ENVIRONMENT_LIST_TIMEOUT_MS,
-    signal
-  })) as { environments?: SavedEnvironment[] } | null
-  const environments = result?.environments
-  if (!Array.isArray(environments)) {
-    throw new SkillSyncError('orca_cli_failed', '`orca environment list` returned no list.')
-  }
+  const environments = await listEnvironments(cli, signal, options.environmentCache)
   if (environments.length === 0) {
     return fail(target, 'environment_not_found', 'This machine has no saved Orca server environment.')
   }
@@ -101,6 +102,26 @@ export async function resolveTarget(options: ResolveTargetOptions): Promise<Reso
     throw new SkillSyncError('orca_cli_failed', 'The saved environment has neither an id nor a name.')
   }
   return { target: { ...target, environment: selector, environmentName: only.name || selector } }
+}
+
+async function listEnvironments(
+  cli: OrcaCli,
+  signal: AbortSignal | undefined,
+  cache: { current: EnvironmentCache } | undefined
+): Promise<SavedEnvironment[]> {
+  const cached = cache?.current
+  if (cached && Date.now() - cached.at < ENVIRONMENT_CACHE_MS) return cached.environments
+  const result = (await cli.call(['environment', 'list'], {
+    timeoutMs: ENVIRONMENT_LIST_TIMEOUT_MS,
+    signal
+  })) as { environments?: SavedEnvironment[] } | null
+  const environments = result?.environments
+  if (!Array.isArray(environments)) {
+    throw new SkillSyncError('orca_cli_failed', '`orca environment list` returned no list.')
+  }
+  // Only a single, usable answer is kept: an empty or ambiguous list should be re-read next time.
+  if (cache && environments.length === 1) cache.current = { at: Date.now(), environments }
+  return environments
 }
 
 function fail(target: TargetInfo | null, code: string, message: string): ResolvedTarget {

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "skill-sync",
   "name": "Skill Sync",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "Turns shared skills on or off per workspace by running orca-skill on the server through your local orca CLI.",
   "engines": {
     "orca": ">=1.4.259"

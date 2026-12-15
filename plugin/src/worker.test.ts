@@ -206,7 +206,19 @@ test('several or no saved environments are errors that open no terminal', async 
   await many.worker.deactivate()
 
   const none = await start({ environments: [] })
-  assert.equal((await none.worker.request('skills.target')).error?.code, 'environment_not_found')
+  assert.equal((await none.worker.request('skills.list')).error?.code, 'environment_not_found')
+})
+
+test('skills.target starts no process, and one saved environment is listed once', async () => {
+  const { fake, worker } = await start(answers(LIST, LIST))
+  const target = await worker.request('skills.target')
+  assert.equal(target.ok, true)
+  assert.equal(target.target?.workspaceId, ID)
+  assert.deepEqual(fake.calls, [])
+
+  await worker.request('skills.list')
+  await worker.request('skills.list')
+  assert.equal(fake.verbs().filter((v) => v === 'environment list').length, 1)
 })
 
 test('a local workspace runs without --environment, using the listed path', async () => {
@@ -227,7 +239,7 @@ test('a listed runtime: workspace is remote; a local Windows folder is unsupport
   const remote = await start(answers(LIST), {
     rows: [{ id: ID, path: PATH, hostId: 'runtime:env-1' }]
   })
-  assert.equal((await remote.worker.request('skills.target')).target?.environment, 'env-1')
+  assert.equal((await remote.worker.request('skills.list')).target?.environment, 'env-1')
   await remote.worker.deactivate()
 
   const windows = await start(

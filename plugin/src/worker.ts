@@ -28,7 +28,7 @@ import {
   validateTags,
   type SkillCommand
 } from './skills'
-import { resolveTarget } from './target'
+import { resolveTarget, type EnvironmentCache } from './target'
 
 export type WorkerDeps = {
   /** Returns the runner for the `orcaCliPath` setting; tests pass a fake. */
@@ -64,6 +64,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
 
   return (orca) => {
     const queue = createSerialQueue()
+    const environmentCache: { current: EnvironmentCache } = { current: null }
 
     /** `command` is null for skills.target, which only resolves. */
     async function handle(
@@ -87,7 +88,10 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           host: orca.host,
           cli,
           environment: stringSetting(settings, 'environment'),
-          signal
+          signal,
+          // skills.target only needs the focused id: answer without starting any process.
+          idOnly: skillCommand === null,
+          environmentCache
         })
         target = resolved.target
         if (resolved.error || !target) return { ok: false, target, error: resolved.error }

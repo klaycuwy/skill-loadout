@@ -9,6 +9,7 @@ import {
   type PluginActionResponse,
   type RemoveResult,
   type SkillsResponse,
+  type TargetInfo,
   type ToggleResult,
   type UpdateResult
 } from '../protocol'
@@ -17,7 +18,6 @@ import {
   applyDisableMissingSuccess,
   applySetAgentsSuccess,
   createInitialState,
-  enabledFirstOrder,
   getSkillActiveAgents,
   isPanelBusy,
   isValidCachedUpdateCheck,
@@ -62,6 +62,22 @@ function failure<T extends OrcaSkillResult>(err: unknown): SkillsResponse<T> {
   }
 }
 
+export const LIST_CACHE_STORAGE_KEY = 'skill-sync.listCache'
+const LIST_CACHE_MAX = 30
+
+function withSkillAgents(
+  list: ListResult | null,
+  name: string,
+  agents: AgentId[] | undefined,
+  enabled: boolean
+): ListResult | null {
+  if (!list) return list
+  return {
+    ...list,
+    skills: list.skills.map((s) => (s.name === name ? { ...s, agents, enabled } : s))
+  }
+}
+
 export class PanelController {
   private readonly bridge: FrameBridge
   private readonly now: () => number
@@ -69,10 +85,14 @@ export class PanelController {
   private readonly listeners = new Set<StateListener>()
   private readonly disposables: FrameDisposable[] = []
   private readonly abortController = new AbortController()
-  /** Last focus key seen in `workspace.changed`: the workspace id, or its name when no id came. */
-  private knownWorkspaceKey: string | null | undefined = undefined
   /** Workspace the current list belongs to; sent with changes so the worker can refuse stale ones. */
   private listWorkspaceId: string | null = null
+  /** Last list seen per workspace id, shown at once when that workspace is focused again. */
+  private readonly listCache = new Map<string, ListResult>()
+  /** Aborts the list load in flight, so a workspace switch does not wait for the old one. */
+  private listAbort: AbortController | null = null
+  /** workspace.changed is ignored until the first load has picked the workspace. */
+  private ready = false
   private lastFocusCheckAt = 0
   /** A focus check was asked for while busy; run it (a cheap id check, not a reload) once idle. */
   private pendingFocusCheck = false
@@ -134,33 +154,74 @@ export class PanelController {
 
   start(options?: { skipInitialLoad?: boolean }): void {
     const sub = this.bridge.on('workspace.changed', (rawPayload) => {
-      const payload = rawPayload as
-        | { context?: { workspaceId?: string | null; displayName?: string | null } | null }
-        | undefined
-      const context = payload?.context
-      // A paired client may leave workspaceId out for server workspaces; fall back to the name.
-      const nextKey = context
-        ? context.workspaceId || (context.displayName ? `name:${context.displayName}` : null)
-        : null
-      if (this.knownWorkspaceKey === undefined) {
-        this.knownWorkspaceKey = nextKey
-        return
-      }
-      if (nextKey !== this.knownWorkspaceKey) {
-        this.knownWorkspaceKey = nextKey
-        void this.refreshList()
-        return
-      }
-      // Same key is not proof of the same workspace: a name fallback ("name:main") is shared by
-      // every repo's main worktree. Ask the worker for the real focused id.
+      if (!this.ready) return
+      const payload = rawPayload as { context?: { workspaceId?: string | null } | null } | undefined
+      const id = payload?.context?.workspaceId
+      // The panel's own terminals fire this event too; an id that matches the list needs nothing.
+      if (id && id === this.listWorkspaceId) return
+      // Otherwise ask which workspace is focused. The check starts no process and opens no
+      // terminal, and a paired client may leave the id out or share a name ("main") between
+      // workspaces, so the event alone cannot tell.
       void this.checkWorkspace({ force: true })
     })
     this.disposables.push(sub)
 
     if (!options?.skipInitialLoad) {
-      void this.refreshList()
+      void this.initialLoad()
       void this.initUpdateCheck()
+    } else {
+      this.ready = true
     }
+  }
+
+  private async initialLoad(): Promise<void> {
+    await this.loadListCache()
+    if (this.disposed) return
+    this.ready = true
+    await this.checkWorkspace({ force: true })
+  }
+
+  private async loadListCache(): Promise<void> {
+    if (!this.bridge.storage) return
+    try {
+      const stored = (await this.bridge.storage.get(LIST_CACHE_STORAGE_KEY)) as {
+        entries?: [string, ListResult][]
+      } | null
+      for (const [id, list] of stored?.entries ?? []) {
+        if (typeof id === 'string' && list && Array.isArray(list.skills)) this.listCache.set(id, list)
+      }
+    } catch {
+      // A cache that cannot be read is simply empty.
+    }
+  }
+
+  private rememberList(workspaceId: string | null | undefined, list: ListResult | null): void {
+    if (!workspaceId || !list) return
+    this.listCache.delete(workspaceId)
+    this.listCache.set(workspaceId, list)
+    while (this.listCache.size > LIST_CACHE_MAX) {
+      const oldest = this.listCache.keys().next().value
+      if (oldest === undefined) break
+      this.listCache.delete(oldest)
+    }
+    const entries = [...this.listCache.entries()]
+    void this.bridge.storage?.set(LIST_CACHE_STORAGE_KEY, { entries }).catch(() => undefined)
+  }
+
+  /** Shows `target` at once, from the cache when it has been listed before, then reloads it. */
+  private showWorkspace(target: TargetInfo): void {
+    this.listWorkspaceId = target.workspaceId
+    this.patchState({
+      target,
+      list: this.listCache.get(target.workspaceId) ?? null,
+      error: null,
+      doctor: null,
+      skillNotices: {},
+      editingTags: null,
+      pendingDelete: null,
+      pendingGlobalConfirm: null
+    })
+    void this.refreshList({ restart: true })
   }
 
   dispose(): void {
@@ -177,29 +238,26 @@ export class PanelController {
     this.listeners.clear()
   }
 
-  /** `reorder` re-sorts the list (enabled first); changes keep the order the user sees. */
-  private async fetchList(options?: { reorder?: boolean }): Promise<void> {
+  private async fetchList(signal: AbortSignal = this.signal): Promise<void> {
     let response: SkillsResponse<ListResult>
     try {
       response = (await this.bridge.plugin.request('skills.list', undefined, {
-        signal: this.signal,
+        signal,
         timeoutMs: 60_000
       })) as SkillsResponse<ListResult>
     } catch (err) {
       response = failure<ListResult>(err)
     }
-    if (this.signal.aborted || this.disposed) return
+    if (signal.aborted || this.signal.aborted || this.disposed) return
 
     const nextTarget = response.target !== undefined ? response.target : this.state.target
     this.listWorkspaceId = nextTarget?.workspaceId ?? null
 
     if (response.result) {
+      this.rememberList(nextTarget?.workspaceId, response.result)
       this.patchState({
         target: nextTarget,
         list: response.result,
-        ...(options?.reorder || this.state.skillOrder === null
-          ? { skillOrder: enabledFirstOrder(response.result.skills) }
-          : {}),
         error: response.ok ? null : (response.error ?? null)
       })
     } else {
@@ -211,11 +269,16 @@ export class PanelController {
     }
   }
 
-  async refreshList(): Promise<void> {
-    if (isPanelBusy(this.state)) {
+  /** `restart` drops a list load already in flight (it is for another workspace) and starts over. */
+  async refreshList(options?: { restart?: boolean }): Promise<void> {
+    if (options?.restart && this.state.pendingAction?.kind === 'refresh') {
+      this.listAbort?.abort()
+    } else if (isPanelBusy(this.state)) {
       this.queuedRefresh = true
       return
     }
+    const load = new AbortController()
+    this.listAbort = load
     this.patchState({
       pendingAction: { kind: 'refresh' },
       error: null,
@@ -227,11 +290,15 @@ export class PanelController {
         : this.state.coupledHint
     })
     try {
-      await this.fetchList({ reorder: true })
+      await this.fetchList(AbortSignal.any([this.signal, load.signal]))
     } finally {
-      if (!this.signal.aborted && !this.disposed) {
-        this.patchState({ pendingAction: null })
-        this.drainQueuedRefresh()
+      // A restarted load leaves the pending state to the one that replaced it.
+      if (this.listAbort === load) {
+        this.listAbort = null
+        if (!this.signal.aborted && !this.disposed) {
+          this.patchState({ pendingAction: null })
+          this.drainQueuedRefresh()
+        }
       }
     }
   }
@@ -243,7 +310,9 @@ export class PanelController {
    */
   async checkWorkspace(options?: { force?: boolean }): Promise<void> {
     if (this.disposed) return
-    if (isPanelBusy(this.state) || this.focusCheckInFlight) {
+    // A list load can be switched away from; any other change must finish on its own workspace.
+    const changing = isPanelBusy(this.state) && this.state.pendingAction?.kind !== 'refresh'
+    if (changing || this.focusCheckInFlight) {
       // The panel's own terminals fire workspace.changed while it works. Queue only the id check:
       // queuing a reload here would open another terminal, fire another event, and never stop.
       if (options?.force) this.pendingFocusCheck = true
@@ -265,13 +334,15 @@ export class PanelController {
     } finally {
       this.focusCheckInFlight = false
     }
-    if (this.signal.aborted || this.disposed || !response) return
-    const focusedId = response.target?.workspaceId ?? null
-    if (focusedId !== this.listWorkspaceId) {
+    if (this.signal.aborted || this.disposed) return
+    const target = response?.target
+    if (target?.workspaceId) {
+      if (target.workspaceId !== this.listWorkspaceId) this.showWorkspace(target)
+    } else if (this.listWorkspaceId === null && !isPanelBusy(this.state)) {
+      // No id to go on (nothing focused, or an older worker): a plain load shows why.
       void this.refreshList()
-    } else if (this.pendingFocusCheck) {
-      void this.checkWorkspace({ force: true })
     }
+    if (this.pendingFocusCheck) void this.checkWorkspace({ force: true })
   }
 
   /** A change came back for a workspace other than the listed one: reload and say so. */
@@ -368,9 +439,12 @@ export class PanelController {
     clickedAgent: AgentId | 'all'
   ): Promise<void> {
     if (isPanelBusy(this.state)) return
+    const before = this.state.list?.skills.find((s) => s.name === name)
+    // Shown (and sorted) as on/off at once; put back below if the change fails.
     this.patchState({
       pendingAction: { kind: 'skillAgent', skill: name, agent: clickedAgent },
-      error: null
+      error: null,
+      list: withSkillAgents(this.state.list, name, nextAgents, nextAgents.length > 0)
     })
 
     let response: SkillsResponse<ToggleResult>
@@ -400,10 +474,17 @@ export class PanelController {
         response.error
       )
     } else if (response.error) {
-      nextState = { ...nextState, error: response.error }
+      nextState = {
+        ...nextState,
+        error: response.error,
+        list: before
+          ? withSkillAgents(nextState.list, name, before.agents, before.enabled)
+          : nextState.list
+      }
     }
 
     this.setState({ ...nextState, pendingAction: null })
+    if (response.result) this.rememberList(this.listWorkspaceId, nextState.list)
     this.drainQueuedRefresh()
   }
 

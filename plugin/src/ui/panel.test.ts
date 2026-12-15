@@ -15,7 +15,7 @@ import {
   type ToggleResult
 } from '../protocol'
 import { AGENT_LOGOS } from './agentLogos'
-import { PanelController, type FrameBridge } from './controller'
+import { LIST_CACHE_STORAGE_KEY, PanelController, type FrameBridge } from './controller'
 import {
   collectTagCounts,
   computeNextAgents,
@@ -356,7 +356,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   localCtrl.dispose()
 })
 
-test('every view lists enabled skills first, keeps the order on a toggle and re-sorts on refresh', async () => {
+test('every view lists enabled skills first and re-sorts as soon as a toggle is clicked', async () => {
   const server: Record<string, AgentId[]> = { alpha: [], beta: ['claude'], gamma: [], delta: [] }
   const bridge = createMockBridge({
     requests: {
@@ -384,12 +384,10 @@ test('every view lists enabled skills first, keeps the order on a toggle and re-
   // A global skill counts as on; each group keeps the library order.
   assert.deepEqual(names(), ['beta', 'delta', 'alpha', 'gamma'])
 
-  await controller.toggleSkillAgent('gamma', 'claude')
-  await flushMicrotasks()
-  assert.deepEqual(names(), ['beta', 'delta', 'alpha', 'gamma'])
-
-  await controller.refreshList()
-  await flushMicrotasks()
+  // A toggle re-sorts at once, before the server answers.
+  const toggled = controller.toggleSkillAgent('gamma', 'claude')
+  assert.deepEqual(names(), ['beta', 'gamma', 'delta', 'alpha'])
+  await toggled
   assert.deepEqual(names(), ['beta', 'gamma', 'delta', 'alpha'])
 
   // A category view uses the same order.
@@ -943,14 +941,17 @@ test('empty library and known error codes render Chinese messages and expandable
   }
 })
 
-test('workspace.changed refreshes only when workspaceId changes', async () => {
+test('workspace.changed reloads only when the focused workspace really changes', async () => {
+  const other: TargetInfo = { ...remoteTarget, workspaceId: 'r::/srv/other', name: 'other', path: '/srv/other' }
+  let focused = remoteTarget
   let listCalls = 0
   const bridge = createMockBridge({
     requests: {
       'skills.list': () => {
         listCalls += 1
-        return { ok: true, target: remoteTarget, result: makeList() }
-      }
+        return { ok: true, target: focused, result: makeList() }
+      },
+      'skills.target': () => ({ ok: true, target: focused })
     }
   })
   const controller = new PanelController(bridge)
@@ -961,36 +962,15 @@ test('workspace.changed refreshes only when workspaceId changes', async () => {
   bridge.emit('workspace.changed', {
     context: { workspaceId: remoteTarget.workspaceId, branch: 'main', displayName: 'orca skill', terminals: [] }
   })
-  await flushMicrotasks()
-  assert.equal(listCalls, 1)
-
-  bridge.emit('workspace.changed', {
-    context: { workspaceId: 'r::/srv/other', branch: 'main', displayName: 'other', terminals: [] }
-  })
-  await flushMicrotasks()
-  assert.equal(listCalls, 2)
-  controller.dispose()
-})
-
-test('workspace.changed without workspaceId still refreshes when the name changes', async () => {
-  let listCalls = 0
-  const bridge = createMockBridge({
-    requests: {
-      'skills.list': () => {
-        listCalls += 1
-        return { ok: true, target: remoteTarget, result: makeList() }
-      }
-    }
-  })
-  const controller = new PanelController(bridge)
-  controller.start()
-  await flushMicrotasks()
   bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'orca skill', terminals: [] } })
   await flushMicrotasks()
   assert.equal(listCalls, 1)
-  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'ppt-master', terminals: [] } })
+
+  focused = other
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'other', terminals: [] } })
   await flushMicrotasks()
   assert.equal(listCalls, 2)
+  assert.equal(controller.getState().target?.workspaceId, other.workspaceId)
   controller.dispose()
 })
 
@@ -1046,7 +1026,96 @@ test("the panel's own terminal events during a reload do not cause endless reloa
   controller.start()
   for (let i = 0; i < 10; i += 1) await flushMicrotasks()
   assert.equal(listCalls, 1)
-  assert.ok(targetCalls <= 1, `expected at most one id check, got ${targetCalls}`)
+  // The id checks start no process; they settle instead of reloading.
+  const settled = targetCalls
+  assert.ok(settled <= 3, `expected at most three id checks, got ${settled}`)
+  for (let i = 0; i < 10; i += 1) await flushMicrotasks()
+  assert.equal(targetCalls, settled)
+  assert.equal(listCalls, 1)
+  controller.dispose()
+})
+
+test('switching back shows the cached list at once; a switch drops the load in flight', async () => {
+  const other: TargetInfo = { ...remoteTarget, workspaceId: 'r::/srv/ppt-master', name: 'main', path: '/srv/ppt-master' }
+  let focused = remoteTarget
+  const pending: { target: TargetInfo; signal?: AbortSignal; resolve: (v: unknown) => void }[] = []
+  const bridge = createMockBridge({ requests: { 'skills.target': () => ({ ok: true, target: focused }) } })
+  const request = bridge.plugin.request
+  bridge.plugin.request = (name, input, options) => {
+    if (name !== 'skills.list') return request(name, input, options)
+    return new Promise((resolve) => pending.push({ target: focused, signal: options?.signal, resolve }))
+  }
+  const listFor = (t: TargetInfo, agents: AgentId[]) => ({
+    ok: true,
+    target: t,
+    result: makeListResultFixture(t.path, LIB, [makeSkillFixture(t.path, LIB, 'beta', { agents })])
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  pending[0].resolve(listFor(remoteTarget, ['claude']))
+  await flushMicrotasks()
+  assert.deepEqual(controller.getState().list?.skills[0].agents, ['claude'])
+
+  // Switch to ppt-master: nothing cached yet, its load starts.
+  focused = other
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'main', terminals: [] } })
+  await flushMicrotasks()
+  assert.equal(controller.getState().target?.workspaceId, other.workspaceId)
+  assert.equal(controller.getState().list, null)
+  assert.equal(pending.length, 2)
+
+  // Switch back before it answers: the cached list shows at once and the old load is dropped.
+  focused = remoteTarget
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'main', terminals: [] } })
+  await flushMicrotasks()
+  assert.equal(pending[1].signal?.aborted, true)
+  assert.equal(controller.getState().target?.workspaceId, remoteTarget.workspaceId)
+  assert.deepEqual(controller.getState().list?.skills[0].agents, ['claude'])
+  // A late answer for the dropped load changes nothing.
+  pending[1].resolve(listFor(other, []))
+  await flushMicrotasks()
+  assert.deepEqual(controller.getState().list?.skills[0].agents, ['claude'])
+  pending[2].resolve(listFor(remoteTarget, ['claude', 'codebuddy']))
+  await flushMicrotasks()
+  assert.deepEqual(controller.getState().list?.skills[0].agents, ['claude', 'codebuddy'])
+  assert.equal(controller.getState().pendingAction, null)
+
+  // The cache is stored, so a new panel shows the list before its own load answers.
+  const stored = bridge.stored.get(LIST_CACHE_STORAGE_KEY)
+  const bridge2 = createMockBridge({
+    requests: { 'skills.target': () => ({ ok: true, target: remoteTarget }), 'skills.list': () => new Promise(() => {}) },
+    storage: { [LIST_CACHE_STORAGE_KEY]: stored }
+  })
+  const controller2 = new PanelController(bridge2)
+  controller2.start()
+  await flushMicrotasks()
+  assert.deepEqual(controller2.getState().list?.skills[0].agents, ['claude', 'codebuddy'])
+  controller.dispose()
+  controller2.dispose()
+})
+
+test('a toggle shows at once and is put back when the change fails', async () => {
+  let answer!: (v: unknown) => void
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: makeListResultFixture('/srv/w', LIB, [makeSkillFixture('/srv/w', LIB, 'beta', { agents: [] })])
+      }),
+      'skills.setAgents': () => new Promise((resolve) => (answer = resolve))
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  const toggled = controller.toggleSkillAgent('beta', 'claude')
+  assert.deepEqual(controller.getState().list?.skills[0].agents, ['claude'])
+  answer({ ok: false, target: remoteTarget, error: { code: 'remote_command_failed', message: 'x' } })
+  await toggled
+  assert.deepEqual(controller.getState().list?.skills[0].agents, [])
+  assert.equal(controller.getState().error?.code, 'remote_command_failed')
   controller.dispose()
 })
 
