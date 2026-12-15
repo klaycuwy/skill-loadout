@@ -178,53 +178,54 @@ const SCENARIOS = [
   }
 ]
 
+// Token values copied from Orca 1.4.308's own stylesheet (neutral, shadcn-style), so previews match the app.
 const ORCA_THEME_CSS = `
 html.dark {
   color-scheme: dark;
-  --orca-background: #0f1115;
-  --orca-foreground: #e6e8ec;
-  --orca-card: #171a21;
-  --orca-card-foreground: #e6e8ec;
-  --orca-popover: #1c2028;
-  --orca-popover-foreground: #e6e8ec;
-  --orca-primary: #3b82f6;
-  --orca-primary-foreground: #ffffff;
-  --orca-secondary: #222631;
-  --orca-secondary-foreground: #d8dce4;
-  --orca-muted: #1b1f27;
-  --orca-muted-foreground: #8f98a8;
-  --orca-accent: #242936;
-  --orca-accent-foreground: #f1f3f7;
+  --orca-background: #0a0a0a;
+  --orca-foreground: #f0f0f0;
+  --orca-card: #171717;
+  --orca-card-foreground: #f0f0f0;
+  --orca-popover: #171717;
+  --orca-popover-foreground: #f0f0f0;
+  --orca-primary: #e5e5e5;
+  --orca-primary-foreground: #171717;
+  --orca-secondary: #262626;
+  --orca-secondary-foreground: #f0f0f0;
+  --orca-muted: #262626;
+  --orca-muted-foreground: #acacac;
+  --orca-accent: #404040;
+  --orca-accent-foreground: #f0f0f0;
   --orca-destructive: #ef4444;
   --orca-destructive-foreground: #ffffff;
-  --orca-border: #272c38;
-  --orca-input: #303645;
-  --orca-ring: #60a5fa;
+  --orca-border: #ffffff12;
+  --orca-input: #ffffff1f;
+  --orca-ring: #737373;
   --orca-radius: 8px;
   --orca-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --orca-font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;
 }
 html.light {
   color-scheme: light;
-  --orca-background: #f8f9fb;
-  --orca-foreground: #14171f;
+  --orca-background: #ffffff;
+  --orca-foreground: #0a0a0a;
   --orca-card: #ffffff;
-  --orca-card-foreground: #14171f;
+  --orca-card-foreground: #0a0a0a;
   --orca-popover: #ffffff;
-  --orca-popover-foreground: #14171f;
-  --orca-primary: #2563eb;
-  --orca-primary-foreground: #ffffff;
-  --orca-secondary: #eef0f4;
-  --orca-secondary-foreground: #1e2430;
-  --orca-muted: #f0f2f6;
-  --orca-muted-foreground: #646d7d;
-  --orca-accent: #e8ecf4;
-  --orca-accent-foreground: #14171f;
+  --orca-popover-foreground: #0a0a0a;
+  --orca-primary: #171717;
+  --orca-primary-foreground: #fafafa;
+  --orca-secondary: #f5f5f5;
+  --orca-secondary-foreground: #171717;
+  --orca-muted: #f5f5f5;
+  --orca-muted-foreground: #696969;
+  --orca-accent: #f5f5f5;
+  --orca-accent-foreground: #171717;
   --orca-destructive: #dc2626;
   --orca-destructive-foreground: #ffffff;
-  --orca-border: #e1e5ed;
-  --orca-input: #d2d8e3;
-  --orca-ring: #3b82f6;
+  --orca-border: #e5e5e5;
+  --orca-input: #e5e5e5;
+  --orca-ring: #a1a1a1;
   --orca-radius: 8px;
   --orca-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --orca-font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;

@@ -117,9 +117,11 @@ button:focus-visible, input:focus-visible {
   height: 26px;
   flex-shrink: 0;
   border-radius: 7px;
-  color: #fff;
-  background: linear-gradient(140deg, #fbbf24 0%, #f97316 55%, #ef4444 100%);
-  box-shadow: 0 1px 3px rgba(249, 115, 22, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  /* Orca's own app icon: a black tile with a silver glyph and a soft top highlight. */
+  color: #ececec;
+  background: linear-gradient(180deg, #3a3a3a 0%, #161616 48%, #050505 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
 .header-actions {
