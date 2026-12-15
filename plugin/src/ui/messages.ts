@@ -46,8 +46,9 @@ export function formatGlobalToggleTooltip(category: string, isGlobal: boolean): 
     : `将「${category}」设为全局（所有项目、所有 Agent）`
 }
 
-export function formatUpdateTooltip(behind: number): string {
-  return `更新到最新版（${behind} 个更新）`
+/** However many commits behind, an update always goes straight to the latest one. */
+export function formatUpdateTooltip(): string {
+  return '更新到最新版'
 }
 
 const TARGET_LABELS: Record<string, string> = {

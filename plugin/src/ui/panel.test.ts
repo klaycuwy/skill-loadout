@@ -220,7 +220,7 @@ test('pure helpers: computeNextAgents, parseTagInput, collectTagCounts, and form
   assert.equal(formatAgentTooltip('Claude', false), 'Claude：点击安装')
   assert.equal(formatAllAgentsTooltip(false), '给所有 Agent 安装')
   assert.equal(formatAllAgentsTooltip(true), '从所有 Agent 移除')
-  assert.equal(formatUpdateTooltip(3), '更新到最新版（3 个更新）')
+  assert.equal(formatUpdateTooltip(), '更新到最新版')
   assert.match(formatGlobalToggleTooltip('00 通用辅助', false), /设为全局/)
   assert.match(formatGlobalToggleTooltip('00 通用辅助', true), /取消全局/)
   assert.equal(formatTargetLine(localTarget), '本机')
@@ -1218,8 +1218,8 @@ test('two-step update flow: check throttle, behind badge button, up-to-date chec
   const availHtml = renderPanelHtml(ctrl1.getState(), TEST_ASSETS)
   assert.ok(availHtml.includes('abc1234'))
   assert.ok(availHtml.includes('data-action="run-update"'))
-  assert.ok(availHtml.includes('title="更新到最新版（2 个更新）"'))
-  assert.ok(availHtml.includes('<span class="update-count">2</span>'))
+  assert.ok(availHtml.includes('title="更新到最新版"'))
+  assert.ok(!availHtml.includes('update-count'))
   assert.ok(!availHtml.includes('title="已是最新"'))
 
   // Step 2: run update -> commits shown, behind resets to 0, update button disappears
@@ -1258,7 +1258,7 @@ test('two-step update flow: check throttle, behind badge button, up-to-date chec
   // Manual 检查更新 runs immediately and reveals update button
   await ctrl2.checkPluginUpdate({ silent: false })
   assert.equal(checkCalls, 2)
-  assert.ok(renderPanelHtml(ctrl2.getState(), TEST_ASSETS).includes('title="更新到最新版（1 个更新）"'))
+  assert.ok(renderPanelHtml(ctrl2.getState(), TEST_ASSETS).includes('title="更新到最新版"'))
   ctrl2.dispose()
 
   // Dirty repo error & reload-in-flight rejection

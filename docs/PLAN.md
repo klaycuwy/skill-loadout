@@ -130,7 +130,7 @@
   因此 `.agents/skills` 采用「真实目录 + 硬链接」镜像模式（标记文件 `.orca-skill-managed.json`），`.claude/skills`、`.codebuddy/skills` 仍用软链接。
 - 另：Antigravity 也读旧目录 `.agent/skills`（Codex 不读），可用于「只给 Antigravity」；「只给 Codex」待 Codex 登录后实测。
 
-## 当前进度（2026-12-15，插件 v0.4.2）
+## 当前进度（2026-12-15，插件 v0.4.3）
 
 已完成并推到 main：
 - v0.2：分类（每个 skill 一个 Skills-Manager 式分类）、删除（移到 `~/.orca-skill-library/.trash`）、「更新插件」自更新。
@@ -138,6 +138,7 @@
 - v0.4（T8）：面板改为自定义 HTML 面板（`src/panel.ts` + `src/ui/*`），Agent 用官方 logo 按钮（logo 内嵌为 data URI，来源见 `plugin/assets/agents/SOURCES.md`）；分类按钮带 🌐 设全局；选中分类再点不取消；更新分两步（检查 → 有新版才出现 ⬇）。
 - v0.4.1：每个分类固定颜色（按编号 00–09，见 `CATEGORY_COLORS`）。
 - v0.4.2：修复切换到同名工作区（都叫 main）后面板仍显示上一个项目的 skill：`workspace.changed` 判断没变时也向 worker 确认真实 workspaceId；鼠标移回面板时再检查一次。
+- v0.4.3：更新按钮不再显示落后几个提交（更新总是直接到最新版），只显示 ⬇ 图标，提示「更新到最新版」。
 
 界面预览：`node plugin/scripts/preview.mjs` 生成 `plugin/.preview/*.png`（headless Chrome，深/浅色）。
 服务器现状：没有全局分类；主工作区没有开启任何 skill；仓库 16 个 skill。

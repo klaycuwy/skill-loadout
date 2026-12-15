@@ -353,9 +353,9 @@ function renderFooter(state: PanelState): string {
   if (checkResult) {
     leftParts.push(`<code class="version-hash" title="当前版本 ${escapeHtml(checkResult.head)}">${escapeHtml(checkResult.head)}</code>`)
     if (checkResult.behind > 0) {
-      const tip = formatUpdateTooltip(checkResult.behind)
+      const tip = formatUpdateTooltip()
       leftParts.push(
-        `<button type="button" class="update-btn" data-action="run-update" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"${updateBusy ? ' disabled' : ''}>${iconDownload(12)}<span class="update-count">${checkResult.behind}</span></button>`
+        `<button type="button" class="update-btn" data-action="run-update" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"${updateBusy ? ' disabled' : ''}>${iconDownload(12)}</button>`
       )
     } else {
       leftParts.push(

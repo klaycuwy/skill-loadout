@@ -978,10 +978,6 @@ button:focus-visible, input:focus-visible {
   filter: brightness(1.08);
 }
 
-.update-count {
-  font-variant-numeric: tabular-nums;
-}
-
 .commit-list {
   margin: 0;
   padding-left: 14px;
