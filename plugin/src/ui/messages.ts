@@ -313,6 +313,12 @@ export function formatSkillError(error: SkillError): FormattedError {
         showDetails: true,
         detailsText: error.output || `${error.code}: ${error.message}`
       }
+    case 'WORKSPACE_CHANGED':
+      return {
+        title: '工作区已切换',
+        message: '列表已刷新为当前工作区，刚才的操作没有执行，请再点一次。',
+        showDetails: false
+      }
     case 'SKILL_IS_GLOBAL':
       return {
         title: '该 Skill 属于全局分类',

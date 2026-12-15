@@ -46,7 +46,17 @@ const themeSub = frameOrca.on('theme', ({ colorScheme }) => {
   document.documentElement.classList.toggle('light', colorScheme === 'light')
 })
 
+// Re-check the focused workspace when the panel comes back into view, in case a
+// workspace.changed event was missed while it was hidden.
+const recheck = () => {
+  if (document.visibilityState === 'visible') void controller.checkWorkspace()
+}
+document.addEventListener('visibilitychange', recheck)
+window.addEventListener('focus', recheck)
+
 window.addEventListener('beforeunload', () => {
+  document.removeEventListener('visibilitychange', recheck)
+  window.removeEventListener('focus', recheck)
   themeSub.dispose()
   unmount()
   controller.dispose()

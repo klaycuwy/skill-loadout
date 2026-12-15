@@ -68,7 +68,8 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
     /** `command` is null for skills.target, which only resolves. */
     async function handle(
       command: () => SkillCommand | null,
-      signal: AbortSignal
+      signal: AbortSignal,
+      expectWorkspaceId?: unknown
     ): Promise<SkillsResponse> {
       let target: TargetInfo | null = null
       try {
@@ -90,6 +91,21 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         })
         target = resolved.target
         if (resolved.error || !target) return { ok: false, target, error: resolved.error }
+        // The panel names the workspace its list shows; if focus moved since, change nothing.
+        if (
+          typeof expectWorkspaceId === 'string' &&
+          expectWorkspaceId &&
+          target.workspaceId !== expectWorkspaceId
+        ) {
+          return {
+            ok: false,
+            target,
+            error: {
+              code: 'WORKSPACE_CHANGED',
+              message: 'The focused workspace changed since the list was loaded. Nothing was changed.'
+            }
+          }
+        }
         if (!skillCommand) return { ok: true, target }
 
         const result = await runSkillCommand(target, skillCommand, {
@@ -128,7 +144,8 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
             subcommand,
             names: validateSkillNames((input as { names?: unknown } | null)?.names)
           }),
-          signal
+          signal,
+          (input as { workspaceId?: unknown } | null)?.workspaceId
         )
       )
     }
@@ -141,7 +158,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           return { subcommand: 'disable', names: [name] }
         }
         return { subcommand: 'enable', names: [name], agents }
-      }, signal)
+      }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
     )
     orca.panels.handle('skills.setGlobalCategory', (input, { signal }) =>
       handle(() => {

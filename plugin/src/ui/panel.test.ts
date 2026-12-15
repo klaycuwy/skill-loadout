@@ -393,7 +393,7 @@ test('agent logo toggle sends skills.setAgents, shows per-logo spinner overlay w
   resolveReq(makeSetAgentsResponse('beta', ['claude']))
   await togglePromise
 
-  assert.deepEqual(received, [{ name: 'beta', agents: ['claude'] }])
+  assert.deepEqual(received, [{ name: 'beta', agents: ['claude'], workspaceId: remoteTarget.workspaceId }])
   const afterHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(afterHtml.includes('class="agent-btn agent-btn--on" data-action="toggle-agent" data-skill="beta" data-agent="claude"'))
   assert.ok(afterHtml.includes('title="Claude：已安装，点击移除"'))
@@ -425,20 +425,20 @@ test('codex and antigravity coupling toggles together and shows muted hint once'
 
   // Codex ON -> Antigravity ON + one-time hint
   await controller.toggleSkillAgent('beta', 'codex')
-  assert.deepEqual(received[0], { name: 'beta', agents: ['antigravity', 'codex'] })
+  assert.deepEqual(received[0], { name: 'beta', agents: ['antigravity', 'codex'], workspaceId: remoteTarget.workspaceId })
   const html1 = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(html1.includes('Codex 和 Antigravity 共用一个目录，所以会一起开关。'))
 
   // Antigravity OFF -> Codex OFF; hint is one-time so no longer shown
   await controller.toggleSkillAgent('beta', 'antigravity')
-  assert.deepEqual(received[1], { name: 'beta', agents: [] })
+  assert.deepEqual(received[1], { name: 'beta', agents: [], workspaceId: remoteTarget.workspaceId })
   const html2 = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(!html2.includes('Codex 和 Antigravity 共用一个目录，所以会一起开关。'))
 
   // Codex ON then Codex OFF -> keeps Antigravity ON
   await controller.toggleSkillAgent('beta', 'codex')
   await controller.toggleSkillAgent('beta', 'codex')
-  assert.deepEqual(received[3], { name: 'beta', agents: ['antigravity'] })
+  assert.deepEqual(received[3], { name: 'beta', agents: ['antigravity'], workspaceId: remoteTarget.workspaceId })
   controller.dispose()
 })
 
@@ -465,11 +465,11 @@ test('all-agents icon button turns all 4 on when partial and clears all when all
   await flushMicrotasks()
 
   await controller.toggleAllSkillAgents('beta')
-  assert.deepEqual(received[0], { name: 'beta', agents: [...AGENT_IDS] })
+  assert.deepEqual(received[0], { name: 'beta', agents: [...AGENT_IDS], workspaceId: remoteTarget.workspaceId })
   assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('all-agents-btn--on'))
 
   await controller.toggleAllSkillAgents('beta')
-  assert.deepEqual(received[1], { name: 'beta', agents: [] })
+  assert.deepEqual(received[1], { name: 'beta', agents: [], workspaceId: remoteTarget.workspaceId })
   assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('all-agents-btn--on'))
   controller.dispose()
 })
@@ -773,7 +773,7 @@ test('missingFromLibrary section disables leftover links via icon button', async
   assert.ok(html.includes('data-action="disable-missing" data-skill="old-skill"'))
 
   await controller.disableMissing('old-skill')
-  assert.deepEqual(disabledNames, [{ names: ['old-skill'] }])
+  assert.deepEqual(disabledNames, [{ names: ['old-skill'], workspaceId: remoteTarget.workspaceId }])
   assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('仓库里已不存在'))
   controller.dispose()
 })
@@ -924,6 +924,99 @@ test('workspace.changed refreshes only when workspaceId changes', async () => {
   bridge.emit('workspace.changed', {
     context: { workspaceId: 'r::/srv/other', branch: 'main', displayName: 'other', terminals: [] }
   })
+  await flushMicrotasks()
+  assert.equal(listCalls, 2)
+  controller.dispose()
+})
+
+test('workspace.changed without workspaceId still refreshes when the name changes', async () => {
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: remoteTarget, result: makeList() }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'orca skill', terminals: [] } })
+  await flushMicrotasks()
+  assert.equal(listCalls, 1)
+  bridge.emit('workspace.changed', { context: { branch: 'main', displayName: 'ppt-master', terminals: [] } })
+  await flushMicrotasks()
+  assert.equal(listCalls, 2)
+  controller.dispose()
+})
+
+test('a toggle on a stale list is refused, the list reloads and nothing is applied', async () => {
+  const other: TargetInfo = { ...remoteTarget, workspaceId: 'r::/srv/ppt-master', name: 'ppt-master', path: '/srv/ppt-master' }
+  let focused = remoteTarget
+  const sent: unknown[] = []
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: focused,
+        result: makeListResultFixture(focused.path, LIB, [
+          makeSkillFixture(focused.path, LIB, 'beta', {
+            agents: focused === remoteTarget ? ['claude', 'antigravity', 'codebuddy', 'codex'] : []
+          })
+        ])
+      }),
+      'skills.setAgents': (input) => {
+        sent.push(input)
+        return {
+          ok: false,
+          target: focused,
+          error: { code: 'WORKSPACE_CHANGED', message: 'changed' }
+        }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  // Focus moves to ppt-master but no workspace.changed event reaches the panel.
+  focused = other
+  await controller.toggleSkillAgent('beta', 'claude')
+  await flushMicrotasks()
+
+  assert.deepEqual(sent, [
+    { name: 'beta', agents: ['antigravity', 'codebuddy', 'codex'], workspaceId: remoteTarget.workspaceId }
+  ])
+  const state = controller.getState()
+  assert.equal(state.target?.workspaceId, other.workspaceId)
+  assert.deepEqual(state.list?.skills[0].agents, [])
+  assert.equal(state.error?.code, 'WORKSPACE_CHANGED')
+  controller.dispose()
+})
+
+test('checkWorkspace reloads the list when another workspace is focused', async () => {
+  let listCalls = 0
+  let focused = remoteTarget
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: focused, result: makeList() }
+      },
+      'skills.target': () => ({ ok: true, target: focused })
+    }
+  })
+  let t = 0
+  const controller = new PanelController(bridge, undefined, () => t)
+  controller.start()
+  await flushMicrotasks()
+  t = 10_000
+  await controller.checkWorkspace()
+  await flushMicrotasks()
+  assert.equal(listCalls, 1)
+  focused = { ...remoteTarget, workspaceId: 'r::/srv/other', name: 'other' }
+  t = 20_000
+  await controller.checkWorkspace()
   await flushMicrotasks()
   assert.equal(listCalls, 2)
   controller.dispose()

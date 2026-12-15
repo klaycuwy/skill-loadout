@@ -523,3 +523,20 @@ test('skills.setGlobalCategory runs global set on|off with quoted spaces/CJK and
   assert.equal(fake.calls.length, callsBeforeInvalid)
   assert.equal(host.calls.length, hostCallsBeforeInvalid)
 })
+
+test('skills.setAgents refuses when the focused workspace is not the one the panel listed', async () => {
+  const { fake, worker } = await start(answers(LIST))
+  const response = await worker.request('skills.setAgents', {
+    name: 'alpha',
+    agents: ['claude'],
+    workspaceId: 'r::/srv/some-other-project'
+  })
+  assert.equal(response.ok, false)
+  assert.equal(response.error?.code, 'WORKSPACE_CHANGED')
+  assert.equal(response.target?.workspaceId, ID)
+  assert.equal(fake.commands.length, 0)
+
+  const same = await worker.request('skills.setAgents', { name: 'alpha', agents: ['claude'], workspaceId: ID })
+  assert.equal(same.error?.code === 'WORKSPACE_CHANGED', false)
+  assert.equal(fake.commands.length, 1)
+})

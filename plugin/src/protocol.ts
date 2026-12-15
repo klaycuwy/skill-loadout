@@ -183,10 +183,11 @@ declare module 'orca' {
   interface PluginRequests {
     'skills.target': { input: undefined; output: SkillsResponse }
     'skills.list': { input: undefined; output: SkillsResponse<ListResult> }
-    'skills.enable': { input: { names: string[] }; output: SkillsResponse<ToggleResult> }
-    'skills.disable': { input: { names: string[] }; output: SkillsResponse<ToggleResult> }
+    /** `workspaceId`: the workspace the panel's list shows; a different focused one is refused. */
+    'skills.enable': { input: { names: string[]; workspaceId?: string }; output: SkillsResponse<ToggleResult> }
+    'skills.disable': { input: { names: string[]; workspaceId?: string }; output: SkillsResponse<ToggleResult> }
     'skills.setAgents': {
-      input: { name: string; agents: AgentId[] }
+      input: { name: string; agents: AgentId[]; workspaceId?: string }
       output: SkillsResponse<ToggleResult>
     }
     'skills.setGlobalCategory': {

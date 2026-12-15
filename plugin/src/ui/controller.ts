@@ -68,7 +68,11 @@ export class PanelController {
   private readonly listeners = new Set<StateListener>()
   private readonly disposables: FrameDisposable[] = []
   private readonly abortController = new AbortController()
-  private knownWorkspaceId: string | null | undefined = undefined
+  /** Last focus key seen in `workspace.changed`: the workspace id, or its name when no id came. */
+  private knownWorkspaceKey: string | null | undefined = undefined
+  /** Workspace the current list belongs to; sent with changes so the worker can refuse stale ones. */
+  private listWorkspaceId: string | null = null
+  private lastFocusCheckAt = 0
   private queuedRefresh = false
   private disposed = false
 
@@ -80,6 +84,10 @@ export class PanelController {
     this.bridge = bridge
     this.now = now
     this.state = { ...createInitialState(), ...initialState }
+  }
+
+  private workspaceGuard(): { workspaceId?: string } {
+    return this.listWorkspaceId ? { workspaceId: this.listWorkspaceId } : {}
   }
 
   getState(): PanelState {
@@ -118,14 +126,20 @@ export class PanelController {
 
   start(options?: { skipInitialLoad?: boolean }): void {
     const sub = this.bridge.on('workspace.changed', (rawPayload) => {
-      const payload = rawPayload as { context?: { workspaceId?: string | null } | null } | undefined
-      const nextId = payload?.context?.workspaceId ?? null
-      if (this.knownWorkspaceId === undefined) {
-        this.knownWorkspaceId = nextId
+      const payload = rawPayload as
+        | { context?: { workspaceId?: string | null; displayName?: string | null } | null }
+        | undefined
+      const context = payload?.context
+      // A paired client may leave workspaceId out for server workspaces; fall back to the name.
+      const nextKey = context
+        ? context.workspaceId || (context.displayName ? `name:${context.displayName}` : null)
+        : null
+      if (this.knownWorkspaceKey === undefined) {
+        this.knownWorkspaceKey = nextKey
         return
       }
-      if (nextId !== this.knownWorkspaceId) {
-        this.knownWorkspaceId = nextId
+      if (nextKey !== this.knownWorkspaceKey) {
+        this.knownWorkspaceKey = nextKey
         void this.refreshList()
       }
     })
@@ -164,9 +178,7 @@ export class PanelController {
     if (this.signal.aborted || this.disposed) return
 
     const nextTarget = response.target !== undefined ? response.target : this.state.target
-    if (this.knownWorkspaceId === undefined) {
-      this.knownWorkspaceId = response.target?.workspaceId ?? null
-    }
+    this.listWorkspaceId = nextTarget?.workspaceId ?? null
 
     if (response.result) {
       this.patchState({
@@ -206,6 +218,44 @@ export class PanelController {
         this.drainQueuedRefresh()
       }
     }
+  }
+
+  /**
+   * Asks the worker which workspace is focused now and reloads the list if it is not the one
+   * shown. Called when the panel becomes visible or the window regains focus, in case a
+   * `workspace.changed` event never reached the panel.
+   */
+  async checkWorkspace(): Promise<void> {
+    if (this.disposed || isPanelBusy(this.state)) return
+    const at = this.now()
+    if (at - this.lastFocusCheckAt < 2_000) return
+    this.lastFocusCheckAt = at
+    let response: SkillsResponse | undefined
+    try {
+      response = (await this.bridge.plugin.request('skills.target', undefined, {
+        signal: this.signal,
+        timeoutMs: 20_000
+      })) as SkillsResponse
+    } catch {
+      return
+    }
+    if (this.signal.aborted || this.disposed) return
+    const focusedId = response?.target?.workspaceId ?? null
+    if (focusedId !== this.listWorkspaceId) void this.refreshList()
+  }
+
+  /** A change came back for a workspace other than the listed one: reload and say so. */
+  private async recoverFromWorkspaceChange(response: SkillsResponse): Promise<boolean> {
+    const changed =
+      response.error?.code === 'WORKSPACE_CHANGED' ||
+      (response.target != null && response.target.workspaceId !== this.listWorkspaceId)
+    if (!changed) return false
+    this.patchState({ pendingAction: null })
+    await this.refreshList()
+    if (!this.signal.aborted && !this.disposed && response.error?.code === 'WORKSPACE_CHANGED') {
+      this.patchState({ error: response.error })
+    }
+    return true
   }
 
   selectCategory(tag: string | null): void {
@@ -297,13 +347,14 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.setAgents',
-        { name, agents: nextAgents },
+        { name, agents: nextAgents, ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<ToggleResult>
     } catch (err) {
       response = failure<ToggleResult>(err)
     }
     if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(response)) return
 
     let nextState = this.state
     if (response.target !== undefined) {
@@ -337,13 +388,14 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.disable',
-        { names: [name] },
+        { names: [name], ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<ToggleResult>
     } catch (err) {
       response = failure<ToggleResult>(err)
     }
     if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(response)) return
 
     let nextState = this.state
     if (response.result) {
