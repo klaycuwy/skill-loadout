@@ -15,7 +15,7 @@
       {
         "id": "skill-sync",
         "title": "Loadout",
-        "icon": "terminal",
+        "icon": "zap",
         "entry": "src/panel.ts"
       }
     ],

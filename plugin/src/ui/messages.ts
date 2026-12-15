@@ -74,7 +74,6 @@ export function formatInstallDone(names: readonly string[]): string {
 export const GLOBAL_SWITCH_LABEL = '设为全局（服务器上所有项目都安装）'
 export const GLOBAL_INSTALLED_TEXT = '已安装到服务器所有项目、所有 Agent'
 export const PANEL_TITLE = 'Loadout'
-export const PANEL_SUBTITLE = '技能装配'
 export const SECTION_GLOBAL = '全局 · 所有项目'
 export const SECTION_WORKSPACE = '本工作区'
 export const WORKSPACE_SECTION_TIP = '只在当前工作区生效，可按 Agent 单独开关'

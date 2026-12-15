@@ -106,7 +106,7 @@ export function iconSpinner(size = 14): string {
 
 /** Loadout brand glyph: three fanned cards, the front one solid. Drawn in currentColor. */
 export function iconBrand(size = 14): string {
-  return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="9" width="12" height="12" rx="3" fill="currentColor" fill-opacity="0.4"/><rect x="6" y="6" width="12" height="12" rx="3" fill="currentColor" fill-opacity="0.65"/><rect x="9.5" y="3" width="12" height="12" rx="3" fill="currentColor"/></svg>`
+  return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 2.2 4.6 13.1c-.4.5 0 1.2.6 1.2H11l-1.2 7.1c-.1.7.8 1.1 1.2.5l8.6-10.9c.4-.5 0-1.2-.6-1.2H13l1.2-7.1c.1-.7-.8-1.1-1-.5Z" fill="currentColor"/></svg>`
 }
 
 export function iconMinus(size = 12): string {

@@ -118,20 +118,8 @@ button:focus-visible, input:focus-visible {
   flex-shrink: 0;
   border-radius: 7px;
   color: #fff;
-  background: linear-gradient(140deg, var(--orca-primary, #3b82f6), color-mix(in srgb, var(--orca-primary, #3b82f6) 55%, #8b5cf6));
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-}
-
-.brand-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.panel-subtitle {
-  font-size: 11px;
-  line-height: 1.3;
-  color: var(--orca-muted-foreground);
+  background: linear-gradient(140deg, #fbbf24 0%, #f97316 55%, #ef4444 100%);
+  box-shadow: 0 1px 3px rgba(249, 115, 22, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
 
 .header-actions {
@@ -149,6 +137,17 @@ button:focus-visible, input:focus-visible {
   padding: 6px 8px;
   border-radius: var(--ss-radius-sm);
   background: var(--ss-hover);
+}
+
+.target-label {
+  font-size: 12px;
+  color: var(--orca-muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.target-label + .target-name {
+  margin-left: -8px;
 }
 
 .target-name {

@@ -43,7 +43,6 @@ import {
   formatUpdateTooltip,
   GLOBAL_DISABLE_CONFIRM,
   GLOBAL_INSTALLED_TEXT,
-  PANEL_SUBTITLE,
   WORKSPACE_SECTION_TIP,
   PANEL_TITLE,
   SECTION_GLOBAL,
@@ -508,7 +507,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
 
   const targetRow = state.target
     ? `<div class="target-row">
-        <span class="target-name" title="${escapeHtml(state.target.name || '未命名工作区')}">${escapeHtml(state.target.name || '未命名工作区')}</span>
+        <span class="target-label">工作区：</span><span class="target-name" title="${escapeHtml(state.target.name || '未命名工作区')}">${escapeHtml(state.target.name || '未命名工作区')}</span>
         <span class="location-chip location-chip--${state.target.location === 'local' ? 'local' : 'remote'}"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(formatTargetLine(state.target))}</span>
       </div>`
     : ''
@@ -548,11 +547,8 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
     <header class="panel-header">
       <div class="header-top">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">${iconBrand(14)}</span>
-          <div class="brand-text">
-            <h1 class="panel-title">${PANEL_TITLE}</h1>
-            <span class="panel-subtitle">${PANEL_SUBTITLE}</span>
-          </div>
+          <span class="brand-mark" aria-hidden="true">${iconBrand(15)}</span>
+          <h1 class="panel-title">${PANEL_TITLE}</h1>
         </div>
         <div class="header-actions">
           ${headerSpinner}
