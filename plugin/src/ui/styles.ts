@@ -36,6 +36,12 @@ html.dark {
   box-sizing: border-box;
 }
 
+html {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--orca-foreground) 22%, transparent) transparent;
+}
+
 html, body {
   margin: 0;
   padding: 0;
