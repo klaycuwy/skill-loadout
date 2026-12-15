@@ -158,6 +158,7 @@ May appear before or after the subcommand (`--flag value` or `--flag=value`):
 | `--library <path>` | Override `ORCA_SKILL_LIBRARY` |
 | `--json` | Emit one JSON object on stdout (mutually exclusive with `--frame`) |
 | `--frame <nonce>` | Emit base64-framed JSON for PTY/terminal parsing (mutually exclusive with `--json`) |
+| `--gzip` | With `--frame`: gzip the JSON before base64 encoding (about 6x fewer lines). The decoded body then starts with the gzip magic bytes `1f 8b`, which plain JSON never does, so a reader can accept both |
 | `-h`, `--help` | Print usage text (human mode) |
 | `-v`, `--version` | Print CLI version (human mode) |
 

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { gzipSync } from 'node:zlib'
 import { assert, test } from 'orca/testing'
 import { createFakeOrca, sentinel } from './fakeOrca'
 import { createOrcaCli } from './orcaCli'
@@ -60,6 +61,7 @@ test('bash receives a path with spaces, an apostrophe and shell syntax unchanged
     workspacePath,
     '--frame',
     'abc123',
+    '--gzip',
     '--',
     'alpha'
   ])
@@ -83,6 +85,7 @@ test('bash receives global set category with spaces, CJK, apostrophe and shell s
     '/srv/w',
     '--frame',
     'abc123',
+    '--gzip',
     '--',
     category,
     'on'
@@ -240,4 +243,19 @@ test('a call that could not reach the server is retried; other failures are not'
   )
   assert.equal(await codeOf(other.call(['terminal', 'create'], { timeoutMs: 10 })), 'orca_cli_failed')
   assert.equal(otherCalls, 1)
+})
+
+test('parseFrame reads gzipped (--gzip) and plain frames alike', () => {
+  const payload = { ok: true, command: 'list', note: '中文 skill' }
+  const lines = (body: Buffer) => [
+    'ORCA-SKILL-BEGIN n1',
+    ...(body.toString('base64').match(/.{1,64}/g) ?? []),
+    'ORCA-SKILL-END n1 0'
+  ]
+  const json = Buffer.from(JSON.stringify(payload))
+  for (const body of [json, gzipSync(json)]) {
+    const frame = parseFrame(lines(body), 'n1')
+    assert.equal(frame.kind, 'ok')
+    if (frame.kind === 'ok') assert.deepEqual(frame.payload, payload)
+  }
 })

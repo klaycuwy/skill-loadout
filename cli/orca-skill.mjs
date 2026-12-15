@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -4703,6 +4704,7 @@ function parseArgs(argv) {
     library: null,
     json: false,
     frame: null,
+    gzip: false,
     name: undefined,
     agents: undefined,
     replace: false,
@@ -4737,6 +4739,10 @@ function parseArgs(argv) {
     }
     if (arg === '--json') {
       opts.json = true;
+      continue;
+    }
+    if (arg === '--gzip') {
+      opts.gzip = true;
       continue;
     }
     if (arg === '--replace') {
@@ -4843,6 +4849,7 @@ function formatUsageText() {
     '  --library <path>                              Override ORCA_SKILL_LIBRARY (~/.orca-skill-library)',
     '  --json                                        Output single JSON document on stdout',
     '  --frame <nonce>                               Output base64-framed JSON (<=64 char lines)',
+    '  --gzip                                        With --frame: gzip the JSON before base64 (about 6x fewer lines)',
     '  -h, --help                                    Show this help message',
     '  -v, --version                                 Show version',
     '',
@@ -4977,9 +4984,10 @@ function formatHuman(payload) {
   return lines.join('\n');
 }
 
-export function encodeFramedOutput(payload, nonce, exitCode) {
-  const jsonStr = JSON.stringify(payload);
-  const b64 = Buffer.from(jsonStr, 'utf8').toString('base64');
+export function encodeFramedOutput(payload, nonce, exitCode, gzip = false) {
+  const json = Buffer.from(JSON.stringify(payload), 'utf8');
+  // A gzipped body starts with 1f 8b, which plain JSON never does, so readers can tell them apart.
+  const b64 = (gzip ? zlib.gzipSync(json, { level: 9 }) : json).toString('base64');
   const chunks = b64.match(/.{1,64}/g) || [];
   return [`ORCA-SKILL-BEGIN ${nonce}`, ...chunks, `ORCA-SKILL-END ${nonce} ${exitCode}`].join('\n') + '\n';
 }
@@ -4987,7 +4995,7 @@ export function encodeFramedOutput(payload, nonce, exitCode) {
 function emitOutput(opts, payload, exitCode) {
   if (opts.frame !== null) {
     // Single write to stdout; nothing on stderr so PTY stream stays intact
-    process.stdout.write(encodeFramedOutput(payload, opts.frame, exitCode));
+    process.stdout.write(encodeFramedOutput(payload, opts.frame, exitCode, opts.gzip));
     return;
   }
   if (opts.json) {

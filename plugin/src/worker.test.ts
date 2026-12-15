@@ -80,7 +80,7 @@ test('skills.list sends the documented argument arrays and returns the decoded J
   const nonce = /--frame '([0-9a-f]{24})'/.exec(command)?.[1] ?? ''
   assert.equal(
     command,
-    `"$HOME/.orca-skill-library/bin/orca-skill" list --workspace '/home/klaycuwy/orca/projects/bob'\\''s orca skill' --frame '${nonce}'; printf '%s_%s:%d\\n' OSK_DONE ${nonce} $?`
+    `"$HOME/.orca-skill-library/bin/orca-skill" list --workspace '/home/klaycuwy/orca/projects/bob'\\''s orca skill' --frame '${nonce}' --gzip; printf '%s_%s:%d\\n' OSK_DONE ${nonce} $?`
   )
   const env = ['--environment', 'env-1']
   assert.deepEqual(fake.calls, [
@@ -210,14 +210,14 @@ test('several or no saved environments are errors that open no terminal', async 
 })
 
 test('skills.target starts no process, and one saved environment is listed once', async () => {
-  const { fake, worker } = await start(answers(LIST, LIST))
+  const { fake, worker } = await start(answers(LIST))
   const target = await worker.request('skills.target')
   assert.equal(target.ok, true)
   assert.equal(target.target?.workspaceId, ID)
   assert.deepEqual(fake.calls, [])
 
-  await worker.request('skills.list')
-  await worker.request('skills.list')
+  assert.equal((await worker.request('skills.list')).ok, true)
+  assert.equal((await worker.request('skills.list')).ok, true)
   assert.equal(fake.verbs().filter((v) => v === 'environment list').length, 1)
 })
 

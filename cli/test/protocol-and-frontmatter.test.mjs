@@ -2,6 +2,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import {
   makeTempRoot,
   cleanupDir,
@@ -56,6 +57,16 @@ describe('orca-skill --frame protocol', () => {
 
     // Decoded JSON must match --json output identically
     assert.deepEqual(parsed.json, jsonRes.json);
+
+    // --gzip: same JSON, gzipped before base64, with fewer lines
+    const gzRes = runCliProc(['list', '--workspace', workspace, '--frame', nonce, '--gzip'], { library });
+    assert.equal(gzRes.status, 0);
+    const gzLines = gzRes.stdout.trim().split('\n');
+    assert.equal(gzLines[0], `ORCA-SKILL-BEGIN ${nonce}`);
+    assert.equal(gzLines.at(-1), `ORCA-SKILL-END ${nonce} 0`);
+    const body = Buffer.from(gzLines.slice(1, -1).join(''), 'base64');
+    assert.deepEqual([body[0], body[1]], [0x1f, 0x8b]);
+    assert.deepEqual(JSON.parse(zlib.gunzipSync(body).toString('utf8')), jsonRes.json);
   });
 
   it('frames errors cleanly on stdout with empty stderr and matching exit code', () => {
