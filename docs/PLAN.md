@@ -130,7 +130,7 @@
   因此 `.agents/skills` 采用「真实目录 + 硬链接」镜像模式（标记文件 `.orca-skill-managed.json`），`.claude/skills`、`.codebuddy/skills` 仍用软链接。
 - 另：Antigravity 也读旧目录 `.agent/skills`（Codex 不读），可用于「只给 Antigravity」；「只给 Codex」待 Codex 登录后实测。
 
-## 当前进度（2026-12-15，插件 v0.4.7）
+## 当前进度（2026-12-15，插件 v0.4.8）
 
 已完成并推到 main：
 - v0.2：分类（每个 skill 一个 Skills-Manager 式分类）、删除（移到 `~/.orca-skill-library/.trash`）、「更新插件」自更新。
@@ -143,6 +143,7 @@
 - v0.4.5：分类页也按启用优先排序（与「全部」同一顺序）。
 - v0.4.6：切换更快、不再空转刷新。面板按工作区缓存列表（存在插件 storage，最多 30 个），切过去立刻显示缓存，再后台刷新；切走时取消旧工作区的加载。`workspace.changed` 一律只做 id 检查（`skills.target` 不再起任何 CLI 进程），id 真变了才加载。worker 缓存 `orca environment list`（10 分钟，只缓存唯一一个环境的结果）；关终端放到后台，不拖住结果。开关乐观更新：一点就改并立即重排，失败回滚。
 - v0.4.7：`orca-skill --frame … --gzip` 回包先 gzip 再 base64（list 522 行 → 107 行），插件按 gzip 文件头自动识别。有缓存时切过去后台刷新不锁面板（`revalidating`，只在标题栏转圈），开始任何操作都会取消这次后台刷新。worker 日志记录每次 `orca` 调用和每个请求的耗时（`orca plugin logs skill-sync`）。
+- v0.4.8：后台刷新被操作取消后，等操作完成会自动补一次后台刷新，免得其余 skill 一直停在缓存。
 
 界面预览：`node plugin/scripts/preview.mjs` 生成 `plugin/.preview/*.png`（headless Chrome，深/浅色）。
 服务器现状：没有全局分类；主工作区没有开启任何 skill；仓库 16 个 skill。

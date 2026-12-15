@@ -1144,12 +1144,21 @@ test('a cached workspace is usable at once; a toggle drops the background reload
   assert.equal(loads[2].signal?.aborted, true)
   assert.deepEqual(sent, [{ name: 'beta', agents: ['claude'], workspaceId: remoteTarget.workspaceId }])
   state = controller.getState()
-  assert.equal(state.revalidating, false)
   assert.deepEqual(state.list?.skills[0].agents, ['claude'])
+  // Once the change is done, the dropped reload runs again in the background.
+  assert.equal(loads.length, 4)
+  assert.equal(state.revalidating, true)
+  assert.equal(state.pendingAction, null)
   // The dropped reload's late answer changes nothing.
   loads[2].resolve(listFor(remoteTarget))
   await flushMicrotasks()
   assert.deepEqual(controller.getState().list?.skills[0].agents, ['claude'])
+  const fresh = listFor(remoteTarget)
+  fresh.result.skills[0].agents = ['claude', 'codebuddy']
+  loads[3].resolve(fresh)
+  await flushMicrotasks()
+  assert.equal(controller.getState().revalidating, false)
+  assert.deepEqual(controller.getState().list?.skills[0].agents, ['claude', 'codebuddy'])
   controller.dispose()
 })
 

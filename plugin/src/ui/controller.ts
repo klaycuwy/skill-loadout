@@ -98,6 +98,8 @@ export class PanelController {
   private pendingFocusCheck = false
   private focusCheckInFlight = false
   private queuedRefresh = false
+  /** A background reload was dropped for a change; run it again once the panel is idle. */
+  private queuedBackgroundRefresh = false
   private disposed = false
 
   constructor(
@@ -133,6 +135,8 @@ export class PanelController {
       this.listAbort?.abort()
       this.listAbort = null
       next = { ...next, revalidating: false }
+      // The rest of the cached list still needs its reload once the change is done.
+      this.queuedBackgroundRefresh = true
     }
     this.state = next
     for (const listener of this.listeners) {
@@ -156,6 +160,8 @@ export class PanelController {
       void this.refreshList()
     } else if (this.pendingFocusCheck) {
       void this.checkWorkspace({ force: true })
+    } else if (this.queuedBackgroundRefresh) {
+      void this.refreshList({ background: true })
     }
   }
 
@@ -299,6 +305,7 @@ export class PanelController {
     }
     const load = new AbortController()
     this.listAbort = load
+    this.queuedBackgroundRefresh = false
     const background = options?.background === true && this.state.list !== null
     this.patchState({
       pendingAction: background ? null : { kind: 'refresh' },
@@ -364,7 +371,11 @@ export class PanelController {
       // No id to go on (nothing focused, or an older worker): a plain load shows why.
       void this.refreshList()
     }
-    if (this.pendingFocusCheck) void this.checkWorkspace({ force: true })
+    if (this.pendingFocusCheck) {
+      void this.checkWorkspace({ force: true })
+    } else if (this.queuedBackgroundRefresh && !isPanelBusy(this.state) && !this.listAbort) {
+      void this.refreshList({ background: true })
+    }
   }
 
   /** A change came back for a workspace other than the listed one: reload and say so. */
