@@ -205,6 +205,51 @@ describe('orca-skill trash command (recycle bin)', () => {
     }
   });
 
+  // Regression (v1.0.0 review A#8): restore used to move the entry back and delete its sidecar
+  // before reading meta.json, so a broken meta.json silently lost tags and left it restored.
+  test('trash restore fails before moving the entry or deleting its sidecar when meta.json is unreadable', () => {
+    const root = makeTempRoot('orca-skill-trash-badmeta-');
+    try {
+      const lib = path.join(root, 'lib');
+      const ws = path.join(root, 'ws');
+      const home = path.join(root, 'home');
+      fs.mkdirSync(ws, { recursive: true });
+      fs.mkdirSync(home, { recursive: true });
+
+      createLibrarySkill(lib, 'delta', '---\nname: delta\n---\n# Delta\n');
+      runCliJson(['tags', 'delta', '--', 'keepme'], { library: lib, home, cwd: ws });
+      let res = runCliJson(['remove', 'delta', '--workspace', ws], { library: lib, home });
+      assert.equal(res.status, 0);
+      const trashId = path.basename(res.json.trashedTo);
+      const sidecarPath = path.join(lib, '.trash', '.meta', `${trashId}.json`);
+      assert.equal(fs.existsSync(sidecarPath), true);
+
+      const metaPath = path.join(lib, 'meta.json');
+      const broken = '{ not json';
+      fs.writeFileSync(metaPath, broken, 'utf8');
+
+      res = runCliJson(['trash', 'restore', '--', trashId], { library: lib, home, cwd: ws });
+      assert.equal(res.status, 4);
+      assert.equal(res.json.ok, false);
+      assert.equal(res.json.replaced, false);
+      assert.equal(res.json.errors[0].code, 'INVALID_META');
+
+      // Nothing moved: sidecar and trash entry stay, library skill not restored, meta untouched
+      assert.equal(fs.existsSync(sidecarPath), true);
+      assert.equal(fs.existsSync(path.join(lib, '.trash', trashId, 'SKILL.md')), true);
+      assert.equal(fs.existsSync(path.join(lib, 'skills', 'delta')), false);
+      assert.equal(fs.readFileSync(metaPath, 'utf8'), broken);
+
+      // Restore works again once meta.json is repaired
+      fs.writeFileSync(metaPath, JSON.stringify({ version: 1, skills: {} }) + '\n', 'utf8');
+      res = runCliJson(['trash', 'restore', '--', trashId], { library: lib, home, cwd: ws });
+      assert.equal(res.status, 0);
+      assert.equal(fs.existsSync(path.join(lib, 'skills', 'delta', 'SKILL.md')), true);
+    } finally {
+      cleanupDir(root);
+    }
+  });
+
   test('handles near-NAME_MAX skill names, legacy --replace metadata clearing, and resync mirror rebuild', () => {
     const root = makeTempRoot('orca-skill-trash-edge-');
     try {

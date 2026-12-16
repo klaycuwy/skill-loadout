@@ -3712,7 +3712,7 @@ function scanImportSource(sourceReal) {
   return { ok: true, entries, fileCount, totalBytes };
 }
 
-function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
+function cmdImport({ workspace, library, home, sourcePath, explicitName, replace }) {
   if (!sourcePath) {
     return {
       exitCode: EXIT_CODES.USAGE,
@@ -3973,10 +3973,14 @@ function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
     };
   }
 
+  // (v1.0.0 review A#10) Replacing the library folder changes its inode; rebuild mirrors in every
+  // workspace where the skill is enabled instead of leaving them on the old copy.
+  const errors = destExists ? resyncReplacedSkill(library, home, skillName) : [];
+  const exitCode = chooseExitCode(errors);
   return {
-    exitCode: EXIT_CODES.OK,
+    exitCode,
     payload: {
-      ok: true,
+      ok: exitCode === EXIT_CODES.OK,
       command: 'import',
       workspace,
       library,
@@ -3987,7 +3991,7 @@ function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
       trashedPath,
       fileCount: scan.fileCount,
       totalBytes: scan.totalBytes,
-      errors: [],
+      errors,
     },
   };
 }
@@ -4417,8 +4421,10 @@ function cmdInstallFrom({ workspace, library, home, token, names, replace }) {
       continue;
     }
     const sourcePath = candidate.path ? path.join(checkoutDir, ...candidate.path.split('/')) : checkoutDir;
-    const res = cmdImport({ workspace, library, sourcePath, explicitName: name, replace });
-    if (res.payload.ok) {
+    const res = cmdImport({ workspace, library, home, sourcePath, explicitName: name, replace });
+    if (res.payload.ok || res.payload.replaced) {
+      // A resync failure after a successful replace still counts as installed (v1.0.0 review A#10).
+      if (!res.payload.ok) errors.push(...(res.payload.errors || []));
       installed.push({
         name,
         path: candidate.path,
@@ -4435,9 +4441,6 @@ function cmdInstallFrom({ workspace, library, home, token, names, replace }) {
 
   if (installed.length > 0) {
     errors.push(...recordInstallSource(library, installed, info.source, new Date().toISOString()));
-    for (const item of installed) {
-      if (item.replaced) errors.push(...resyncReplacedSkill(library, home, item.name));
-    }
   }
   rmDirBestEffort(downloadDir);
 
@@ -5503,7 +5506,28 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
     };
   }
 
-  const regRes = readWorkspaceRegistry(library, { pruneWrite: !dryRun });
+  // (v1.0.0 review A#8) Validate meta.json before touching anything: remove later runs
+  // global sync from this metadata, and a silent fallback would strip every global link.
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  // Precheck reads must not prune workspaces.json if removal ends up blocked (v1.0.0 review A#7).
+  const regRes = readWorkspaceRegistry(library, { pruneWrite: false });
   if (!regRes.ok) {
     return {
       exitCode: EXIT_CODES.FAILURE,
@@ -5528,7 +5552,10 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
 
   const wsReports = [];
   const blockingWorkspaces = [];
+  const wsPlans = [];
 
+  // (v1.0.0 review A#7) Read-only precheck over every affected workspace before any
+  // mutation, so a blocker in one workspace leaves all the others untouched too.
   for (const wsPath of affectedWorkspaces) {
     let wsIsDir = false;
     try {
@@ -5545,7 +5572,6 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
     if (!rec.ok) {
       wsReports.push({ path: wsPath, present: false, action: 'error', errors: [rec.error] });
       blockingWorkspaces.push({ path: wsPath, errors: [rec.error] });
-      if (!dryRun) break;
       continue;
     }
 
@@ -5562,26 +5588,112 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
       continue;
     }
 
-    if (dryRun) {
-      const modErrors = targetInfos
-        .filter(({ info }) => info.userModified)
-        .map(({ info }) =>
+    const modErrors = targetInfos
+      .filter(({ info }) => info.userModified)
+      .map(({ info }) =>
+        makeError(
+          'LINK_CONFLICT',
+          `Mirror modified by user at ${info.path} (${info.detail || 'mirror modified by user'})`,
+          { name, path: info.path }
+        )
+      );
+    if (modErrors.length > 0) {
+      wsReports.push({ path: wsPath, present: true, action: 'error', errors: modErrors });
+      blockingWorkspaces.push({ path: wsPath, errors: modErrors });
+    } else {
+      const report = { path: wsPath, present: true, action: 'would_disable' };
+      wsReports.push(report);
+      wsPlans.push({ wsPath, rec, inRecord, targetInfos, report });
+    }
+  }
+
+  // Also precheck our managed global entries for <name> before mutating anything
+  const globalTargetInfos = GLOBAL_TARGETS.map((gTarget) => ({
+    gTarget,
+    info: inspectGlobalLink(home, library, gTarget, name),
+  }));
+  const globalBlockingErrors = [];
+  const globalRemoved = [];
+
+  if (blockingWorkspaces.length === 0) {
+    // Check if any global mirror is user-modified before removing any global link
+    for (const { info } of globalTargetInfos) {
+      if (info.userModified) {
+        globalBlockingErrors.push(
           makeError(
             'LINK_CONFLICT',
-            `Mirror modified by user at ${info.path} (${info.detail || 'mirror modified by user'})`,
+            dryRun
+              ? `Global mirror modified by user at ${info.path} (${info.detail || 'mirror modified by user'})`
+              : `Left user-modified global mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
             { name, path: info.path }
           )
         );
-      if (modErrors.length > 0) {
-        wsReports.push({ path: wsPath, present: true, action: 'error', errors: modErrors });
-        blockingWorkspaces.push({ path: wsPath, errors: modErrors });
-      } else {
-        wsReports.push({ path: wsPath, present: true, action: 'would_disable' });
       }
-      continue;
     }
+  }
 
-    // Real run: perform disable logic in wsPath
+  const blockedResult = () => {
+    const errors =
+      blockingWorkspaces.length > 0
+        ? [
+            makeError(
+              'REMOVE_BLOCKED',
+              `Cannot remove skill "${name}": cleanup blocked in workspace ${blockingWorkspaces[0].path}`,
+              { name, path: blockingWorkspaces[0].path }
+            ),
+          ]
+        : [
+            makeError(
+              'REMOVE_BLOCKED',
+              `Cannot remove skill "${name}": global cleanup blocked at ${globalBlockingErrors[0].path}`,
+              { name, path: globalBlockingErrors[0].path }
+            ),
+          ];
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: wsReports,
+        trashedTo: null,
+        errors,
+      },
+    };
+  };
+
+  if (blockingWorkspaces.length > 0 || globalBlockingErrors.length > 0) {
+    return blockedResult();
+  }
+
+  if (dryRun) {
+    return {
+      exitCode: EXIT_CODES.OK,
+      payload: {
+        ok: true,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun: true,
+        workspaces: wsReports,
+        trashedTo: null,
+        errors: [],
+      },
+    };
+  }
+
+  // Prune stale workspace registry entries only after prechecks pass (v1.0.0 review A#7).
+  if (regRes.pruned.length > 0) {
+    readWorkspaceRegistry(library, { pruneWrite: true });
+  }
+
+  // Real run: perform disable logic in each prechecked workspace
+  for (const plan of wsPlans) {
+    const { wsPath, rec, inRecord, targetInfos, report } = plan;
     const wsBlockingErrors = [];
     for (const { target, info } of targetInfos) {
       if (info.status === 'missing') continue;
@@ -5634,131 +5746,46 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
     }
 
     if (wsBlockingErrors.length > 0) {
-      wsReports.push({ path: wsPath, present: true, action: 'error', errors: wsBlockingErrors });
+      report.action = 'error';
+      report.errors = wsBlockingErrors;
       blockingWorkspaces.push({ path: wsPath, errors: wsBlockingErrors });
       break;
     }
 
-    wsReports.push({ path: wsPath, present: true, action: 'disabled' });
+    report.action = 'disabled';
   }
 
-  // Also check (and in real run, remove) our managed global entries for <name> BEFORE trashing
-  const globalTargetInfos = GLOBAL_TARGETS.map((gTarget) => ({
-    gTarget,
-    info: inspectGlobalLink(home, library, gTarget, name),
-  }));
-  const globalBlockingErrors = [];
-  const globalRemoved = [];
-
-  if (blockingWorkspaces.length === 0) {
-    if (dryRun) {
-      for (const { info } of globalTargetInfos) {
-        if (info.userModified) {
+  if (blockingWorkspaces.length === 0 && globalBlockingErrors.length === 0) {
+    for (const { gTarget, info } of globalTargetInfos) {
+      if (info.status === 'missing') continue;
+      if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
+        try {
+          removeManagedEntry(info.path, {
+            isMirror: gTarget.mode === 'mirror',
+            legacySymlink: Boolean(info.legacySymlink),
+          });
+          globalRemoved.push({ name, dir: gTarget.key, mode: gTarget.mode, path: info.path });
+        } catch (err) {
           globalBlockingErrors.push(
-            makeError(
-              'LINK_CONFLICT',
-              `Global mirror modified by user at ${info.path} (${info.detail || 'mirror modified by user'})`,
-              { name, path: info.path }
-            )
+            makeError('IO_ERROR', `Failed to remove global managed entry ${info.path}: ${err.message}`, {
+              name,
+              path: info.path,
+            })
           );
         }
       }
-    } else {
-      // First check if any global mirror is user-modified before removing any global link
-      for (const { info } of globalTargetInfos) {
-        if (info.userModified) {
-          globalBlockingErrors.push(
-            makeError(
-              'LINK_CONFLICT',
-              `Left user-modified global mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
-              { name, path: info.path }
-            )
-          );
-        }
-      }
-
-      if (globalBlockingErrors.length === 0) {
-        for (const { gTarget, info } of globalTargetInfos) {
-          if (info.status === 'missing') continue;
-          if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
-            try {
-              removeManagedEntry(info.path, {
-                isMirror: gTarget.mode === 'mirror',
-                legacySymlink: Boolean(info.legacySymlink),
-              });
-              globalRemoved.push({ name, dir: gTarget.key, mode: gTarget.mode, path: info.path });
-            } catch (err) {
-              globalBlockingErrors.push(
-                makeError('IO_ERROR', `Failed to remove global managed entry ${info.path}: ${err.message}`, {
-                  name,
-                  path: info.path,
-                })
-              );
-            }
-          }
-          // Foreign/unmanaged entries in global dirs do NOT block and are left untouched
-        }
-      }
+      // Foreign/unmanaged entries in global dirs do NOT block and are left untouched
     }
   }
 
   if (blockingWorkspaces.length > 0 || globalBlockingErrors.length > 0) {
-    const errors =
-      blockingWorkspaces.length > 0
-        ? [
-            makeError(
-              'REMOVE_BLOCKED',
-              `Cannot remove skill "${name}": cleanup blocked in workspace ${blockingWorkspaces[0].path}`,
-              { name, path: blockingWorkspaces[0].path }
-            ),
-          ]
-        : [
-            makeError(
-              'REMOVE_BLOCKED',
-              `Cannot remove skill "${name}": global cleanup blocked at ${globalBlockingErrors[0].path}`,
-              { name, path: globalBlockingErrors[0].path }
-            ),
-          ];
-    return {
-      exitCode: EXIT_CODES.FAILURE,
-      payload: {
-        ok: false,
-        command: 'remove',
-        workspace,
-        library,
-        name,
-        dryRun,
-        workspaces: wsReports,
-        trashedTo: null,
-        errors,
-      },
-    };
-  }
-
-  if (dryRun) {
-    return {
-      exitCode: EXIT_CODES.OK,
-      payload: {
-        ok: true,
-        command: 'remove',
-        workspace,
-        library,
-        name,
-        dryRun: true,
-        workspaces: wsReports,
-        trashedTo: null,
-        errors: [],
-      },
-    };
+    return blockedResult();
   }
 
   // Capture existing metadata before trashing so trash restore can bring back tags & source
-  const metaResBeforeTrash = readLibraryMeta(library);
   const prevSkillMeta =
-    metaResBeforeTrash.ok &&
-    metaResBeforeTrash.data.skills &&
-    Object.prototype.hasOwnProperty.call(metaResBeforeTrash.data.skills, name)
-      ? metaResBeforeTrash.data.skills[name]
+    metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, name)
+      ? metaRes.data.skills[name]
       : null;
 
   // Move <lib>/skills/<name> to <lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ> (rename; never rm)
@@ -5792,10 +5819,10 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
     };
   }
 
-  // Delete skill entry from meta.json (preserving other skills, globalCategories, and unknown keys)
-  const metaRes = readLibraryMeta(library);
-  let latestMetaData = metaRes.ok ? metaRes.data : { version: META_VERSION, skills: {} };
-  if (metaRes.ok && metaRes.exists && metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, name)) {
+  // Delete skill entry from meta.json (preserving other skills, globalCategories, and unknown keys).
+  // metaRes was validated before any mutation (v1.0.0 review A#8).
+  let latestMetaData = metaRes.data;
+  if (metaRes.exists && metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, name)) {
     const nextData = { ...metaRes.data, version: META_VERSION, skills: { ...metaRes.data.skills } };
     delete nextData.skills[name];
     try {
@@ -6106,6 +6133,28 @@ function cmdTrash({ workspace, library, home, args, replace }) {
     };
   }
 
+  // (v1.0.0 review A#8) Validate meta.json before moving anything: restore used to move the
+  // entry and delete its sidecar first, then fail and lose the saved tags.
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: targetName,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [metaRes.error],
+      },
+    };
+  }
+
   const skillsDir = getLibrarySkillsDir(library);
   const destDir = getExpectedSkillDir(library, targetName);
   const destExists = fs.existsSync(destDir);
@@ -6141,12 +6190,9 @@ function cmdTrash({ workspace, library, home, args, replace }) {
     if (destExists) {
       const ts = formatTimestamp();
       const alloc = allocateTrashPath(library, targetName, ts, entryDir);
-      const existingMetaRes = readLibraryMeta(library);
       const prevMeta =
-        existingMetaRes.ok &&
-        existingMetaRes.data.skills &&
-        Object.prototype.hasOwnProperty.call(existingMetaRes.data.skills, targetName)
-          ? existingMetaRes.data.skills[targetName]
+        metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, targetName)
+          ? metaRes.data.skills[targetName]
           : null;
       renameSyncSafe(destDir, alloc.path);
       trashedPath = canonicalPath(alloc.path);
@@ -6201,39 +6247,30 @@ function cmdTrash({ workspace, library, home, args, replace }) {
       ? sidecar.meta
       : null;
 
-  const metaRes = readLibraryMeta(library);
-  let latestMetaData = metaRes.ok ? metaRes.data : { version: META_VERSION, skills: {} };
+  // metaRes was validated before the move (v1.0.0 review A#8)
+  let latestMetaData = metaRes.data;
   if (savedMeta) {
-    if (metaRes.ok) {
-      const nextData = {
-        ...metaRes.data,
-        version: META_VERSION,
-        skills: {
-          ...metaRes.data.skills,
-          [targetName]: savedMeta,
-        },
-      };
-      try {
-        writeLibraryMeta(library, nextData);
-        latestMetaData = nextData;
-        restoredTags = getSkillTagsFromMeta(nextData, targetName);
-      } catch (err) {
-        errors.push(
-          makeError('IO_ERROR', `Restored "${targetName}" but failed updating meta.json: ${err.message}`, {
-            name: targetName,
-            path: getMetaPath(library),
-          })
-        );
-      }
-    } else if (metaRes.error) {
+    const nextData = {
+      ...metaRes.data,
+      version: META_VERSION,
+      skills: {
+        ...metaRes.data.skills,
+        [targetName]: savedMeta,
+      },
+    };
+    try {
+      writeLibraryMeta(library, nextData);
+      latestMetaData = nextData;
+      restoredTags = getSkillTagsFromMeta(nextData, targetName);
+    } catch (err) {
       errors.push(
-        makeError('META_ERROR', `Restored "${targetName}" but could not restore saved tags because meta.json is unreadable: ${metaRes.error.message}`, {
+        makeError('IO_ERROR', `Restored "${targetName}" but failed updating meta.json: ${err.message}`, {
           name: targetName,
           path: getMetaPath(library),
         })
       );
     }
-  } else if (destExists && metaRes.ok) {
+  } else if (destExists) {
     // Legacy trash item without sidecar replaced an existing skill: do not silently carry over
     // the replaced skill's tags/source onto the restored legacy copy (the replaced copy's meta is preserved in its own trash sidecar).
     if (metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, targetName)) {
@@ -6256,7 +6293,7 @@ function cmdTrash({ workspace, library, home, args, replace }) {
       }
     }
     restoredTags = [];
-  } else if (metaRes.ok) {
+  } else {
     restoredTags = getSkillTagsFromMeta(metaRes.data, targetName);
   }
 
@@ -6955,6 +6992,7 @@ export function runCli(argv) {
       result = cmdImport({
         workspace,
         library,
+        home,
         sourcePath: opts.positionals[0],
         explicitName: opts.name,
         replace: opts.replace,

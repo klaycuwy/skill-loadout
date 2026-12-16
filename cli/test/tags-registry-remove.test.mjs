@@ -343,11 +343,13 @@ describe('orca-skill remove command', () => {
     assert.deepEqual(metaAfter.skills['keep-skill'], { tags: ['stay'] });
   });
 
-  it('blocks removal with REMOVE_BLOCKED when a workspace has a user-modified mirror, leaving library untouched', () => {
+  // Regression (v1.0.0 review A#7): a blocker in one workspace must be detected before any
+  // other workspace is cleaned, so REMOVE_BLOCKED leaves every workspace exactly as it was.
+  it('blocks removal with REMOVE_BLOCKED when a workspace has a user-modified mirror, leaving all workspaces and library untouched', () => {
     const skillDir = createLibrarySkill(library, 'guarded', '---\nname: guarded\n---\n');
     runCliJson(['tags', 'guarded', 'important'], { library });
 
-    // Sorted order: ws-a-clean comes before ws-b-dirty so ws-a-clean is cleaned first, then ws-b-dirty blocks
+    // Sorted order: ws-a-clean comes before ws-b-dirty, which used to clean ws-a-clean before blocking
     const wsClean = path.join(root, 'ws-a-clean');
     const wsDirty = path.join(root, 'ws-b-dirty');
     fs.mkdirSync(wsClean, { recursive: true });
@@ -367,16 +369,53 @@ describe('orca-skill remove command', () => {
     assert.equal(rem.json.errors[0].code, 'REMOVE_BLOCKED');
 
     const byPath = Object.fromEntries(rem.json.workspaces.map((w) => [w.path, w]));
-    assert.equal(byPath[fs.realpathSync(wsClean)].action, 'disabled');
+    assert.equal(byPath[fs.realpathSync(wsClean)].action, 'would_disable');
     assert.equal(byPath[fs.realpathSync(wsDirty)].action, 'error');
     assert.ok(byPath[fs.realpathSync(wsDirty)].errors.length > 0);
 
-    // wsClean stayed cleaned, wsDirty mirror untouched, library skill & meta.json untouched
-    assert.equal(fs.existsSync(path.join(wsClean, '.agents/skills/guarded')), false);
+    // wsClean stayed untouched, wsDirty mirror untouched, library skill & meta.json untouched
+    assert.equal(fs.existsSync(path.join(wsClean, '.agents/skills/guarded/SKILL.md')), true);
+    assert.equal(fs.lstatSync(path.join(wsClean, '.claude/skills/guarded')).isSymbolicLink(), true);
+    const cleanRec = JSON.parse(fs.readFileSync(path.join(wsClean, '.orca-skills.json'), 'utf8'));
+    assert.deepEqual(cleanRec.enabled.guarded, ['claude', 'antigravity', 'codebuddy', 'codex']);
     assert.equal(fs.readFileSync(userFile, 'utf8'), 'precious user edit\n');
     assert.equal(fs.existsSync(path.join(skillDir, 'SKILL.md')), true);
     const meta = JSON.parse(fs.readFileSync(path.join(library, 'meta.json'), 'utf8'));
     assert.deepEqual(meta.skills.guarded.tags, ['important']);
+  });
+
+  // Regression (v1.0.0 review A#8): remove used to ignore an unreadable meta.json and run
+  // global sync with empty metadata, detaching every global skill.
+  it('remove fails before touching anything when meta.json is unreadable', () => {
+    createLibrarySkill(library, 'g-skill', '---\nname: g-skill\n---\n');
+    createLibrarySkill(library, 'other', '---\nname: other\n---\n');
+    const home = path.join(root, 'home');
+    const ws = path.join(root, 'ws');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(ws, { recursive: true });
+
+    assert.equal(runCliJson(['tags', 'g-skill', 'cat'], { library, home }).status, 0);
+    assert.equal(runCliJson(['global', 'set', 'cat', 'on'], { library, home }).status, 0);
+    assert.equal(runCliJson(['enable', 'other', '--workspace', ws], { library, home }).status, 0);
+    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/g-skill')).isSymbolicLink(), true);
+
+    const metaPath = path.join(library, 'meta.json');
+    fs.writeFileSync(metaPath, '{ broken', 'utf8');
+
+    const rem = runCliJson(['remove', 'other', '--workspace', ws], { library, home });
+    assert.equal(rem.status, 4);
+    assert.equal(rem.json.ok, false);
+    assert.equal(rem.json.trashedTo, null);
+    assert.equal(rem.json.errors[0].code, 'INVALID_META');
+
+    // Global links, workspace links, library skill, and meta.json all stay untouched
+    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/g-skill')).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(home, '.agents/skills/g-skill/SKILL.md')), true);
+    assert.equal(fs.existsSync(path.join(library, 'skills/other/SKILL.md')), true);
+    assert.equal(fs.existsSync(path.join(ws, '.agents/skills/other/SKILL.md')), true);
+    assert.equal(fs.existsSync(path.join(ws, '.claude/skills/other')), true);
+    assert.equal(fs.existsSync(path.join(library, '.trash')), false);
+    assert.equal(fs.readFileSync(metaPath, 'utf8'), '{ broken');
   });
 
   it('does NOT block on a user real same-name folder (without our marker) and leaves it untouched', () => {

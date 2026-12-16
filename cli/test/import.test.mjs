@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   makeTempRoot,
   cleanupDir,
+  createLibrarySkill,
   createSkillDir,
   runCliJson,
 } from './helpers.mjs';
@@ -113,6 +114,29 @@ describe('orca-skill import command', () => {
     const copiedLink = path.join(library, 'skills', 'internal-link', 'GUIDE.md');
     assert.equal(fs.lstatSync(copiedLink).isSymbolicLink(), true);
     assert.equal(fs.readFileSync(copiedLink, 'utf8'), 'hello\n');
+  });
+
+  // Regression (v1.0.0 review A#10): replace changes the library folder inode; mirrors in
+  // workspaces where the skill is enabled must be rebuilt instead of staying on the old copy.
+  it('import --replace resyncs mirrors of workspaces where the skill is enabled', () => {
+    const ws = path.join(root, 'ws');
+    const home = path.join(root, 'home');
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(home, { recursive: true });
+
+    createLibrarySkill(library, 'sync-skill', '---\nname: sync-skill\n---\n# v1\n');
+    const en = runCliJson(['enable', 'sync-skill', '--workspace', ws], { library, home });
+    assert.equal(en.status, 0);
+    const mirrorMd = path.join(ws, '.agents', 'skills', 'sync-skill', 'SKILL.md');
+    assert.match(fs.readFileSync(mirrorMd, 'utf8'), /# v1/);
+
+    const v2 = createSkillDir(srcRoot, 'sync-skill', '---\nname: sync-skill\n---\n# v2\n');
+    const rep = runCliJson(['import', v2, '--replace'], { library, home, cwd: ws });
+    assert.equal(rep.status, 0);
+    assert.equal(rep.json.ok, true);
+    assert.equal(rep.json.replaced, true);
+    assert.match(fs.readFileSync(mirrorMd, 'utf8'), /# v2/);
+    assert.match(fs.readFileSync(path.join(ws, '.claude', 'skills', 'sync-skill', 'SKILL.md'), 'utf8'), /# v2/);
   });
 
   it('refuses imports exceeding 2000 files or 50 MiB', () => {
