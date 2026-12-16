@@ -38,7 +38,6 @@ import {
   getSkillActiveAgents,
   isCategoryGlobal,
   isPanelBusy,
-  isSkillOn,
   isValidCachedUpdateCheck,
   openCategoryRenameState,
   openTagEditorState,
@@ -343,8 +342,7 @@ export class PanelController {
       pendingDelete: null,
       pendingGlobalConfirm: null,
       trash: null,
-      trashNotice: null,
-      stickySections: {}
+      trashNotice: null
     })
     void this.refreshList({ restart: true, background: true })
   }
@@ -413,8 +411,6 @@ export class PanelController {
     this.queuedBackgroundRefresh = false
     const background = options?.background === true && this.state.list !== null
     this.patchState({
-      // A load the user asked for puts every skill back in its own section.
-      ...(background ? {} : { stickySections: {} }),
       pendingAction: background ? null : { kind: 'refresh' },
       revalidating: background,
       error: null,
@@ -751,11 +747,8 @@ export class PanelController {
   ): Promise<void> {
     if (isPanelBusy(this.state)) return
     const before = this.state.list?.skills.find((s) => s.name === name)
-    // Shown as on/off at once; put back below if the change fails. The row stays in its section.
-    const sticky = this.state.stickySections
+    // Shown as on/off at once, and moved to its new section; put back below if the change fails.
     this.patchState({
-      stickySections:
-        before && !(name in sticky) ? { ...sticky, [name]: isSkillOn(before) } : sticky,
       pendingAction: { kind: 'skillAgent', skill: name, agent: clickedAgent },
       error: null,
       list: withSkillAgents(this.state.list, name, nextAgents, nextAgents.length > 0)

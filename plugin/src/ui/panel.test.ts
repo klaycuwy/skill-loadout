@@ -369,7 +369,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   localCtrl.dispose()
 })
 
-test('skills are grouped global, enabled, not enabled; a toggled row keeps its section until a refresh', async () => {
+test('skills are grouped global, enabled, not enabled; a toggled row moves to its new section at once', async () => {
   const server: Record<string, AgentId[]> = { alpha: [], beta: ['claude'], gamma: [], delta: [] }
   const bridge = createMockBridge({
     requests: {
@@ -401,22 +401,24 @@ test('skills are grouped global, enabled, not enabled; a toggled row keeps its s
   // Global first, then enabled, then not enabled; each in library order.
   assert.deepEqual(names(), ['delta', 'beta', 'alpha', 'gamma'])
 
-  // A toggle does not move the row: gamma stays under 未启用 while it is switched on.
+  // Switching a skill on moves it up to 已启用 at once, before the server answers.
   const toggled = controller.toggleSkillAgent('gamma', 'claude')
-  assert.deepEqual(sections(), { global: ['delta'], enabled: ['beta'], disabled: ['alpha', 'gamma'] })
+  assert.deepEqual(sections(), { global: ['delta'], enabled: ['beta', 'gamma'], disabled: ['alpha'] })
   await toggled
-  assert.deepEqual(sections(), { global: ['delta'], enabled: ['beta'], disabled: ['alpha', 'gamma'] })
-  // Switching it off again keeps it there too, and so does switching beta off.
+  assert.deepEqual(sections(), { global: ['delta'], enabled: ['beta', 'gamma'], disabled: ['alpha'] })
+  // Switching all agents on moves it up too; switching off moves it back down.
+  await controller.toggleAllSkillAgents('alpha')
+  assert.deepEqual(sections(), { global: ['delta'], enabled: ['alpha', 'beta', 'gamma'], disabled: [] })
   await controller.toggleSkillAgent('beta', 'claude')
-  assert.deepEqual(sections(), { global: ['delta'], enabled: ['beta'], disabled: ['alpha', 'gamma'] })
+  assert.deepEqual(sections(), { global: ['delta'], enabled: ['alpha', 'gamma'], disabled: ['beta'] })
 
-  // A refresh the user asks for puts each skill in its own section.
+  // A refresh keeps the same sections.
   await controller.refreshList()
-  assert.deepEqual(sections(), { global: ['delta'], enabled: ['gamma'], disabled: ['alpha', 'beta'] })
+  assert.deepEqual(sections(), { global: ['delta'], enabled: ['alpha', 'gamma'], disabled: ['beta'] })
 
-  // A category view uses the same sections (beta is off since the refresh).
+  // A category view uses the same sections.
   controller.selectCategory('t')
-  assert.deepEqual(sections(), { global: [], enabled: [], disabled: ['alpha', 'beta'] })
+  assert.deepEqual(sections(), { global: [], enabled: ['alpha'], disabled: ['beta'] })
   controller.dispose()
 })
 

@@ -138,7 +138,6 @@ export type PanelState = {
    * listed under before. They keep that section until then, so a row does not jump under the
    * pointer while it is being toggled.
    */
-  stickySections: Record<string, boolean>
 }
 
 export function createInitialState(): PanelState {
@@ -171,7 +170,6 @@ export function createInitialState(): PanelState {
     renamingCategory: null,
     skillSummaries: {},
     expandedSkills: [],
-    stickySections: {}
   }
 }
 
@@ -316,8 +314,7 @@ export function getSkillSections(state: PanelState): Record<SectionId, SkillItem
       sections.global.push(skill)
       continue
     }
-    const on = state.stickySections[skill.name] ?? isSkillOn(skill)
-    sections[on ? 'enabled' : 'disabled'].push(skill)
+    sections[isSkillOn(skill) ? 'enabled' : 'disabled'].push(skill)
   }
   return sections
 }
