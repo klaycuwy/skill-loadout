@@ -100,18 +100,38 @@ test('control characters and oversized commands are refused', () => {
   assert.throws(build('/a', Array.from({ length: 30 }, (_, i) => `${'n'.repeat(200)}${i}`)), /Too many/)
 })
 
-test('abort while polling closes the terminal', async () => {
+test('abort while polling closes the terminal and retries close even after abort', async () => {
   const controller = new AbortController()
+  let closeAttempts = 0
   const fake = createFakeOrca({ onRead: (count) => void (count === 2 && controller.abort()) })
   const code = await codeOf(
     runInWorkspace(TARGET, 'true', {
-      cli: createOrcaCli(fake.runner),
+      cli: createOrcaCli(async (args, options) => {
+        if (args[1] === 'close') {
+          closeAttempts += 1
+          if (closeAttempts === 1) {
+            return {
+              stdout: JSON.stringify({
+                ok: false,
+                error: { code: 'remote_runtime_unavailable', message: 'relay hiccup' }
+              }),
+              stderr: '',
+              exitCode: 1
+            }
+          }
+        }
+        return fake.runner(args, options)
+      }),
       timeoutMs: 5000,
       pollIntervalMs: 5,
+      connectRetryDelaysMs: [1, 1],
       signal: controller.signal
     })
   )
   assert.equal(code, 'cancelled')
+  // Wait briefly for the detached retry to finish closing the tab.
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(closeAttempts, 2)
   assert.deepEqual(fake.closed, ['term_1'])
 })
 

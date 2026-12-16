@@ -45,6 +45,7 @@ const READ_TIMEOUT_MS = 15_000
 const CLOSE_TIMEOUT_MS = 15_000
 /** A slow relayed link (hundreds of ms per round trip) sometimes fails the CLI's connect. */
 const CONNECT_RETRY_DELAYS_MS = [1_500, 3_000, 5_000]
+const CLOSE_RETRY_DELAYS_MS = [1_000, 2_500]
 
 function isConnectFailure(err: unknown): boolean {
   return err instanceof SkillSyncError && err.code === 'remote_runtime_unavailable'
@@ -264,14 +265,36 @@ async function runNow(
     // Not awaited: the answer is already in hand, and closing costs one more CLI process.
     // `--tab` removes the whole tab: closing only the pane leaves an empty tab on a paired client,
     // which then keeps trying to reconnect to the terminal that is gone.
-    void cli
-      .call(['terminal', 'close', ...environmentArgs, '--terminal', handle, '--tab'], {
-        timeoutMs: CLOSE_TIMEOUT_MS
-      })
-      .catch((err: unknown) => {
-        options.log?.(`skill-sync: could not close terminal ${handle}: ${errorMessageOf(err)}`)
-      })
+    // Never pass the caller's AbortSignal: switching workspaces aborts the request, and cleanup
+    // must still retry through transient relay/timeout failures so no `skill-sync` tab is left open.
+    closeTerminalInBackground(environmentArgs, handle, options)
   }
+}
+
+function closeTerminalInBackground(
+  environmentArgs: readonly string[],
+  handle: string,
+  options: RunOptions
+): void {
+  const closeCli = withConnectRetry(options.cli, undefined, options.connectRetryDelaysMs, options.log)
+  const retryDelays = options.connectRetryDelaysMs ?? CLOSE_RETRY_DELAYS_MS
+  void (async () => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await closeCli.call(['terminal', 'close', ...environmentArgs, '--terminal', handle, '--tab'], {
+          timeoutMs: CLOSE_TIMEOUT_MS
+        })
+        return
+      } catch (err: unknown) {
+        const rejected = err instanceof SkillSyncError && err.rejected
+        if (rejected || attempt >= retryDelays.length) {
+          options.log?.(`skill-sync: could not close terminal ${handle}: ${errorMessageOf(err)}`)
+          return
+        }
+        await sleep(retryDelays[attempt])
+      }
+    }
+  })()
 }
 
 export function runInWorkspace(
