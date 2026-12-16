@@ -14,6 +14,7 @@ const ORIGIN_RE = /(?:^|[/:])orca-skill-sync(?:\.git)?$/i
 export type FindRepoOptions = {
   pluginRepoPath?: string
   moduleDir?: string | null
+  /** Ignored: kept only for caller compatibility; cwd is never walked (v1.0.0 review D4). */
   cwd?: string
   env?: Record<string, string | undefined>
   platform?: string
@@ -195,9 +196,9 @@ export function findPluginRepoRoot(options: FindRepoOptions = {}): string {
   const fromModule = walkUp(moduleDir)
   if (fromModule) return fromModule
 
-  const cwd = options.cwd ?? process.cwd()
-  const fromCwd = walkUp(cwd)
-  if (fromCwd) return fromCwd
+  // Do not walk up from process.cwd() (v1.0.0 review D4): an untrusted workspace with a
+  // spoofed .git + plugin/orca-plugin.json must not be treated as the plugin repo or
+  // supply cli/orca-skill.mjs to localCli.ts.
 
   const userProfile = envValue(env, 'USERPROFILE', platform)?.trim()
   if (userProfile) {
@@ -269,17 +270,37 @@ async function inspectRepo(options: SelfUpdateOptions): Promise<{
     )
   }
 
-  await runGitOrThrow(runner, root, ['fetch', '--quiet', 'origin'], {
-    timeoutMs: GIT_NETWORK_TIMEOUT_MS,
-    signal
-  })
-
   const branch = (
     await runGitOrThrow(runner, root, ['rev-parse', '--abbrev-ref', 'HEAD'], {
       timeoutMs: GIT_FAST_TIMEOUT_MS,
       signal
     })
   ).trim()
+  if (!branch || branch === 'HEAD') {
+    throw new SkillSyncError(
+      'plugin_repo_upstream_mismatch',
+      'The plugin repository is in detached HEAD state and cannot be updated automatically.'
+    )
+  }
+
+  // Verify the current branch's upstream remote is actually `origin` (validated above)
+  // so `runUpdate` never pulls from an unverified remote (v1.0.0 review D4).
+  const upstreamRemoteOut = await runner(
+    ['-C', root, 'config', '--get', '--', `branch.${branch}.remote`],
+    { timeoutMs: GIT_FAST_TIMEOUT_MS, signal }
+  )
+  const upstreamRemote = upstreamRemoteOut.stdout.trim()
+  if (upstreamRemoteOut.exitCode !== 0 || upstreamRemote !== 'origin') {
+    throw new SkillSyncError(
+      'plugin_repo_upstream_mismatch',
+      `Branch ${branch} tracks remote "${upstreamRemote || 'none'}" instead of "origin". Automatic updates only pull from origin.`
+    )
+  }
+
+  await runGitOrThrow(runner, root, ['fetch', '--quiet', 'origin'], {
+    timeoutMs: GIT_NETWORK_TIMEOUT_MS,
+    signal
+  })
 
   const head = (
     await runGitOrThrow(runner, root, ['rev-parse', '--short', 'HEAD'], {
@@ -361,7 +382,9 @@ export async function runUpdate(options: SelfUpdateOptions = {}): Promise<Update
   }
 
   const from = status.head
-  await runGitOrThrow(runner, root, ['pull', '--ff-only'], {
+  // Pull explicitly from the validated `origin` remote and current branch rather than
+  // relying on implicit upstream resolution (v1.0.0 review D4).
+  await runGitOrThrow(runner, root, ['pull', '--ff-only', '--', 'origin', status.branch], {
     timeoutMs: GIT_NETWORK_TIMEOUT_MS,
     signal
   })

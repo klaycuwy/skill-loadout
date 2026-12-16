@@ -45,7 +45,7 @@ function makeFakeGit(handlers: Record<string, { stdout?: string; stderr?: string
   return { calls, runner }
 }
 
-test('findPluginRepoRoot respects discovery order: setting > moduleDir > cwd > USERPROFILE/HOME', () => {
+test('findPluginRepoRoot respects discovery order: setting > moduleDir > USERPROFILE/HOME and ignores cwd', () => {
   const fs = makeFs([
     'C:\\custom\\repo',
     'C:\\from-module',
@@ -77,6 +77,7 @@ test('findPluginRepoRoot respects discovery order: setting > moduleDir > cwd > U
     'C:\\from-module'
   )
 
+  // Regression (v1.0.0 review D4): cwd inside another repo is ignored and falls through to USERPROFILE.
   assert.equal(
     findPluginRepoRoot({
       ...fs,
@@ -85,18 +86,21 @@ test('findPluginRepoRoot respects discovery order: setting > moduleDir > cwd > U
       moduleDir: null,
       cwd: 'C:\\from-cwd\\plugin'
     }),
-    'C:\\from-cwd'
+    'C:\\Users\\alice\\orca-skill-sync'
   )
 
-  assert.equal(
-    findPluginRepoRoot({
-      ...fs,
-      platform: 'win32',
-      env,
-      moduleDir: null,
-      cwd: 'C:\\other'
-    }),
-    'C:\\Users\\alice\\orca-skill-sync'
+  // Regression (v1.0.0 review D4): when only cwd points to a repo, it must not be recognized.
+  const cwdOnlyFs = makeFs(['C:\\from-cwd'])
+  assert.throws(
+    () =>
+      findPluginRepoRoot({
+        ...cwdOnlyFs,
+        platform: 'win32',
+        env,
+        moduleDir: null,
+        cwd: 'C:\\from-cwd\\plugin'
+      }),
+    (err: Error & { code?: string }) => err.code === 'plugin_repo_not_found'
   )
 
   assert.throws(
@@ -159,6 +163,7 @@ test('runUpdate refuses dirty repo with changed files and never pulls', async ()
   const { calls, runner } = makeFakeGit({
     'remote get-url origin': { stdout: 'https://github.com/klaycuwy/ORCA-SKILL-SYNC.git\n' },
     'rev-parse --abbrev-ref HEAD': { stdout: 'main\n' },
+    'config --get -- branch.main.remote': { stdout: 'origin\n' },
     'rev-parse --short HEAD': { stdout: 'abc1234\n' },
     'rev-parse --abbrev-ref @{u}': { stdout: 'origin/main\n' },
     'rev-list --left-right --count HEAD...@{u}': { stdout: '0\t2\n' },
@@ -188,6 +193,7 @@ test('runUpdate refuses diverged repo and never pulls', async () => {
   const { calls, runner } = makeFakeGit({
     'remote get-url origin': { stdout: 'https://github.com/klaycuwy/orca-skill-sync\n' },
     'rev-parse --abbrev-ref HEAD': { stdout: 'main\n' },
+    'config --get -- branch.main.remote': { stdout: 'origin\n' },
     'rev-parse --short HEAD': { stdout: 'abc1234\n' },
     'rev-parse --abbrev-ref @{u}': { stdout: 'origin/main\n' },
     'rev-list --left-right --count HEAD...@{u}': { stdout: '1\t1\n' },
@@ -214,6 +220,7 @@ test('runUpdate returns updated: false when up to date, and pulls --ff-only with
   const upToDate = makeFakeGit({
     'remote get-url origin': { stdout: 'https://github.com/klaycuwy/orca-skill-sync.git\n' },
     'rev-parse --abbrev-ref HEAD': { stdout: 'main\n' },
+    'config --get -- branch.main.remote': { stdout: 'origin\n' },
     'rev-parse --short HEAD': { stdout: 'abc1234\n' },
     'rev-parse --abbrev-ref @{u}': { stdout: 'origin/main\n' },
     'rev-list --left-right --count HEAD...@{u}': { stdout: '0\t0\n' },
@@ -237,6 +244,7 @@ test('runUpdate returns updated: false when up to date, and pulls --ff-only with
     const cmd = args.slice(2).join(' ')
     if (cmd === 'remote get-url origin') return { stdout: 'https://github.com/klaycuwy/orca-skill-sync.git\n', stderr: '', exitCode: 0 }
     if (cmd === 'rev-parse --abbrev-ref HEAD') return { stdout: 'main\n', stderr: '', exitCode: 0 }
+    if (cmd === 'config --get -- branch.main.remote') return { stdout: 'origin\n', stderr: '', exitCode: 0 }
     if (cmd === 'rev-parse --short HEAD') {
       headCalls += 1
       return { stdout: headCalls === 1 ? 'abc1234\n' : 'def5678\n', stderr: '', exitCode: 0 }
@@ -263,5 +271,49 @@ test('runUpdate returns updated: false when up to date, and pulls --ff-only with
       { hash: 'ccc1111', subject: 'fix: first' }
     ]
   })
-  assert.ok(behindCalls.some((c) => c.includes('pull') && c.includes('--ff-only')))
+  assert.ok(
+    behindCalls.some(
+      (c) => c.includes('pull') && c.includes('--ff-only') && c.includes('origin') && c.includes('main')
+    )
+  )
+})
+
+// Regression (v1.0.0 review D4): reject when branch upstream remote is not `origin` (or unset / detached HEAD).
+test('checkUpdate and runUpdate reject when branch upstream remote is not origin', async () => {
+  const fs = makeFs(['/srv/repo'])
+  const baseOpts = {
+    ...fs,
+    platform: 'linux',
+    env: { PATH: '/usr/bin' },
+    isExecutable: (p: string) => p === '/usr/bin/git',
+    pluginRepoPath: '/srv/repo'
+  }
+
+  for (const handlers of [
+    {
+      'remote get-url origin': { stdout: 'https://github.com/klaycuwy/orca-skill-sync.git\n' },
+      'rev-parse --abbrev-ref HEAD': { stdout: 'main\n' },
+      'config --get -- branch.main.remote': { stdout: 'evil\n' }
+    },
+    {
+      'remote get-url origin': { stdout: 'https://github.com/klaycuwy/orca-skill-sync.git\n' },
+      'rev-parse --abbrev-ref HEAD': { stdout: 'main\n' },
+      'config --get -- branch.main.remote': { stdout: '', exitCode: 1 }
+    },
+    {
+      'remote get-url origin': { stdout: 'https://github.com/klaycuwy/orca-skill-sync.git\n' },
+      'rev-parse --abbrev-ref HEAD': { stdout: 'HEAD\n' }
+    }
+  ]) {
+    const { calls, runner } = makeFakeGit(handlers)
+    await assert.rejects(
+      () => checkUpdate({ ...baseOpts, createRunner: () => runner }),
+      (err: Error & { code?: string }) => err.code === 'plugin_repo_upstream_mismatch'
+    )
+    await assert.rejects(
+      () => runUpdate({ ...baseOpts, createRunner: () => runner }),
+      (err: Error & { code?: string }) => err.code === 'plugin_repo_upstream_mismatch'
+    )
+    assert.equal(calls.some((c) => c.includes('fetch') || c.includes('pull')), false)
+  }
 })

@@ -112,6 +112,28 @@ test('resolveLocalCliScript prefers explicit setting, then installed library bin
     }),
     bundled
   )
+
+  // Regression (v1.0.0 review D4): cwd inside another repo must never be used to load cli/orca-skill.mjs.
+  const untrustedRoot = 'C:\\untrusted\\repo'
+  const untrustedBundled = `${untrustedRoot}\\cli\\orca-skill.mjs`
+  const untrustedExisting = new Set([
+    `${untrustedRoot}\\.git`,
+    `${untrustedRoot}\\plugin\\orca-plugin.json`,
+    untrustedBundled
+  ])
+  assert.throws(
+    () =>
+      resolveLocalCliScript({
+        platform: 'win32',
+        env: { USERPROFILE: 'C:\\Users\\alice' },
+        moduleDir: null,
+        cwd: `${untrustedRoot}\\workspace`,
+        exists: (p) => untrustedExisting.has(p),
+        isFile: (p) => p === untrustedBundled,
+        readFile: () => JSON.stringify({ id: 'skill-sync' })
+      }),
+    (err: { code?: string }) => err.code === 'local_cli_not_installed'
+  )
 })
 
 test('buildSkillArgv builds clean unquoted argv arrays for all subcommands', () => {
