@@ -1,4 +1,4 @@
-# Orca Loadout（技能装配）
+# Orca Loadout（技能装配，v1.0.0）
 
 在 Orca 的同一个工作区里，让 Claude Code、Codex、Antigravity、CodeBuddy 共用一套 skill：
 在侧边栏面板里开关某个 skill，四个智能体同步生效；只影响当前工作区，不影响其他工作区，也不影响本地电脑。

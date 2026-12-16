@@ -1,7 +1,7 @@
 # `orca-skill` CLI & Plugin Protocol Specification
 
-Version: `0.4.0`  
-Runtime: Node.js 24+ (ESM, zero third-party dependencies)  
+Version: `1.0.0`
+Runtime: Node.js 20+ (ESM, zero third-party dependencies)
 Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/orca-skill`)
 
 ---
@@ -9,6 +9,16 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
 ## 1. Overview & Configuration
 
 `orca-skill` manages workspace-scoped links and hard-linked mirrors from a shared server-side skill library into each AI coding agent's project-level skill folder.
+
+### Environment Variables
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `ORCA_SKILL_LIBRARY` | CLI, sync scripts | Override the library root (default `~/.orca-skill-library`). CLI flag `--library <path>` takes precedence. |
+| `ORCA_SKILL_HOME` | CLI | Base home directory for the global targets (`~/.claude/skills`, `~/.codebuddy/skills`, `~/.agents/skills`); defaults to `os.homedir()`. Tests and isolated setups set this. |
+| `ORCA_SKILL_LINK_MODE` | CLI | Set to `mirror` to force hard-link/copy mirror mode for the normally symlinked targets (`.claude/skills`, `.codebuddy/skills` and their global counterparts) on Linux/macOS too. Windows always uses `mirror`. Intended for special platforms, development and testing. |
+| `ORCA_CLI_COMMAND` | Orca plugin worker | Local `orca` executable to use when the plugin's `Orca CLI path` setting is empty. A path containing `/` or `\` is used directly; otherwise it is looked up on `PATH`. |
+| `ORCA_SKILL_SYNC_SERVER` | `scripts/sync-*.mjs` / `.ps1` | Default SSH target when `--server` / `-Server` is omitted. |
 
 ### Library Root
 - Environment variable: `ORCA_SKILL_LIBRARY`
@@ -18,9 +28,10 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
   - `<lib>/skills/<name>/SKILL.md` — canonical skill directories (never scanned directly by agents)
   - `<lib>/meta.json` — library-wide skill metadata (tags; see below)
   - `<lib>/workspaces.json` — registry of known workspace realpaths (see below)
-  - `<lib>/.trash/<name>-<timestamp>` — backups moved here by `import --replace`, `install --replace` and `remove`
+  - `<lib>/.trash/<id>/` — recycle-bin entries moved here by `remove`, `import --replace`, `install --replace`, `trash restore --replace` and the sync scripts; `<id>` is `<name>-<YYYYMMDDTHHMMSSZ>` (with a short random hex suffix on collision; very long skill names are truncated so the id and sidecar stay under 255 bytes)
+  - `<lib>/.trash/.meta/<id>.json` — optional metadata sidecar: `{ "version": 1, "id", "name", "trashedAt", "reason": "remove" | "replace" | "prune", "meta"?: <saved per-skill meta.json entry> }` (legacy entries without a sidecar are still listed/restored by deriving the name and timestamp from the id)
   - `<lib>/.downloads/<token>/` — GitHub downloads made by `install`, kept for at most one hour
-  - `<lib>/bin/orca-skill` — installed executable (installed separately by T5)
+  - `<lib>/bin/orca-skill` — installed executable (installed separately by `scripts/install-server.sh`)
 
 ### Library Metadata (`<lib>/meta.json`)
 ```json
@@ -65,7 +76,7 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
     }
   }
   ```
-  - Skill keys are sorted in ASCII/code-point order; each value is a normalized, deduplicated agent-id array in canonical order (`claude`, `antigravity`, `codebuddy`, `codex`). Skills with an empty agent set are omitted.
+  - Skill keys are sorted in ASCII/code-point order; each value is a normalized, deduplicated agent-id array in canonical order (`claude`, `antigravity`, `codebuddy`, `codex`). Skills with an empty agent set are omitted. In v2 records, keys in `enabled` that are not valid skill names (for example `../../etc/passwd` in a hand-edited or untrusted record) are ignored when reading.
   - **v1 backwards compatibility**: reading a v1 record `{ "version": 1, "enabled": ["alpha", "beta"] }` treats every listed skill as enabled for all four agents (`["claude", "antigravity", "codebuddy", "codex"]`), which matches existing v1 links (`.claude/skills`, `.agents/skills`, `.codebuddy/skills`) with zero link churn. Read-only commands (`list`, `doctor`) leave v1 files untouched on disk; the next mutating command (`enable`, `disable`, `remove`, `global sync` workspace cleanup) writes back v2 atomically.
   - Written atomically via a temporary sibling file + `rename`.
 
@@ -124,11 +135,15 @@ Base home directory: `process.env.ORCA_SKILL_HOME || os.homedir()` (tests MUST s
       }
     }
     ```
-  - **Safe removal**: `disable` and `doctor --fix` only remove a mirror directory when its ownership marker belongs to this skill and library AND every file in the directory still matches the marker's recorded hash (or remains hard-linked to the library inode) with no extra user files/dirs. If the user added or modified files inside the mirror, removal is refused with `status: "conflict"` and `detail: "mirror modified by user"`. Deletion walks the directory with `lstat` and never follows symlinks outside it.
+  - **Safe removal**: `disable` and `doctor --fix` only remove a mirror directory when its ownership marker belongs to this skill and library AND every file in the directory still matches the marker's recorded hash (or remains hard-linked to the library inode) with no extra user files/dirs. A file recorded with `hardlink: true` whose size/hash no longer matches the marker is still accepted as ours if it is still hard-linked to the current library file, or if it still has another hard link (`nlink > 1`) — e.g. the library file was edited in place and the library copy was then replaced, while the old bytes still exist in `.trash/` or another workspace's mirror. Only a mismatched hard link that is now the last copy (`nlink == 1`) counts as a user edit. If the user added or modified files inside the mirror, removal is refused with `status: "conflict"` and `detail: "mirror modified by user"`. Deletion walks the directory with `lstat` and never follows symlinks outside it.
+  - **Ignored tool-generated entries**: `__pycache__/` directories, files ending in `.pyc` or `.pyo`, and `.DS_Store`, `Thumbs.db`, `desktop.ini` (case-insensitive) are never copied from the library into a mirror and are ignored when validating a mirror, so running a skill's scripts does not count as a user modification. Removing a mirror still deletes the whole folder including these entries.
   - **Legacy symlink migration**: an older symlink at `.agents/skills/<name>` pointing to `<lib>/skills/<name>` counts as ours; `list` reports `status: "broken"` (`detail: "legacy symlink, needs mirror"`), `enable` and `doctor --fix` replace it with a mirror, and `disable` unlinks it cleanly.
 
+#### Target Folder Aliases
+If two project target folders resolve to the same physical directory (for example `.agents/skills` is a symlink to `.claude/skills`, a common way to share skills), only the **primary** folder is managed: the member that is a real directory (not a symlink), or the first one in `TARGETS` order if all are symlinks. The other folder is never created, migrated or removed through; its entries report the primary folder's status and `enable`/`disable` results use `action: "shared"` for it.
+
 ### Git Local Exclude
-When `<workspace>` is inside a git work tree (`git rev-parse --is-inside-work-tree === "true"`), `enable`, `disable`, and `doctor --fix` regenerate a managed block inside the file returned by `git rev-parse --git-path info/exclude` (works for both standard checkouts and linked worktrees created via `git worktree add`):
+When `<workspace>` is inside a git work tree (`git rev-parse --is-inside-work-tree === "true"`), `enable`, `disable`, `doctor --fix`, and workspace cleanup by `remove`/`global sync` regenerate a managed block inside the file returned by `git rev-parse --git-path info/exclude` (works for both standard checkouts and linked worktrees created via `git worktree add`):
 
 ```gitignore
 # >>> orca-skill (managed)
@@ -143,6 +158,7 @@ When `<workspace>` is inside a git work tree (`git rev-parse --is-inside-work-tr
 - Existing user lines before/after the markers are preserved verbatim.
 - Only paths owned by `orca-skill` (managed symlinks, managed mirror directories, and `.orca-skills.json`) are listed; conflicted user directories/files are never excluded. Note that `/.agents/skills/<name>` matches both a symlink and a mirror directory in git's exclude rules.
 - If `<workspace>` is a subdirectory of a git repository, entries are prefixed relative to the git toplevel (e.g. `/packages/app/.orca-skills.json`).
+- Linked worktrees of one repository share a single `info/exclude` file while patterns are relative to each worktree's root. When rebuilding the managed block, entries from the previous block that are still used by another worktree (`git worktree list --porcelain` and a check of that worktree's managed entries) are kept, so enabling or disabling a skill in one worktree does not drop another worktree's ignores.
 - `.gitignore` is **never** created or modified.
 - Non-git workspaces skip this step silently (`gitExclude.updated === false`).
 
@@ -166,7 +182,12 @@ May appear before or after the subcommand (`--flag value` or `--flag=value`):
 Use `--` to stop flag parsing before positional arguments.
 
 ### Skill Name Rules
-Every `<name>` must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`, be at most 255 characters, and contain no `/`, `\`, or `..`.
+Every `<name>` must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`, be at most 255 characters, and contain no `/`, `\`, or `..`. In addition, reserved names are refused with `INVALID_NAME`:
+- any `Object.prototype` member (`toString`, `constructor`, `valueOf`, ...);
+- Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, case-insensitive), including names with an extension such as `CON.txt` (the part before the first `.` is checked);
+- any name ending with `.`.
+
+`list` silently skips library directories whose names fail these rules.
 
 ### Subcommands
 
@@ -174,7 +195,7 @@ Every `<name>` must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`, be at most 255 charact
 ```sh
 orca-skill list [--workspace <path>] [--json | --frame <nonce>]
 ```
-Lists every valid skill in `<lib>/skills/<name>/` (containing `SKILL.md`) with parsed YAML frontmatter `name`/`description` (missing or malformed frontmatter is tolerated), `tags` from `<lib>/meta.json` (`[]` if none), `fileCount` (recursive regular file count inside the library skill dir without following symlinks), enabled state per `.orca-skills.json`, and per-target link status. Also lists enabled record entries whose skill is no longer present in the library (`missingFromLibrary`). If `<workspace>/.orca-skills.json` already exists, registers `<workspace>` in `<lib>/workspaces.json`.
+Lists every valid skill in `<lib>/skills/<name>/` (containing `SKILL.md`; directories whose names fail the skill-name rules, including reserved names, are skipped) with parsed YAML frontmatter `name`/`description` (missing or malformed frontmatter is tolerated), `tags` from `<lib>/meta.json` (`[]` if none), `fileCount` (recursive regular file count inside the library skill dir without following symlinks), enabled state per `.orca-skills.json`, and per-target link status. Also lists enabled record entries whose skill is no longer present in the library (`missingFromLibrary`). Includes `trashCount` (number of directories in `<lib>/.trash/` whose names are valid trash ids). If `<workspace>/.orca-skills.json` already exists, registers `<workspace>` in `<lib>/workspaces.json`.
 
 #### `enable <name...> [--agents <a,b,...>]`
 ```sh
@@ -185,6 +206,7 @@ Sets the **exact** agent set for each `<name>` (default: all four agents for bac
 - Reconciles links across all 4 project target directories:
   - Desired directories (per `dirsForAgents`): creates missing symlinks/mirrors, leaves up-to-date ones `unchanged`, re-syncs broken owned mirrors / migrates legacy symlinks, and reports `LINK_CONFLICT` without touching foreign/unmanaged entries or user-modified mirrors.
   - Non-desired directories: removes **our** owned symlinks/unmodified mirrors (e.g. moving `.agent/skills/<name>` → `.agents/skills/<name>` when adding `codex`), refuses to delete user-modified mirrors (`LINK_CONFLICT` / `skipped_conflict`), and ignores unmanaged foreign entries (`action: "unchanged"`).
+  - Aliased target folders (same physical folder as another target, e.g. `.agents/skills -> .claude/skills`) are managed only through the primary folder and report `action: "shared"`; see "Target Folder Aliases".
 
 Updates `.orca-skills.json` (written as v2), registers the workspace in `<lib>/workspaces.json`, and updates git `info/exclude`. Idempotent.
 
@@ -205,7 +227,7 @@ orca-skill global sync [--json | --frame <nonce>]
 - `global sync` — reconciles global directories against the desired global skills (all valid library skills with at least one tag in `globalCategories`):
   1. Ensures links/mirrors in `~/.claude/skills` (symlink), `~/.codebuddy/skills` (symlink), and `~/.agents/skills` (mirror). Skips and reports `conflicts` (`LINK_CONFLICT`, exit `2`) if an unmanaged same-name entry exists.
   2. Removes **only our own** global entries (symlinks into `<lib>/skills/` or unmodified mirror dirs with our marker) that are no longer desired; never touches foreign entries (including Orca's `orca-cli`, `orca-computer-use`, `orchestration`).
-  3. For every existing workspace in `<lib>/workspaces.json`, removes project-level enablement (owned links/mirrors in all 4 project dirs + `.orca-skills.json` entry + git `info/exclude` refresh) for now-global skills and reports them in `workspacesCleaned`.
+  3. For every existing workspace in `<lib>/workspaces.json` (plus any extra workspace supplied by `doctor --fix`), removes project-level enablement (owned links/mirrors in all 4 project dirs + `.orca-skills.json` entry + git `info/exclude` refresh) for now-global skills and reports them in `workspacesCleaned`. Only skills whose global entries are actually linked in **all three** global directories are cleaned — if any global folder has a conflicting foreign entry, the workspace enablement is kept. A workspace whose real path equals the home directory is skipped, because its project target folders are the global folders themselves.
 
 #### `import <path> [--name <name>] [--replace]`
 ```sh
@@ -213,7 +235,7 @@ orca-skill import <path> [--name <name>] [--replace] [--json | --frame <nonce>]
 ```
 Copies a skill folder (must contain `SKILL.md`) into `<lib>/skills/<name>` (defaults `<name>` to `basename(<path>)`).
 - Refuses if `<lib>/skills/<name>` already exists unless `--replace` is given.
-- With `--replace`, copies into a staging directory first, moves the previous copy to `<lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ>`, then atomically renames the staged copy into place.
+- With `--replace`, copies into a staging directory first, moves the previous copy to `<lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ>` (with a `.trash/.meta/<id>.json` sidecar preserving its tags/source, `reason: "replace"`), then atomically renames the staged copy into place. After replacing, rebuilds mirrors in every registered workspace that enables the skill and re-runs `global sync` if the skill is global; any resync errors are reported in `errors`.
 - Safety checks (performed before writing):
   - Refuses any symlink (live or dangling) that resolves outside the source directory (`SYMLINK_ESCAPE`).
   - Preserves internal symlinks as relative symlinks without recursing into them.
@@ -225,7 +247,7 @@ orca-skill install <github-url> [--json | --frame <nonce>]
 orca-skill install --from <token> [--replace] [--json | --frame <nonce>] -- <name...>
 ```
 Installs skills from a **public** GitHub repository in two steps, so a caller can show what a repository holds first.
-- Accepted links: `https://github.com/<owner>/<repo>[.git]`, `…/tree/<ref>[/<path>]`, `…/blob/<ref>/<path>/<file>` (names the folder holding the file); the scheme may be left out. The first segment after `tree`/`blob` is the ref (a branch name containing `/` is not supported); a commit must be the full 40-character hash.
+- Accepted links: `https://github.com/<owner>/<repo>[.git]`, `…/tree/<ref>[/<path>]`, `…/blob/<ref>/<path>/<file>` (names the folder holding the file); the scheme may be left out. The first segment after `tree`/`blob` is the ref (a branch name containing `/` is not supported); a commit must be the full 40-character hash. Path segments are split on `/` and then URL-decoded; a decoded segment containing `/`, `\`, `..`, `.`, or control characters is rejected (`INVALID_URL`). After cloning, the folder to scan must resolve inside the downloaded checkout (including after resolving symlinks), otherwise the install fails with `PATH_NOT_FOUND`.
 - Step 1 (`install <url>`) shallow-clones the repository with `git` (only the folder in the link, if one is given; never prompts for or uses credentials; 120 s limit) into `<lib>/.downloads/<token>/`, then lists every folder under the link's folder that holds a `SKILL.md` (a skill folder is not searched further; `.git` and `node_modules` are skipped; at most 200, `truncated: true` beyond). A candidate's name is its frontmatter `name` when that is a valid skill name, else the folder name (the repository name for a root `SKILL.md`). Each candidate reports `exists` (already in the library) and `problem` (an `errors[]`-shaped object when it cannot be installed: `INVALID_NAME`, `DUPLICATE_NAME`, or an `import` safety-check code). No candidates is not an error: `ok: true`, `candidates: []`, `token: null`.
 - Step 2 (`install --from <token> -- <name...>`) imports each named candidate with the same rules and safety checks as `import` (`--replace` as there), records `meta.json` `skills.<name>.source = { "type": "github", "repo", "ref", "path", "commit", "url", "installedAt" }` (other keys such as `tags` are kept), and for a replaced skill rebuilds its mirrors in every registered workspace that enables it and in the global dirs when it is global. The download is deleted afterwards whatever the outcome; downloads older than one hour are pruned by every `install` call.
 - Exit codes: `0` all installed; `2` some installed, some failed (or the source could not be recorded); `4` none installed.
@@ -261,13 +283,33 @@ Sets `<name>`'s tags in `<lib>/meta.json` to exactly the given list (passing no 
 ```sh
 orca-skill remove <name> [--dry-run] [--workspace <path>] [--json | --frame <nonce>]
 ```
-Safely removes a skill from all known workspaces and global directories, moves its library directory to `<lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ>` (rename; never `rm`), deletes its entry from `<lib>/meta.json`, and runs `global sync` afterwards.
+Safely removes a skill from all known workspaces and global directories, moves its library directory to `<lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ>` (rename; never `rm`) with a `.trash/.meta/<id>.json` sidecar preserving its tags/source (`reason: "remove"`), deletes its entry from `<lib>/meta.json`, and runs `global sync` afterwards.
 - **Affected workspaces**: `<lib>/workspaces.json` ∪ current `--workspace` (deduplicated, sorted).
 - A skill is `present: true` in an existing workspace if `.orca-skills.json` lists `<name>` OR any target directory contains an entry we own for `<name>` (a symlink pointing to `<lib>/skills/<name>` or a mirror directory with our `.orca-skill-managed.json` marker).
-- **`--dry-run`**: makes no filesystem changes and reports per-workspace actions (`would_disable`, `not_present`, `missing`, or `error` if a blocker such as `mirror modified by user` is detected in a workspace or global dir).
+- **Early validation and preflight**: before touching anything, `remove` validates the skill name, checks the skill exists, validates `<lib>/meta.json` (malformed or invalid schema fails with `INVALID_META`, read failure with `IO_ERROR`), and reads the workspace registry. It then performs a **read-only preflight over every affected workspace and global target directory**: any blocker (e.g. `mirror modified by user`, corrupt/unreadable `.orca-skills.json`, I/O error) returns `ok: false`, `trashedTo: null`, `errors: [{ code: "REMOVE_BLOCKED", ... }]` (exit code `4`) and **nothing is changed anywhere** (workspaces, global dirs, library, `meta.json`, or `workspaces.json` pruning).
+- **`--dry-run`**: makes no filesystem changes and reports per-workspace actions (`would_disable`, `not_present`, `missing`, or `error` if a blocker such as `mirror modified by user` is detected in a workspace or global dir). If a blocker is detected, it returns the same `REMOVE_BLOCKED` result as a real run.
 - **Real run**: runs `disable <name>` logic in each present workspace, then deletes `<name>`'s owned global links/mirror across the 3 global directories **before** trashing `<lib>/skills/<name>`.
-  - If any workspace or global directory encounters a blocking problem that leaves our managed entry behind (e.g. `mirror modified by user`, I/O error, corrupt record), `remove` **stops before touching the library** and returns `ok: false`, `trashedTo: null`, `errors: [{ code: "REMOVE_BLOCKED", ... }]` (exit code `4`); workspaces already cleaned remain cleaned and are reported in `workspaces[]`.
+  - If an unexpected runtime error (e.g. I/O error while removing) still prevents cleanup, `remove` **stops before touching the library** and returns `REMOVE_BLOCKED`; entries already removed before the error remain removed and are reported in `workspaces[]`.
   - Unmanaged conflicts that are **not** ours (e.g. a user's real directory with the same name and no marker) do **not** block removal and are left untouched.
+
+#### `trash [list]` / `trash restore [--replace] <id>` / `trash delete <id>` / `trash empty`
+```sh
+orca-skill trash [list] [--json | --frame <nonce>]
+orca-skill trash restore [--replace] <id> [--json | --frame <nonce>]
+orca-skill trash delete <id> [--json | --frame <nonce>]
+orca-skill trash empty [--json | --frame <nonce>]
+```
+Operates on `<lib>/.trash/`. Entry ids must match the skill-name character rules (no `/`, `\`, `..`); an invalid id returns `INVALID_NAME` (exit `1`). A missing or invalid trash entry returns `TRASH_NOT_FOUND` (exit `3`). `--replace` is only valid with `trash restore`.
+- `trash [list]`: lists valid trash entry directories sorted by `trashedAt` descending, including `id`, `name`, `displayName`, `description` (from `SKILL.md` frontmatter when readable), `trashedAt`, `reason`, `tags` (from the sidecar), `fileCount`, and `existsInLibrary`.
+- `trash restore [--replace] <id>`: validates `<lib>/meta.json` **before** moving the entry or deleting its sidecar (malformed/invalid schema fails with `INVALID_META`, read failure with `IO_ERROR`, nothing moved). Restores the directory to `<lib>/skills/<name>` (target name taken from the sidecar, or derived from the id for legacy entries). If the target already exists and `--replace` is not passed, returns `SKILL_EXISTS` (exit `4`). With `--replace`, the existing library copy is moved into `.trash/` with a new sidecar (`reason: "replace"`) and its `trashedPath` is reported. Saved tags/source from the restored entry's sidecar are written back to `meta.json` (legacy entries without a sidecar do not inherit the replaced skill's metadata). After restore, if an existing copy was replaced, mirrors in registered workspaces and global dirs are resynced; otherwise if the restored skill is global, `global sync` runs. Returns `id`, `name`, `replaced`, `trashedPath`, `tags`.
+- `trash delete <id>`: permanently removes one entry directory and its sidecar; returns `id` and `name`.
+- `trash empty`: permanently removes every valid trash entry directory and cleans up orphaned sidecars; returns `deletedCount` and `deletedIds`.
+
+#### `resync [name...]`
+```sh
+orca-skill resync [name...] [--workspace <path>] [--json | --frame <nonce>]
+```
+Rebuilds/repairs mirrors and links for the named skills (default: all valid library skills) in every registered workspace that enables them, and in the global directories when the skill belongs to a global category, using the same reconcile logic as `enable`/`global sync`. Intended after externally changing the library (e.g. the sync scripts). Invalid names return `INVALID_NAME` (exit `1`); names missing from the library report `SKILL_NOT_FOUND` (exit `3`). Returns `synced` (names processed) and `errors`.
 
 ---
 
@@ -280,7 +322,7 @@ Concise human-readable summary on stdout (fatal errors on stderr).
 Single JSON document on stdout. Errors are included inside the JSON `errors` array.
 
 ### Framed Mode (`--frame <nonce>`)
-Designed for the Orca plugin worker executing commands in a PTY (`terminal.create` + `terminal.read`), where terminal column wrapping (typically 80 columns) and shell prompts/echo would otherwise corrupt raw JSON.
+Designed for the Orca plugin worker executing commands in a terminal (the remote execution path spawns a local `orca` subprocess that opens a terminal via `orca terminal create`/`read`), where terminal column wrapping (typically 80 columns) and shell prompts/echo would otherwise corrupt raw JSON. With `--gzip` the JSON body is gzipped before base64 encoding.
 
 #### Rules
 - `<nonce>` must match `^[A-Za-z0-9._-]+$`.
@@ -299,6 +341,8 @@ Designed for the Orca plugin worker executing commands in a PTY (`terminal.creat
 
 #### Plugin Parsing Algorithm (TypeScript/JavaScript)
 ```ts
+import { gunzipSync } from 'node:zlib';
+
 function parseFramed(terminalText: string, nonce: string): { exitCode: number; payload: unknown } | null {
   // Normalize CRLF from PTY and strip ANSI escape sequences if any
   const clean = terminalText
@@ -321,9 +365,12 @@ function parseFramed(terminalText: string, nonce: string): { exitCode: number; p
   const b64 = lines
     .slice(beginIdx + 1, endIdx)
     .map((l) => l.trim())
+    .filter((l) => /^[A-Za-z0-9+/]+={0,2}$/.test(l))
     .join('');
 
-  const jsonText = Buffer.from(b64, 'base64').toString('utf8');
+  const raw = Buffer.from(b64, 'base64');
+  // `--gzip` replies start with the gzip magic bytes `1f 8b`; plain JSON never does.
+  const jsonText = (raw[0] === 0x1f && raw[1] === 0x8b ? gunzipSync(raw) : raw).toString('utf8');
   return { exitCode, payload: JSON.parse(jsonText) };
 }
 ```
@@ -332,7 +379,19 @@ function parseFramed(terminalText: string, nonce: string): { exitCode: number; p
 
 ## 4. Exact Shell Command for the Plugin Worker
 
-The plugin worker runs on the user's desktop client and invokes `orca-skill` on the remote workspace host through `terminal.create({ workspaceId, command })`.
+The plugin worker runs on the user's desktop client and uses two execution paths depending on the focused workspace:
+
+1. **Remote Linux/macOS server workspace** (and other non-Windows targets): the worker spawns the local `orca` CLI (never a shell) and creates a short-lived terminal on the workspace host:
+   - `orca terminal create [--environment <env>] --worktree <selector> --title skill-sync --command '<shell command>' --json`
+   - reads output with `orca terminal read [--environment <env>] --terminal <handle> --cursor <cursor> --limit 2000 --json` (the command appends a sentinel `printf '%s_%s:%d\n' OSK_DONE <nonce> $?` so completion and exit status are visible)
+   - closes the tab with `orca terminal close [--environment <env>] --terminal <handle> --tab --json` (in the background; leftover finished `skill-sync` tabs are swept occasionally).
+   `--environment` is passed only for a paired remote server (resolved from the `Server environment` setting or the unique saved environment). The CLI is resolved from the `Orca CLI path` setting, then `ORCA_CLI_COMMAND`, then `PATH` (`orca-ide`/`orca` on Linux, `orca.exe`/`orca.cmd`/... on Windows), then the default Windows install location.
+2. **Local Windows workspace**: the worker calls `cli/orca-skill.mjs` directly with `--json` (no terminal tab, no shell). Quick commands (`list`, `enable`, `disable`, `tags`, `global`, `doctor`, `remove`, `trash`) run inside the worker process via the CLI's `runCliCaptured`; `install` and other slow commands run in a Node child process. The script is found at `<library>/bin/orca-skill.mjs` (or `orca-skill`), or in the plugin repository (`pluginRepoPath` setting, plugin module directory, `%USERPROFILE%\orca-skill-sync`, `~/orca-skill-sync`; never `process.cwd()`). Node.js is resolved from `PATH`, common Windows install locations, or Orca's own executable with `ELECTRON_RUN_AS_NODE=1`.
+
+Plugin worker request guards:
+- Library-level requests (`skills.setTags`, `skills.setGlobalCategory`, `skills.remove`, `skills.doctor`, `skills.installScan`, `skills.install`, and all `skills.trash*`) carry the `workspaceId` shown in the panel; the worker refuses with `WORKSPACE_CHANGED` if the focused workspace differs.
+- When `orca-skill` fails at the top level (no usable per-item result arrays), the worker returns only `error` and omits `result`; per-item failures may include `result` alongside `error`.
+- Self-update (`plugin.checkUpdate` / `plugin.update`) runs local `git` in the plugin repository. The repository is located from the `Plugin repo path` setting, by walking up from the plugin module directory, then `%USERPROFILE%\orca-skill-sync` / `~/orca-skill-sync`; it never walks up from `process.cwd()`. The `origin` URL must match `orca-skill-sync` (`plugin_repo_mismatch`), the current branch must not be detached and its upstream remote must be `origin` (`plugin_repo_upstream_mismatch`), and updates only fetch/pull from `origin` with `--ff-only` on the tracked remote branch. Local changes fail with `plugin_repo_dirty`; unpushed commits fail with `plugin_repo_diverged`; missing git or other git failures produce `git_not_found` / `git_failed`.
 
 ### POSIX Single-Quote Helper
 Always single-quote every dynamic argument (`workspacePath`, skill names, etc.) to safely handle spaces, `$`, backticks, quotes, and newlines:
@@ -344,54 +403,63 @@ function shQuote(value: string): string {
 ```
 
 ### Command Template
-Use `$HOME/.orca-skill-library/bin/orca-skill` (double-quoted `$HOME` expands safely even if `$HOME` contains spaces, while keeping the rest literal; or fall back to `orca-skill` on `PATH` if desired):
+Use `$HOME/.orca-skill-library/bin/orca-skill` by default. The `Server orca-skill path` setting defaults to that literal path (an empty setting also falls back to it); a leading `~/` or `$HOME/` is expanded by the shell, and any other path is single-quoted:
 
 ```sh
-"$HOME/.orca-skill-library/bin/orca-skill" --workspace '<escaped-workspace-path>' --frame '<nonce>' <subcommand> [args...]
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '<escaped-workspace-path>' --frame '<nonce>' --gzip <subcommand> [args...]
 ```
+
+The plugin always adds `--gzip` to terminal commands. Local Windows invocations use the argv array `... --workspace <path> --json` instead (see above).
 
 ### Concrete Examples (Workspace Path Containing Spaces)
 
-List skills in `/home/klaycuwy/orca/workspaces/orca skill/my project`:
+List skills in `/home/alice/orca/workspaces/my project`:
 ```sh
-"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'f83a91c04d2e7b11a09c5e21' list
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/alice/orca/workspaces/my project' --frame 'f83a91c04d2e7b11a09c5e21' --gzip list
 ```
 
 Enable a skill (all agents, or specific agent subset):
 ```sh
-"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'b20944ef8a117c3305e12d88' enable -- 'my-skill'
-"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'b20944ef8a117c3305e12d89' enable --agents 'antigravity' -- 'my-skill'
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/alice/orca/workspaces/my project' --frame 'b20944ef8a117c3305e12d88' --gzip enable -- 'my-skill'
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/alice/orca/workspaces/my project' --frame 'b20944ef8a117c3305e12d89' --gzip enable --agents 'antigravity' -- 'my-skill'
 ```
 
 Manage global categories:
 ```sh
-"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a1b2c3d4e5f60718293a4b5c' global
-"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a1b2c3d4e5f60718293a4b5d' global set -- '00 通用辅助' 'on'
-"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a1b2c3d4e5f60718293a4b5e' global sync
+"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a1b2c3d4e5f60718293a4b5c' --gzip global
+"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a1b2c3d4e5f60718293a4b5d' --gzip global set -- '00 通用辅助' 'on'
+"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a1b2c3d4e5f60718293a4b5e' --gzip global sync
 ```
 
 Disable a skill:
 ```sh
-"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame '7c4e1290aa5190fe3b2c8104' disable -- 'my-skill'
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/alice/orca/workspaces/my project' --frame '7c4e1290aa5190fe3b2c8104' --gzip disable -- 'my-skill'
 ```
 
 Run doctor with fix:
 ```sh
-"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame '91df042bc8771a60e3310a9f' doctor --fix
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/alice/orca/workspaces/my project' --frame '91df042bc8771a60e3310a9f' --gzip doctor --fix
 ```
 
 Set tags for a skill (always use `--` before tags so dash-prefixed tags are never parsed as flags):
 ```sh
-"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame '4a7b91e02f33c8d112ab5509' tags 'my-skill' -- 'frontend' '中文标签'
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/alice/orca/workspaces/my project' --frame '4a7b91e02f33c8d112ab5509' --gzip tags 'my-skill' -- 'frontend' '中文标签'
 ```
 
 Preview or remove a skill from the library:
 ```sh
-"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'c19022ef88a4501d9a7b3c44' remove --dry-run -- 'my-skill'
-"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/klaycuwy/orca/workspaces/orca skill/my project' --frame 'd28133fa99b5612e0b8c4d55' remove -- 'my-skill'
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/alice/orca/workspaces/my project' --frame 'c19022ef88a4501d9a7b3c44' --gzip remove --dry-run -- 'my-skill'
+"$HOME/.orca-skill-library/bin/orca-skill" --workspace '/home/alice/orca/workspaces/my project' --frame 'd28133fa99b5612e0b8c4d55' --gzip remove -- 'my-skill'
 ```
 
-> Note: Always pass `--workspace` and `--frame` **before** `--`, and pass skill names after `--` so even malformed names starting with `-` are never misinterpreted as flags.
+Recycle bin and resync:
+```sh
+"$HOME/.orca-skill-library/bin/orca-skill" --frame 'e3a22f1b4c5d6e7f8a9b0c1d' --gzip trash list
+"$HOME/.orca-skill-library/bin/orca-skill" --frame 'f4b33a2c5d6e7f8a9b0c1d2e' --gzip trash restore --replace -- 'my-skill-20261214T141500Z'
+"$HOME/.orca-skill-library/bin/orca-skill" --frame 'a5c44b3d6e7f8a9b0c1d2e3f' --gzip resync -- 'my-skill'
+```
+
+> Note: Always pass `--workspace` and `--frame` **before** `--`, and pass skill names/tags after `--` so even malformed names starting with `-` are never misinterpreted as flags.
 
 ---
 
@@ -403,7 +471,7 @@ Every JSON output (both `--json` and `--frame`) contains:
 ```ts
 interface BaseResult {
   ok: boolean;
-  command: 'list' | 'enable' | 'disable' | 'global' | 'import' | 'doctor' | 'tags' | 'remove' | string | null;
+  command: 'list' | 'enable' | 'disable' | 'global' | 'import' | 'install' | 'doctor' | 'tags' | 'remove' | 'trash' | 'resync' | string | null;
   workspace: string;
   library: string;
   errors: CliError[];
@@ -428,7 +496,7 @@ interface LinkInfo {
   mode: 'symlink' | 'mirror';
   hardlinked?: boolean; // present for managed mirror directories; false if any regular file fell back to copy
   path: string;
-  action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error';
+  action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error' | 'shared';
   target?: string;
   detail?: string;
 }
@@ -456,6 +524,7 @@ interface LinkInfo {
     { "id": "codex", "label": "Codex", "dirs": [".agents/skills"] }
   ],
   "globalCategories": ["00 通用辅助"],
+  "trashCount": 0,
   "record": {
     "path": "/abs/workspace/.orca-skills.json",
     "exists": true,
@@ -703,6 +772,7 @@ interface LinkInfo {
   "errors": []
 }
 ```
+With `--fix`, the payload also includes `globalSync` (same shape as in `tags`).
 
 ### `tags`
 ```json
@@ -713,9 +783,17 @@ interface LinkInfo {
   "library": "/abs/library",
   "name": "alpha",
   "tags": ["dev", "前端"],
+  "globalSync": {
+    "globalCategories": ["00 通用辅助"],
+    "linked": [],
+    "removed": [],
+    "conflicts": [],
+    "workspacesCleaned": []
+  },
   "errors": []
 }
 ```
+`globalSync` mirrors the `global sync` result run automatically after tags change (`linked`/`removed` entries include `name`, `dir`, `mode`, optional `hardlinked`, `path`).
 
 ### `remove`
 ```json
@@ -731,6 +809,16 @@ interface LinkInfo {
     { "path": "/abs/workspace-b", "present": false, "action": "not_present" }
   ],
   "trashedTo": "/abs/library/.trash/alpha-20261214T141500Z",
+  "globalRemoved": [
+    { "name": "alpha", "dir": "~/.claude/skills", "mode": "symlink", "path": "/home/user/.claude/skills/alpha" }
+  ],
+  "globalSync": {
+    "globalCategories": ["00 通用辅助"],
+    "linked": [],
+    "removed": [],
+    "conflicts": [],
+    "workspacesCleaned": []
+  },
   "errors": []
 }
 ```
@@ -741,6 +829,94 @@ Per-workspace `action` values in `remove`:
 - `"not_present"` — skill is not listed in record and has no owned entries in this workspace
 - `"missing"` — workspace directory no longer exists
 - `"error"` — workspace blocked removal (includes `errors: CliError[]` explaining why)
+
+`globalRemoved` lists the owned global entries removed before trashing the library folder; `globalSync` is the automatic `global sync` result run after removal.
+
+### `trash` (`list` / `restore` / `delete` / `empty`)
+
+`trash list` (also the default action for `trash`):
+```json
+{
+  "ok": true,
+  "command": "trash",
+  "action": "list",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "items": [
+    {
+      "id": "alpha-20261214T141500Z",
+      "name": "alpha",
+      "displayName": "Alpha Skill",
+      "description": "Summary from SKILL.md frontmatter",
+      "trashedAt": "2026-12-14T14:15:00.000Z",
+      "reason": "replace",
+      "tags": ["dev"],
+      "fileCount": 3,
+      "existsInLibrary": true
+    }
+  ],
+  "errors": []
+}
+```
+
+`trash restore [--replace] <id>`:
+```json
+{
+  "ok": true,
+  "command": "trash",
+  "action": "restore",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "id": "alpha-20261214T141500Z",
+  "name": "alpha",
+  "replaced": false,
+  "trashedPath": null,
+  "tags": ["dev"],
+  "errors": []
+}
+```
+When `--replace` moves an existing library copy into `.trash/`, `replaced` is `true` and `trashedPath` is that new trash entry path.
+
+`trash delete <id>`:
+```json
+{
+  "ok": true,
+  "command": "trash",
+  "action": "delete",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "id": "alpha-20261214T141500Z",
+  "name": "alpha",
+  "errors": []
+}
+```
+
+`trash empty`:
+```json
+{
+  "ok": true,
+  "command": "trash",
+  "action": "empty",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "deletedCount": 2,
+  "deletedIds": ["alpha-20261214T141500Z", "beta-20261214T150000Z"],
+  "errors": []
+}
+```
+
+### `resync`
+```json
+{
+  "ok": true,
+  "command": "resync",
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "synced": ["alpha"],
+  "errors": []
+}
+```
+`synced` lists the skill names processed (an error for one name does not stop the others).
 
 ---
 
@@ -753,6 +929,8 @@ Per-workspace `action` values in `remove`:
 | `conflict` | Real file/dir, non-dir parent, or foreign symlink (live or dangling) | Real dir without our valid marker, marker for another skill/library, non-directory entry, foreign symlink, or mirror modified by user (`detail: "mirror modified by user"`) | **No — never modified or deleted** |
 | `broken` | Symlink to `<lib>/skills/<name>`, but target is missing, not a dir, or missing `SKILL.md` | Our unmodified mirror whose files differ from library (`mirror out of date`, `mirror missing files`, `library skill missing`), or an old-style symlink pointing to `<lib>/skills/<name>` (`legacy symlink, needs mirror`) | Yes (re-syncable by `enable` / `doctor --fix` when library skill exists) |
 
+Tool-generated entries inside a mirror (`__pycache__/`, `*.pyc`, `*.pyo`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) are ignored in these checks and do not turn a mirror into `conflict`. A target folder that aliases another target's physical folder reports the primary folder's status and uses `action: "shared"` in command results.
+
 ---
 
 ## 7. Exit Codes & Error Codes
@@ -762,10 +940,10 @@ Per-workspace `action` values in `remove`:
 | Exit Code | Meaning |
 |---|---|
 | `0` | Success (`ok: true`) |
-| `1` | Usage error (bad flags, missing required arguments, unknown command, invalid skill name, workspace is not a directory) |
-| `2` | Partial / conflicts (`LINK_CONFLICT` during `enable`/`disable`, or unresolved issues reported by `doctor` / `doctor --fix`) |
-| `3` | Not found (skill missing from library on `enable`, source path missing on `import`, workspace path does not exist) |
-| `4` | Other failure (malformed `.orca-skills.json`, duplicate skill on `import` without `--replace`, `import` safety limit exceeded, I/O error) |
+| `1` | Usage error (bad flags, missing required arguments, unknown command, invalid skill/trash name, workspace is not a directory) |
+| `2` | Partial / conflicts (`LINK_CONFLICT` during `enable`/`disable`/`global`/`trash` or unresolved issues reported by `doctor` / `doctor --fix`; `SKILL_IS_GLOBAL` on `enable`) |
+| `3` | Not found (skill missing from library on `enable`/`resync`, source path missing on `import`, workspace path does not exist, trash entry missing on `trash restore`/`delete`) |
+| `4` | Other failure (malformed/invalid record or metadata, duplicate skill on `import` without `--replace`, `SKILL_EXISTS` on `trash restore` without `--replace`, `REMOVE_BLOCKED`, import safety limit exceeded, I/O error) |
 
 When a multi-skill command encounters multiple error categories, exit code precedence is: `4` > `3` > `1` > `2` > `0`.
 
@@ -777,11 +955,11 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `UNKNOWN_COMMAND` | `1` | Unrecognized subcommand |
 | `UNKNOWN_FLAG` | `1` | Unrecognized CLI option |
 | `CONFLICTING_FLAGS` | `1` | `--json` and `--frame` passed together |
-| `INVALID_NAME` | `1` | Skill name fails `^[A-Za-z0-9][A-Za-z0-9._-]*$` or contains `/`, `\`, or `..` |
+| `INVALID_NAME` | `1` | Skill name fails `^[A-Za-z0-9][A-Za-z0-9._-]*$`, contains `/`, `\`, or `..`, is a reserved name (`Object.prototype` member, Windows device name such as `CON`/`NUL.txt`, or ends with `.`), or a trash entry id is invalid |
 | `INVALID_TAG` | `1` | Tag exceeds 32 Unicode code points, contains comma or control char/newline, or exceeds 20 tags |
 | `WORKSPACE_NOT_DIRECTORY` | `1` | `--workspace` points to a non-directory |
 | `INVALID_SOURCE` | `1` | `import` source path is not a directory |
-| `INVALID_URL` | `1` | `install` link is not a GitHub repository link |
+| `INVALID_URL` | `1` | `install` link is not a GitHub repository link, or a decoded path segment contains `/`, `\`, `..`, `.` or control characters |
 | `LINK_CONFLICT` | `2` | Real file/dir, user-modified mirror, or foreign symlink at target/global path (left untouched) |
 | `SKILL_IS_GLOBAL` | `2` | (`enable`) Skill belongs to a global category and cannot be enabled per-workspace (other skills still proceed) |
 | `MISSING_LINK` | `2` | (`doctor`) Skill enabled in record, symlink missing on disk |
@@ -790,10 +968,12 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `SKILL_MISSING_FROM_LIBRARY` | `2` | (`doctor`) Skill enabled in `.orca-skills.json` no longer exists in library |
 | `SKILL_NOT_FOUND` | `3` | Requested skill does not exist in `<lib>/skills/<name>/SKILL.md` |
 | `SOURCE_NOT_FOUND` | `3` | `import` source path does not exist |
-| `PATH_NOT_FOUND` | `3` | `install` link's folder does not exist in the repository |
+| `PATH_NOT_FOUND` | `3` | `install` link's folder does not exist in the repository or does not resolve inside the downloaded checkout |
 | `DOWNLOAD_EXPIRED` | `3` | `install --from` token names no download (used, pruned after one hour, or never made) |
 | `WORKSPACE_NOT_FOUND` | `3` | `--workspace` path does not exist |
+| `TRASH_NOT_FOUND` | `3` | `trash restore`/`trash delete` names a missing or invalid trash entry |
 | `SKILL_ALREADY_EXISTS` | `4` | `import` target already exists and `--replace` was not passed |
+| `SKILL_EXISTS` | `4` | `trash restore`: a skill with the target name already exists in the library and `--replace` was not passed |
 | `MISSING_SKILL_MD` | `4` | `import` source folder does not contain `SKILL.md` |
 | `IMPORT_SAME_PATH` | `4` | `import` source and destination resolve to the same directory |
 | `SYMLINK_ESCAPE` | `4` | `import` source contains a symlink resolving outside the source directory |
@@ -806,11 +986,13 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `GIT_NOT_FOUND` | `4` | `install`: `git` is not installed on the server |
 | `NOT_IN_DOWNLOAD` | `4` | `install --from`: a requested name is not among the download's candidates |
 | `INVALID_RECORD` | `4` | `.orca-skills.json` contains malformed JSON or wrong schema |
-| `INVALID_META` | `4` | `<lib>/meta.json` contains malformed JSON or wrong schema |
+| `INVALID_META` | `4` | `<lib>/meta.json` contains malformed JSON or wrong schema; `remove` and `trash restore` validate this before touching anything |
 | `INVALID_REGISTRY` | `4` | `<lib>/workspaces.json` contains malformed JSON or wrong schema |
-| `REMOVE_BLOCKED` | `4` | `remove` stopped before touching the library because cleanup failed in one or more workspaces (e.g. `mirror modified by user`) |
+| `REMOVE_BLOCKED` | `4` | `remove` preflight/cleanup was blocked (e.g. `mirror modified by user`, unreadable record) and stopped before trashing the library skill; nothing is changed on preflight failures |
 | `RECORD_READ_ERROR` | `4` | Failed reading `.orca-skills.json` |
 | `WORKSPACE_ACCESS_ERROR` | `4` | Cannot access/resolve workspace directory |
 | `GIT_EXCLUDE_ERROR` | `4` | Failed updating git `info/exclude` |
-| `IO_ERROR` | `4` | Filesystem operation failed |
+| `IO_ERROR` | `4` | Filesystem operation failed (including an unreadable `meta.json` before a `remove`/`trash restore` mutation) |
 | `INTERNAL_ERROR` | `4` | Unexpected runtime error |
+
+> Note: there is no separate `META_ERROR` code in the current CLI. `remove` and `trash restore` read `meta.json` before any mutation and fail early with `INVALID_META` (malformed JSON / invalid schema) or `IO_ERROR` (unreadable file). `DUPLICATE_NAME` is reported only as a candidate `problem` by `install` step 1, not in the top-level `errors[]`.

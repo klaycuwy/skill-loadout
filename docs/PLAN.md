@@ -1,6 +1,6 @@
 # Orca Loadout 插件：方案
 
-状态：方案已确认（2026-12-14），尚未开始实现。
+状态：已发布（当前版本 v1.0.0，2026-12-16）。
 
 ## 目标
 
@@ -10,7 +10,7 @@
 
 ## 环境事实（已核实）
 
-- 用户在本地电脑开 Orca 客户端，与服务器 `klaycuwy-QiTianM520-D198`（Linux，Orca 1.4.308）配对。
+- 用户在本地电脑开 Orca 客户端，与服务器 `my-server`（Linux，Orca 1.4.308）配对。
   项目文件、智能体都在服务器上；本地客户端只负责显示。
 - Orca 文档（`docs/reference/plugin-authoring.md`）：插件 worker **总是运行在桌面客户端那台机器上**，
   即使工作区在配对的 `runtime:<environment>` 主机上。→ 插件必须装在用户本地客户端，
@@ -46,7 +46,9 @@
                                          └──────────────────────────────────┘
 ```
 
-### 1. 服务器端 CLI `orca-skill`（Node，零依赖，服务器有 Node v24）
+### 1. 服务器端 CLI `orca-skill`（Node.js 20+，零依赖）
+
+> 以下命令表是 2026-12-14 的初版设计记录；当前实现已扩展到 11 个命令（`list`、`enable`、`disable`、`global`、`import`、`install`、`doctor`、`tags`、`remove`、`trash`、`resync`），并支持按 Agent 启用、全局分类、软链接与硬链接镜像、Skill 回收站、Windows 本机工作区直接调用和服务器↔Windows 双向同步，详见 `docs/cli-protocol.md`。
 
 | 命令 | 作用 |
 |---|---|
@@ -100,7 +102,7 @@
 - 用户本地是 Windows（`C:\Users\alice\...`，PowerShell），本地 Orca 保存的服务器环境：名称 `my-server`，
   id `07275649-590d-4845-b861-a9623e026425`，`ws://my-server:6768`。
 - 插件 host API 在本地客户端**看不到**服务器工作区：`workspace.readContext` 返回服务器工作区 id
-  `429bc7e6-4094-491c-b608-ec89900df349::/home/klaycuwy/orca/projects/orca skill`，但 `workspace.list` 只有 9 个
+  `429bc7e6-4094-491c-b608-ec89900df349::/home/alice/orca/projects/orca skill`，但 `workspace.list` 只有 9 个
   `host=local` 的本地工作区；`terminal.create` 用该 id 报 `action_failed: no workspace has this id`。
 - 用户在本地 PowerShell 手动验证通过：`orca terminal create --environment my-server --worktree "path:<服务器路径>" --command ... --json`
   → `orca terminal read --environment ... --terminal <handle> --json`（`result.terminal.tail` 含命令输出）
@@ -130,7 +132,7 @@
   因此 `.agents/skills` 采用「真实目录 + 硬链接」镜像模式（标记文件 `.orca-skill-managed.json`），`.claude/skills`、`.codebuddy/skills` 仍用软链接。
 - 另：Antigravity 也读旧目录 `.agent/skills`（Codex 不读），可用于「只给 Antigravity」；「只给 Codex」待 Codex 登录后实测。
 
-## 当前进度（2026-12-15，插件 v0.4.9）
+## 当前进度（2026-12-16，v1.0.0）
 
 已完成并推到 main：
 - v0.2：分类（每个 skill 一个 Skills-Manager 式分类）、删除（移到 `~/.orca-skill-library/.trash`）、「更新插件」自更新。
@@ -145,6 +147,8 @@
 - v0.4.7：`orca-skill --frame … --gzip` 回包先 gzip 再 base64（list 522 行 → 107 行），插件按 gzip 文件头自动识别。有缓存时切过去后台刷新不锁面板（`revalidating`，只在标题栏转圈），开始任何操作都会取消这次后台刷新。worker 日志记录每次 `orca` 调用和每个请求的耗时（`orca plugin logs skill-sync`）。
 - v0.4.8：后台刷新被操作取消后，等操作完成会自动补一次后台刷新，免得其余 skill 一直停在缓存。
 - v0.4.9：关终端改用 `orca terminal close --tab`。之前只关 pane，配对客户端上会留下空的 skill-sync 标签页，还一直提示“正在重新连接终端”。
+- v0.5.0：Skill 回收站（CLI `trash list|restore|delete|empty` 与面板回收站抽屉/还原/覆盖/清空）、服务器↔Windows 双向同步脚本（`sync-from-server` / `sync-to-server`）、Windows 本机工作区直接调用（快速命令同进程执行，无需终端标签页）、面板内分类选择器/移动分类与「已启用 / 未启用」分区。
+- v1.0.0：发布前终审修复：严格校验保留 skill 名与 `.orca-skills.json` 非法键，安装链接拒绝解码后含 `/` 的路径并校验扫描目录位于下载内容内；镜像校验忽略工具缓存文件，并支持库文件原地编辑再替换后仍识别硬链接镜像；目标目录别名只通过主目录管理并在结果中标记 `shared`；多 worktree 共享 `info/exclude` 时保留其他 worktree 仍在用的条目；`global set/sync` 只清理所有全局目录都链接成功的 skill 且跳过 home 工作区；`remove` 全量只读预检、`remove`/`trash restore` 提前校验 `meta.json`，`import --replace` 自动重同步镜像；插件库级操作校验 `workspaceId`（`WORKSPACE_CHANGED`）、CLI 顶层失败只回传错误，自更新仅从 `origin` 且当前分支必须跟踪 `origin`、不再从当前目录向上查找插件仓库；同步脚本硬化（`--add-only`、覆盖时打印回收站路径、服务器地址校验、`--identity` 支持 `~\`、中断清理临时目录/打印远端残留路径等）。
 
 界面预览：`node plugin/scripts/preview.mjs` 生成 `plugin/.preview/*.png`（headless Chrome，深/浅色）。
 服务器现状：没有全局分类；主工作区没有开启任何 skill；仓库 16 个 skill。

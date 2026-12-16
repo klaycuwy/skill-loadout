@@ -275,12 +275,13 @@ declare module 'orca' {
       output: SkillsResponse<ToggleResult>
     }
     'skills.setGlobalCategory': {
-      input: { category: string; global: boolean }
+      // workspaceId on library-level requests: refused with WORKSPACE_CHANGED if focus moved (v1.0.0 review B#1)
+      input: { category: string; global: boolean; workspaceId?: string }
       output: SkillsResponse<GlobalResult>
     }
-    'skills.doctor': { input: { fix?: boolean } | undefined; output: SkillsResponse<DoctorResult> }
-    'skills.setTags': { input: { name: string; tags: string[] }; output: SkillsResponse<TagsResult> }
-    'skills.remove': { input: { name: string; dryRun?: boolean }; output: SkillsResponse<RemoveResult> }
+    'skills.doctor': { input: { fix?: boolean; workspaceId?: string } | undefined; output: SkillsResponse<DoctorResult> }
+    'skills.setTags': { input: { name: string; tags: string[]; workspaceId?: string }; output: SkillsResponse<TagsResult> }
+    'skills.remove': { input: { name: string; dryRun?: boolean; workspaceId?: string }; output: SkillsResponse<RemoveResult> }
     'skills.trashList': { input: { workspaceId?: string } | undefined; output: SkillsResponse<TrashListResult> }
     'skills.trashRestore': {
       input: { id: string; replace?: boolean; workspaceId?: string }
@@ -291,9 +292,9 @@ declare module 'orca' {
       output: SkillsResponse<TrashDeleteResult>
     }
     'skills.trashEmpty': { input: { workspaceId?: string } | undefined; output: SkillsResponse<TrashEmptyResult> }
-    'skills.installScan': { input: { url: string }; output: SkillsResponse<InstallScanResult> }
+    'skills.installScan': { input: { url: string; workspaceId?: string }; output: SkillsResponse<InstallScanResult> }
     'skills.install': {
-      input: { token: string; names: string[]; replace?: boolean }
+      input: { token: string; names: string[]; replace?: boolean; workspaceId?: string }
       output: SkillsResponse<InstallResult>
     }
     'plugin.checkUpdate': { input: undefined; output: PluginActionResponse<CheckUpdateResult> }
