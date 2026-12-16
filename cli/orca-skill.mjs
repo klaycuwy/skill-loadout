@@ -3,7 +3,8 @@
  * orca-skill: Server-side CLI to manage workspace skill symlinks across
  * Claude Code, Codex, Antigravity, and CodeBuddy from a shared library.
  *
- * Zero external dependencies — Node.js built-ins only (Node 24+).
+ * Zero external dependencies — Node.js built-ins only (Node 20+, same minimum as the install
+ * scripts and the plugin check).
  */
 
 import fs from 'node:fs';
@@ -14,7 +15,7 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const CLI_VERSION = '0.5.0';
+export const CLI_VERSION = '1.0.0';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 2;
 export const SKILL_FILENAME = 'SKILL.md';
