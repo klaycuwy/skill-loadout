@@ -2228,3 +2228,71 @@ test('trash restore switches to overwrite confirm when SKILL_EXISTS is returned 
   assert.equal(controller.getState().trash?.items?.[0].existsInLibrary, true)
   controller.dispose()
 })
+
+test('clicking a skill category badge opens a picker; choosing a category moves the skill via skills.setTags', async () => {
+  let tagsOnServer: Record<string, string[]> = {
+    alpha: ['00 通用辅助', '04 网页与界面'],
+    beta: ['05 图解与架构'],
+    gamma: []
+  }
+  const listNow = () =>
+    makeList({
+      skills: makeList().skills.map((s) => ({ ...s, tags: tagsOnServer[s.name] ?? [] }))
+    })
+  const setTagsCalls: unknown[] = []
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: listNow() }),
+      'skills.setTags': (input) => {
+        setTagsCalls.push(input)
+        const { name, tags } = input as { name: string; tags: string[] }
+        tagsOnServer = { ...tagsOnServer, [name]: tags }
+        return { ok: true, target: remoteTarget, result: { ok: true, command: 'tags', errors: [] } }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-action="open-skill-category" data-skill="beta" data-tag="05 图解与架构"'))
+  assert.ok(!html.includes('skill-cat-menu'))
+
+  controller.openSkillCategoryMenu('beta', '05 图解与架构', 20, 40)
+  const menuHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(menuHtml.includes('skill-cat-menu'))
+  // Every known category is offered; the current one is checked and disabled.
+  assert.ok(menuHtml.includes('data-action="move-skill-category" data-skill="beta" data-from="05 图解与架构" data-tag="04 网页与界面"'))
+  assert.ok(menuHtml.includes('data-action="move-skill-category" data-skill="beta" data-from="05 图解与架构" data-tag="00 通用辅助"'))
+  assert.ok(/aria-checked="true"[^>]*data-tag="05 图解与架构" disabled/.test(menuHtml))
+
+  await controller.moveSkillToCategory('beta', '05 图解与架构', '04 网页与界面')
+  assert.deepEqual(setTagsCalls, [{ name: 'beta', tags: ['04 网页与界面'] }])
+  assert.equal(controller.getState().skillCategoryMenu, null)
+  assert.deepEqual(
+    controller.getState().list?.skills.find((s) => s.name === 'beta')?.tags,
+    ['04 网页与界面']
+  )
+
+  // Moving into a category the skill already has just drops the old one; other tags stay in place.
+  await controller.moveSkillToCategory('alpha', '00 通用辅助', '04 网页与界面')
+  assert.deepEqual(setTagsCalls[1], { name: 'alpha', tags: ['04 网页与界面'] })
+
+  // Same category is a no-op.
+  await controller.moveSkillToCategory('beta', '04 网页与界面', '04 网页与界面')
+  assert.equal(setTagsCalls.length, 2)
+
+  // A skill without categories shows a 未分类 badge; picking a category adds it.
+  const uncatHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(uncatHtml.includes('data-action="open-skill-category" data-skill="gamma" data-tag=""'))
+  assert.ok(uncatHtml.includes('未分类</button>'))
+  assert.ok(!uncatHtml.includes('data-skill="beta" data-tag="" '))
+  controller.openSkillCategoryMenu('gamma', '', 20, 40)
+  const uncatMenu = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(!uncatMenu.includes('aria-checked="true"'))
+  await controller.moveSkillToCategory('gamma', '', '04 网页与界面')
+  assert.deepEqual(setTagsCalls[2], { name: 'gamma', tags: ['04 网页与界面'] })
+  assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('data-skill="gamma" data-tag=""'))
+  controller.dispose()
+})

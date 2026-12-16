@@ -432,6 +432,27 @@ function renderCategoryContextMenu(state: PanelState): string {
   </div>`
 }
 
+function renderSkillCategoryMenu(state: PanelState): string {
+  const menu = state.skillCategoryMenu
+  if (!menu) return ''
+  const skill = state.list?.skills.find((s) => s.name === menu.skill)
+  if (!skill) return ''
+  const ownTags = skill.tags ?? []
+  const items = getOrderedTagCounts(state.list, state.categoryOrder)
+    .map((c) => c.tag)
+    .map((tag) => {
+      const isCurrent = tag === menu.tag
+      const alsoIn = !isCurrent && ownTags.includes(tag)
+      return `<button type="button" class="cat-menu-item${isCurrent ? ' cat-menu-item--current' : ''}" role="menuitemradio" aria-checked="${isCurrent ? 'true' : 'false'}" data-action="move-skill-category" data-skill="${escapeHtml(menu.skill)}" data-from="${escapeHtml(menu.tag)}" data-tag="${escapeHtml(tag)}"${isCurrent ? ' disabled' : ''}><span class="tag-dot cat-c${categoryColorIndex(tag)}" aria-hidden="true"></span><span class="cat-menu-label">${escapeHtml(tag)}</span>${isCurrent ? iconCheck(12) : alsoIn ? '<span class="cat-menu-hint">已在</span>' : ''}</button>`
+    })
+    .join('')
+  return `<div class="cat-context-menu skill-cat-menu" role="menu" aria-label="移动到分类" style="left:${Math.round(menu.x)}px;top:${Math.round(menu.y)}px">
+    ${items}
+    <div class="cat-menu-sep" role="separator"></div>
+    <button type="button" class="cat-menu-item" role="menuitem" data-action="edit-tags" data-skill="${escapeHtml(menu.skill)}">${iconPlus(12)}<span class="cat-menu-label">新分类…</span></button>
+  </div>`
+}
+
 function renderCardActions(skillName: string, disabled: boolean): string {
   return `<div class="card-actions">
     <button type="button" class="icon-btn icon-btn--sm" data-action="edit-tags" data-skill="${escapeHtml(skillName)}" title="改分类" aria-label="改分类"${disabled ? ' disabled' : ''}>${iconPencil(13)}</button>
@@ -531,7 +552,12 @@ function renderSkillCard(
   const metaParts: string[] = []
   for (const tag of visibleTags) {
     metaParts.push(
-      `<span class="tag-badge tag-badge--colored cat-c${categoryColorIndex(tag)}"><span class="tag-dot" aria-hidden="true"></span>${escapeHtml(tag)}</span>`
+      `<button type="button" class="tag-badge tag-badge--colored tag-badge--pick cat-c${categoryColorIndex(tag)}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="${escapeHtml(tag)}" title="移动到其他分类" aria-haspopup="menu"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span>${escapeHtml(tag)}</button>`
+    )
+  }
+  if ((skill.tags ?? []).length === 0) {
+    metaParts.push(
+      `<button type="button" class="tag-badge tag-badge--pick tag-badge--uncategorized" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="" title="选择分类" aria-haspopup="menu"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span>未分类</button>`
     )
   }
   if (status) {
@@ -766,6 +792,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
     ${bodyHtml}
     ${renderFooter(state)}
     ${renderCategoryContextMenu(state)}
+    ${renderSkillCategoryMenu(state)}
   </main>`
 }
 
@@ -846,8 +873,10 @@ export function mountPanelView(
 
   const onClick = (event: Event) => {
     const target = event.target as HTMLElement | null
-    if (controller.getState().categoryMenu && !target?.closest('.cat-context-menu')) {
-      controller.closeCategoryMenu()
+    const openSkillMenu = controller.getState().skillCategoryMenu
+    if (!target?.closest('.cat-context-menu')) {
+      if (controller.getState().categoryMenu) controller.closeCategoryMenu()
+      if (openSkillMenu) controller.closeSkillCategoryMenu()
     }
     const btn = target?.closest<HTMLElement>('[data-action]')
     if (!btn) return
@@ -855,6 +884,31 @@ export function mountPanelView(
 
     const action = btn.dataset.action
     switch (action) {
+      case 'open-skill-category': {
+        const skill = btn.dataset.skill
+        const tag = btn.dataset.tag ?? ''
+        if (!skill) break
+        // A second click on the same badge just closes the menu.
+        if (openSkillMenu && openSkillMenu.skill === skill && openSkillMenu.tag === tag) break
+        const rect = btn.getBoundingClientRect()
+        const win = root.ownerDocument?.defaultView
+        const viewW = win?.innerWidth ?? 360
+        const viewH = win?.innerHeight ?? 600
+        const tagCount = getOrderedTagCounts(controller.getState().list, controller.getState().categoryOrder).length
+        const menuH = Math.min(320, tagCount * 30 + 48)
+        const x = Math.min(Math.max(8, rect.left), Math.max(8, viewW - 188))
+        const below = rect.bottom + 4
+        const y = below + menuH <= viewH - 8 ? below : Math.max(8, rect.top - 4 - menuH)
+        controller.openSkillCategoryMenu(skill, tag, x, y)
+        break
+      }
+      case 'move-skill-category': {
+        const skill = btn.dataset.skill
+        const from = btn.dataset.from ?? ''
+        const tag = btn.dataset.tag
+        if (skill && tag) void controller.moveSkillToCategory(skill, from, tag)
+        break
+      }
       case 'start-rename-category': {
         const tag = btn.dataset.tag
         if (tag) controller.startCategoryRename(tag)
@@ -1048,6 +1102,11 @@ export function mountPanelView(
       controller.closeCategoryMenu()
       return
     }
+    if (event.key === 'Escape' && controller.getState().skillCategoryMenu) {
+      event.preventDefault()
+      controller.closeSkillCategoryMenu()
+      return
+    }
     if (target instanceof HTMLInputElement && target.dataset.action === 'rename-category-input') {
       if (event.key === 'Enter') {
         event.preventDefault()
@@ -1152,10 +1211,11 @@ export function mountPanelView(
 
   const doc = root.ownerDocument ?? document
   const onDocClick = (event: Event) => {
-    if (!controller.getState().categoryMenu) return
+    if (!controller.getState().categoryMenu && !controller.getState().skillCategoryMenu) return
     const target = event.target as Node | null
     if (!target || !root.contains(target)) {
       controller.closeCategoryMenu()
+      controller.closeSkillCategoryMenu()
     }
   }
 

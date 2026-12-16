@@ -337,6 +337,7 @@ export class PanelController {
       skillNotices: {},
       editingTags: null,
       categoryMenu: null,
+      skillCategoryMenu: null,
       renamingCategory: null,
       expandedSkills: [],
       pendingDelete: null,
@@ -514,7 +515,43 @@ export class PanelController {
 
   openCategoryMenu(tag: string, x: number, y: number): void {
     if (isPanelBusy(this.state)) return
-    this.patchState({ categoryMenu: { tag, x, y } })
+    this.patchState({ categoryMenu: { tag, x, y }, skillCategoryMenu: null })
+  }
+
+  /** Opens the category picker for one skill's category badge. */
+  openSkillCategoryMenu(skill: string, tag: string, x: number, y: number): void {
+    if (isPanelBusy(this.state)) return
+    this.patchState({ skillCategoryMenu: { skill, tag, x, y }, categoryMenu: null })
+  }
+
+  closeSkillCategoryMenu(): void {
+    if (this.state.skillCategoryMenu !== null) {
+      this.patchState({ skillCategoryMenu: null })
+    }
+  }
+
+  /**
+   * Moves `name` out of `fromTag` into `toTag`, keeping its other categories.
+   * An empty `fromTag` means the skill has no category yet: `toTag` is added.
+   */
+  async moveSkillToCategory(name: string, fromTag: string, toTag: string): Promise<void> {
+    if (isPanelBusy(this.state)) return
+    this.patchState({ skillCategoryMenu: null })
+    if (!toTag || fromTag === toTag) return
+    const currentTags = this.state.list?.skills.find((s) => s.name === name)?.tags ?? []
+    let nextTags: string[]
+    if (fromTag === '') {
+      if (currentTags.includes(toTag)) return
+      nextTags = [...currentTags, toTag]
+    } else {
+      if (!currentTags.includes(fromTag)) return
+      nextTags = []
+      for (const tag of currentTags) {
+        const mapped = tag === fromTag ? toTag : tag
+        if (!nextTags.includes(mapped)) nextTags.push(mapped)
+      }
+    }
+    await this.requestSetTags(name, nextTags)
   }
 
   closeCategoryMenu(): void {
@@ -891,6 +928,10 @@ export class PanelController {
       return
     }
 
+    await this.requestSetTags(name, tags)
+  }
+
+  private async requestSetTags(name: string, tags: string[]): Promise<void> {
     this.patchState({
       pendingAction: { kind: 'saveTags', skill: name },
       error: null

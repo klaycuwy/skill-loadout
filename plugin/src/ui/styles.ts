@@ -530,6 +530,79 @@ button:focus-visible, input:focus-visible {
   background: var(--ss-hover);
 }
 
+.skill-cat-menu {
+  min-width: 168px;
+  max-width: 240px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.cat-menu-item:disabled {
+  cursor: default;
+}
+
+.cat-menu-item--current {
+  color: var(--orca-primary);
+}
+
+.cat-menu-item--current:hover {
+  background: transparent;
+}
+
+.cat-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cat-menu-hint {
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+}
+
+.cat-menu-sep {
+  height: 1px;
+  margin: 2px 4px;
+  background: var(--orca-border);
+}
+
+.tag-badge--pick {
+  padding: 1px 6px;
+  margin: -1px -6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms var(--ss-ease);
+}
+
+.tag-badge--pick:hover:not(:disabled) {
+  background: var(--ss-hover);
+}
+
+.tag-badge--uncategorized {
+  color: var(--orca-muted-foreground);
+  opacity: 0.75;
+}
+
+.tag-badge--uncategorized .tag-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--orca-muted-foreground);
+}
+
+.tag-badge--uncategorized:hover:not(:disabled) {
+  opacity: 1;
+}
+
+.tag-badge--pick:disabled {
+  cursor: default;
+}
+
 .icon-btn--active {
   background: var(--ss-primary-soft);
   color: var(--orca-primary);
