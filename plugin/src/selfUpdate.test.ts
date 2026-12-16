@@ -317,3 +317,35 @@ test('checkUpdate and runUpdate reject when branch upstream remote is not origin
     assert.equal(calls.some((c) => c.includes('fetch') || c.includes('pull')), false)
   }
 })
+
+// The pull names the remote branch the local branch tracks, which may have another name
+// (local `dev` tracking `origin/main`) (v1.0.0 review D4 follow-up).
+test('runUpdate pulls the tracked remote branch when it is named differently', async () => {
+  const fs = makeFs(['/srv/repo'])
+  const calls: string[][] = []
+  let headCalls = 0
+  const runner: CliRunner = async (args) => {
+    calls.push([...args])
+    const cmd = args.slice(2).join(' ')
+    if (cmd === 'remote get-url origin') return { stdout: 'https://github.com/acme/orca-skill-sync.git\n', stderr: '', exitCode: 0 }
+    if (cmd === 'rev-parse --abbrev-ref HEAD') return { stdout: 'dev\n', stderr: '', exitCode: 0 }
+    if (cmd === 'config --get -- branch.dev.remote') return { stdout: 'origin\n', stderr: '', exitCode: 0 }
+    if (cmd === 'rev-parse --short HEAD') {
+      headCalls += 1
+      return { stdout: headCalls === 1 ? 'abc1234\n' : 'def5678\n', stderr: '', exitCode: 0 }
+    }
+    if (cmd === 'rev-parse --abbrev-ref @{u}') return { stdout: 'origin/main\n', stderr: '', exitCode: 0 }
+    if (cmd === 'rev-list --left-right --count HEAD...@{u}') return { stdout: '0\t1\n', stderr: '', exitCode: 0 }
+    return { stdout: '', stderr: '', exitCode: 0 }
+  }
+  await runUpdate({
+    ...fs,
+    platform: 'linux',
+    env: { PATH: '/usr/bin' },
+    isExecutable: (p) => p === '/usr/bin/git',
+    pluginRepoPath: '/srv/repo',
+    createRunner: () => runner
+  })
+  const pull = calls.find((c) => c.includes('pull'))
+  assert.deepEqual(pull?.slice(-4), ['--ff-only', '--', 'origin', 'main'])
+})

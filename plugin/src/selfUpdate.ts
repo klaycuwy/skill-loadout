@@ -382,9 +382,13 @@ export async function runUpdate(options: SelfUpdateOptions = {}): Promise<Update
   }
 
   const from = status.head
-  // Pull explicitly from the validated `origin` remote and current branch rather than
-  // relying on implicit upstream resolution (v1.0.0 review D4).
-  await runGitOrThrow(runner, root, ['pull', '--ff-only', '--', 'origin', status.branch], {
+  // Pull explicitly from the validated `origin` remote rather than relying on implicit upstream
+  // resolution (v1.0.0 review D4). The remote branch is the one the local branch tracks
+  // (`@{u}` = origin/<name>), which need not have the same name as the local branch.
+  const remoteBranch = status.upstream.startsWith('origin/')
+    ? status.upstream.slice('origin/'.length)
+    : status.branch
+  await runGitOrThrow(runner, root, ['pull', '--ff-only', '--', 'origin', remoteBranch], {
     timeoutMs: GIT_NETWORK_TIMEOUT_MS,
     signal
   })
