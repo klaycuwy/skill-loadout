@@ -1212,6 +1212,11 @@ export function mountPanelView(
   const doc = root.ownerDocument ?? document
   const onDocClick = (event: Event) => {
     if (!controller.getState().categoryMenu && !controller.getState().skillCategoryMenu) return
+    // A click inside the panel re-renders it (innerHTML), so by the time this document
+    // listener runs the target may already be detached. The dispatch-time path still
+    // tells whether the click started inside the panel.
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+    if (path.includes(root)) return
     const target = event.target as Node | null
     if (!target || !root.contains(target)) {
       controller.closeCategoryMenu()
