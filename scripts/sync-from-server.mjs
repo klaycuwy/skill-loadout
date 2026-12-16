@@ -22,6 +22,7 @@ Pulls skills/ and meta.json from a remote server's skill library into your local
 
 Options:
   --server <user@host>     SSH target (or positional arg, or env ORCA_SKILL_SYNC_SERVER)
+  --identity <path>        Optional SSH private key path (passed to ssh -i)
   --remote-library <path>  Remote library path (default: ~/.orca-skill-library)
   --local-library <path>   Local library path (default: $ORCA_SKILL_LIBRARY or ~/.orca-skill-library)
   --prune                  Remove local skills that do not exist on the server
@@ -297,7 +298,7 @@ export function applySyncedLibrary({
   };
 }
 
-function downloadArchiveViaSsh(server, remoteLibrary, archivePath) {
+function downloadArchiveViaSsh(server, remoteLibrary, archivePath, identityPath) {
   const remoteDirExpr = remoteShellPath(remoteLibrary);
   const remoteCmd = [
     `LIB=${remoteDirExpr}`,
@@ -305,12 +306,15 @@ function downloadArchiveViaSsh(server, remoteLibrary, archivePath) {
     `if [ -f "$LIB/meta.json" ]; then tar -C "$LIB" -czf - skills meta.json; else tar -C "$LIB" -czf - skills; fi`,
   ].join('; ');
 
+  const sshArgs = [];
+  if (identityPath) sshArgs.push('-i', identityPath);
+  sshArgs.push(server, remoteCmd);
+
   return new Promise((resolve, reject) => {
     const out = fs.createWriteStream(archivePath);
-    const child = spawn('ssh', ['-o', 'BatchMode=yes', server, remoteCmd], {
+    const child = spawn('ssh', sshArgs, {
       shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['inherit', 'pipe', 'pipe'],
     });
     let stderr = '';
     child.stderr.setEncoding('utf8');
@@ -360,6 +364,7 @@ function extractArchive(archivePath, destDir) {
 function parseArgs(argv) {
   const opts = {
     server: process.env.ORCA_SKILL_SYNC_SERVER || '',
+    identity: '',
     remoteLibrary: '~/.orca-skill-library',
     localLibrary: process.env.ORCA_SKILL_LIBRARY || path.join(os.homedir(), '.orca-skill-library'),
     prune: false,
@@ -373,6 +378,8 @@ function parseArgs(argv) {
       opts.help = true;
     } else if (arg === '--server' && argv[i + 1]) {
       opts.server = argv[++i];
+    } else if ((arg === '--identity' || arg === '-i') && argv[i + 1]) {
+      opts.identity = argv[++i];
     } else if (arg === '--remote-library' && argv[i + 1]) {
       opts.remoteLibrary = argv[++i];
     } else if (arg === '--local-library' && argv[i + 1]) {
@@ -420,7 +427,7 @@ async function main() {
 
   try {
     console.log(`正在从 ${opts.server}:${opts.remoteLibrary} 拉取 skill 库...`);
-    await downloadArchiveViaSsh(opts.server, opts.remoteLibrary, archivePath);
+    await downloadArchiveViaSsh(opts.server, opts.remoteLibrary, archivePath, opts.identity);
     extractArchive(archivePath, extractedDir);
 
     const summary = applySyncedLibrary({

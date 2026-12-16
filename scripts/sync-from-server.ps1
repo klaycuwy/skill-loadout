@@ -13,6 +13,8 @@ param(
   [Parameter(Position = 0)]
   [string]$Server = $env:ORCA_SKILL_SYNC_SERVER,
 
+  [string]$Identity = '',
+
   [string]$RemoteLibrary = '~/.orca-skill-library',
 
   [string]$LocalLibrary = '',
@@ -41,6 +43,7 @@ if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
 
 $argsList = @($scriptPath)
 if ($Server) { $argsList += @('--server', $Server) }
+if ($Identity) { $argsList += @('--identity', $Identity) }
 if ($RemoteLibrary) { $argsList += @('--remote-library', $RemoteLibrary) }
 if ($LocalLibrary) { $argsList += @('--local-library', $LocalLibrary) }
 if ($Prune) { $argsList += '--prune' }
