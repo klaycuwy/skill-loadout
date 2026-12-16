@@ -38,6 +38,9 @@ describe('parseGithubUrl', () => {
       'https://github.com/acme',
       'https://github.com/acme/skills/issues/1',
       'https://github.com/acme/skills/tree/main/a%5Cb',
+      // v1.0.0 review A#6: an encoded "/" must not smuggle ".." past the segment check.
+      'https://github.com/acme/skills/tree/main/..%2F..%2Fprivate',
+      'https://github.com/acme/skills/tree/main/a%2Fb',
       'https://github.com/acme/skills/tree/-x',
       'ftp://github.com/acme/skills',
       'not a url',

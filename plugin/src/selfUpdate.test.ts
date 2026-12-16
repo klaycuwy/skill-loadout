@@ -50,9 +50,9 @@ test('findPluginRepoRoot respects discovery order: setting > moduleDir > cwd > U
     'C:\\custom\\repo',
     'C:\\from-module',
     'C:\\from-cwd',
-    'C:\\Users\\lenovo\\orca-skill-sync'
+    'C:\\Users\\alice\\orca-skill-sync'
   ])
-  const env = { USERPROFILE: 'C:\\Users\\lenovo' }
+  const env = { USERPROFILE: 'C:\\Users\\alice' }
 
   assert.equal(
     findPluginRepoRoot({
@@ -96,7 +96,7 @@ test('findPluginRepoRoot respects discovery order: setting > moduleDir > cwd > U
       moduleDir: null,
       cwd: 'C:\\other'
     }),
-    'C:\\Users\\lenovo\\orca-skill-sync'
+    'C:\\Users\\alice\\orca-skill-sync'
   )
 
   assert.throws(

@@ -81,23 +81,23 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 ## 三、本地插件（Windows PowerShell）
 
-1. 打开 PowerShell，克隆仓库（第一次），默认放在 `C:\Users\lenovo\orca-skill-sync`：
+1. 打开 PowerShell，克隆仓库（第一次），默认放在 `C:\Users\alice\orca-skill-sync`：
 
    ```powershell
-   git clone https://github.com/klaycuwy/orca-skill-sync.git C:\Users\lenovo\orca-skill-sync
+   git clone https://github.com/klaycuwy/orca-skill-sync.git C:\Users\alice\orca-skill-sync
    ```
 
    已经有这个目录时，只更新：
 
    ```powershell
-   cd C:\Users\lenovo\orca-skill-sync
+   cd C:\Users\alice\orca-skill-sync
    git pull
    ```
 
 2. 以开发插件方式加载 `plugin` 文件夹：
 
    ```powershell
-   cd C:\Users\lenovo\orca-skill-sync
+   cd C:\Users\alice\orca-skill-sync
    orca plugin dev load ./plugin --json
    ```
 
@@ -116,7 +116,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 4. 以后更新插件：
 
    ```powershell
-   cd C:\Users\lenovo\orca-skill-sync
+   cd C:\Users\alice\orca-skill-sync
    git pull
    orca plugin dev reload ./plugin --json
    ```
@@ -133,7 +133,7 @@ Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记
 - **可选：安装本机 `orca-skill` 命令**（方便在 PowerShell 直接手动调用）：
 
   ```powershell
-  cd C:\Users\lenovo\orca-skill-sync
+  cd C:\Users\alice\orca-skill-sync
   powershell -ExecutionPolicy Bypass -File scripts\install-local.ps1
   ```
 
@@ -142,15 +142,15 @@ Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记
   **从服务器拉取到本机 Windows（Server → Local）：**
 
   ```powershell
-  cd C:\Users\lenovo\orca-skill-sync
-  powershell -ExecutionPolicy Bypass -File scripts\sync-from-server.ps1 -Server klaycuwy@100.119.10.86
+  cd C:\Users\alice\orca-skill-sync
+  powershell -ExecutionPolicy Bypass -File scripts\sync-from-server.ps1 -Server user@your-server
   ```
 
   **从本机 Windows 反向推送到服务器（Local → Server）：**
 
   ```powershell
-  cd C:\Users\lenovo\orca-skill-sync
-  powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server klaycuwy@100.119.10.86
+  cd C:\Users\alice\orca-skill-sync
+  powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server user@your-server
   ```
 
   常用可选参数（双向通用）：
@@ -171,7 +171,7 @@ Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记
 ## 四、使用
 
 1. 在 Orca 里打开服务器上的工作区。**当前聚焦的工作区就是开关的作用范围。**
-2. 打开右侧的 **Loadout** 面板，确认顶部显示的是这个工作区，以及「服务器 100.119.10.86」。面板打开时会自动读取列表，之后可以点 **刷新**。
+2. 打开右侧的 **Loadout** 面板，确认顶部显示的是这个工作区，以及「服务器 my-server」。面板打开时会自动读取列表，之后可以点 **刷新**。
 3. 列表里每个 skill 一行，直接拨动它的**开关**即可开启或关闭；状态显示「已同步到 3 个目录」就表示三个智能体都能看到了。点 **体检** 可以检查失效链接、同名冲突等问题，能自动修的会出现 **修复** 按钮。
    不方便用面板时，也可以在服务器终端用下面的命令开关（效果完全相同）：
 
@@ -193,8 +193,8 @@ Orca → 设置 → 插件 → 找到开发插件 **Loadout**。三个设置项�
 
 | 设置 | 什么时候填 |
 |---|---|
-| Server environment | 本地保存了多个服务器环境时才需要，填 `orca environment list` 里的名称或 id；本机填 `100.119.10.86`。只有一个服务器时留空即可。 |
-| Orca CLI path | 自动找不到本地 `orca.exe` 时，填它的完整路径（通常在 `C:\Users\lenovo\AppData\Local\Programs\orca\resources\bin\orca.exe`）。 |
+| Server environment | 本地保存了多个服务器环境时才需要，填 `orca environment list` 里的名称或 id；本机填 `my-server`。只有一个服务器时留空即可。 |
+| Orca CLI path | 自动找不到本地 `orca.exe` 时，填它的完整路径（通常在 `C:\Users\alice\AppData\Local\Programs\orca\resources\bin\orca.exe`）。 |
 | Server orca-skill path | 服务器上的 CLI 不在默认位置时填；默认空表示 `~/.orca-skill-library/bin/orca-skill`。 |
 
 改完设置后重开面板或点一次 **刷新**。
@@ -209,7 +209,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Loadout**。三个设置项�
 |---|---|
 | `no_focused_workspace` | Orca 当前没有聚焦的工作区；先打开一个服务器工作区，再刷新。 |
 | `server_cli_not_installed` | 服务器上找不到 `orca-skill` 或 `node`；回到第一节重装，并在服务器上确认 `~/.orca-skill-library/bin/orca-skill --help` 能输出帮助。 |
-| `environment_ambiguous` | 本地存了多个服务器；在插件设置 Server environment 里填 `100.119.10.86`。 |
+| `environment_ambiguous` | 本地存了多个服务器；在插件设置 Server environment 里填 `my-server`。 |
 | `environment_not_found` | 本地没有可用的服务器环境；在 Orca 里重新配对服务器，或检查设置里填的名称。 |
 | `orca_cli_not_found` | 本地找不到 `orca` 命令；在插件设置 Orca CLI path 里填 `orca.exe` 的完整路径。 |
 | `unsupported_workspace` | 当前工作区位于远程 Windows 服务器；本插件支持本机工作区（含 Windows）和 Linux/macOS 远程服务器工作区。 |
@@ -228,10 +228,10 @@ Orca → 设置 → 插件 → 找到开发插件 **Loadout**。三个设置项�
 - **本地插件**：
 
   ```powershell
-  orca plugin dev unload C:\Users\lenovo\orca-skill-sync\plugin
+  orca plugin dev unload C:\Users\alice\orca-skill-sync\plugin
   ```
 
-  不需要时可再删除 `C:\Users\lenovo\orca-skill-sync` 文件夹。
+  不需要时可再删除 `C:\Users\alice\orca-skill-sync` 文件夹。
 
 - **服务器 CLI**（只删 CLI，skills 全部保留）：
 

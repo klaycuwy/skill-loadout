@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { createOrcaCli, createProcessRunner, resolveOrcaExecutable } from './orcaCli'
 
-const INSTALLED = 'C:\\Users\\lenovo\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe'
+const INSTALLED = 'C:\\Users\\alice\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe'
 
 function windows(files: string[], env: Record<string, string> = {}, settingPath?: string): string {
   const present = new Set(files.map((f) => f.toLowerCase()))
@@ -30,7 +30,7 @@ test('Windows: a .cmd shim is never spawned; its sibling .exe or a real .exe is 
 })
 
 test('Windows: falls back to the install folder under LOCALAPPDATA', () => {
-  const env = { PATH: 'C:\\shim', LOCALAPPDATA: 'C:\\Users\\lenovo\\AppData\\Local' }
+  const env = { PATH: 'C:\\shim', LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local' }
   assert.equal(windows([INSTALLED, 'C:\\shim\\orca.cmd'], env), INSTALLED)
 })
 

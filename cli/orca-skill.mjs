@@ -87,6 +87,29 @@ export const EXIT_CODES = Object.freeze({
 });
 
 const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Names that pass SKILL_NAME_RE but must still be refused as skill names.
+ *
+ * - Object.prototype members (`constructor`, `toString`, `valueOf`, ...): skill names are used as
+ *   keys of plain objects (.orca-skills.json `enabled`, meta.json `skills`). A skill called
+ *   `toString` made `enabled[name]` return a function, so `list` failed in every workspace and the
+ *   panel could not even show the skill to delete it (v1.0.0 review D6).
+ * - Windows device names (CON, NUL, COM1, ...; also `CON.txt`): Win32 opens the device instead of
+ *   a folder, so import/enable/sync break on Windows workspaces.
+ * - A trailing `.`: Windows silently drops it, so `foo.` and `foo` would be the same folder.
+ *
+ * Keep in sync with plugin/src/skills.ts and scripts/sync-*.mjs.
+ */
+const OBJECT_PROTOTYPE_KEYS = new Set(Object.getOwnPropertyNames(Object.prototype));
+const WINDOWS_DEVICE_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function isReservedSkillName(name) {
+  if (OBJECT_PROTOTYPE_KEYS.has(name)) return true;
+  if (name.endsWith('.')) return true;
+  return WINDOWS_DEVICE_NAME_RE.test(name.split('.')[0]);
+}
+
 const NONCE_RE = /^[A-Za-z0-9._-]+$/;
 
 // ---------------------------------------------------------------------------
@@ -317,7 +340,7 @@ export function isValidSkillName(name) {
   if (name.includes('/') || name.includes('\\') || name.includes('..')) {
     return false;
   }
-  return SKILL_NAME_RE.test(name);
+  return SKILL_NAME_RE.test(name) && !isReservedSkillName(name);
 }
 
 function makeError(code, message, extra = {}) {
@@ -890,8 +913,19 @@ function getRecordPath(workspace) {
   return path.join(workspace, RECORD_FILENAME);
 }
 
+/**
+ * Skill-name-keyed maps (record `enabled`, meta `skills`) are built without a prototype, so a
+ * lookup such as `enabled[name]` can never hit an inherited Object.prototype member
+ * (`toString`, `constructor`, ...) and return a function instead of `undefined`.
+ * isValidSkillName() refuses those names too; this is the second line of defence for records or
+ * meta files written by older versions or by hand. JSON.stringify/Object.keys work unchanged.
+ */
+function createNameMap() {
+  return Object.create(null);
+}
+
 function normalizeEnabledMap(enabledMap) {
-  const out = {};
+  const out = createNameMap();
   const keys = Object.keys(enabledMap).sort(cmpAscii);
   for (const name of keys) {
     const norm = normalizeAgents(enabledMap[name] || []);
@@ -903,7 +937,7 @@ function normalizeEnabledMap(enabledMap) {
 }
 
 function cloneEnabledMap(enabledMap) {
-  const out = {};
+  const out = createNameMap();
   for (const [k, v] of Object.entries(enabledMap || {})) {
     out[k] = [...v];
   }
@@ -964,7 +998,7 @@ function readRecord(workspace) {
         ),
       };
     }
-    const enabledObj = {};
+    const enabledObj = createNameMap();
     for (const name of Array.from(new Set(parsed.enabled)).sort(cmpAscii)) {
       enabledObj[name] = [...ALL_AGENT_IDS];
     }
@@ -989,8 +1023,12 @@ function readRecord(workspace) {
         ),
       };
     }
-    const enabledObj = {};
+    const enabledObj = createNameMap();
     for (const name of Object.keys(parsed.enabled).sort(cmpAscii)) {
+      // A key that is not a valid skill name (e.g. "../../etc/passwd" in a hand-edited or
+      // untrusted .orca-skills.json) would otherwise be joined into paths by list/doctor and probe
+      // files outside the workspace (v1.0.0 review D8). Such keys are ignored.
+      if (!isValidSkillName(name)) continue;
       const val = parsed.enabled[name];
       if (!Array.isArray(val) || !val.every((x) => typeof x === 'string' && AGENT_ID_SET.has(x))) {
         return {
@@ -1134,7 +1172,7 @@ function readLibraryMeta(libraryRoot) {
     raw = fs.readFileSync(metaPath, 'utf8');
   } catch (err) {
     if (err && err.code === 'ENOENT') {
-      return { ok: true, exists: false, path: metaPath, data: { version: META_VERSION, skills: {} } };
+      return { ok: true, exists: false, path: metaPath, data: { version: META_VERSION, skills: createNameMap() } };
     }
     return {
       ok: false,
@@ -1171,9 +1209,8 @@ function readLibraryMeta(libraryRoot) {
     };
   }
 
-  if (!parsed.skills) {
-    parsed.skills = {};
-  }
+  // Copy into a prototype-less map; see createNameMap().
+  parsed.skills = Object.assign(createNameMap(), parsed.skills || {});
   return { ok: true, exists: true, path: metaPath, data: parsed };
 }
 
@@ -1454,6 +1491,29 @@ function hardlinkOrCopy(srcFile, dstFile, mode) {
 }
 
 /**
+ * Files and folders that tools create by themselves inside a skill when they *run* it, never as
+ * part of what the skill ships: Python byte-code caches and OS folder metadata.
+ *
+ * Why this matters: in mirror mode (.agents/skills everywhere, and every target on Windows) a
+ * mirror holds real files, so running `python3 .agents/skills/foo/run.py` once drops a
+ * `__pycache__/` there. Without this list that folder counted as "mirror modified by user" and the
+ * skill could then never be disabled, resynced or removed. These entries are neither mirrored from
+ * the library nor counted when a mirror is checked; removing a mirror still deletes them because
+ * safeRemoveDirectory() deletes the whole folder. scripts/sync-*.mjs skip the same names.
+ */
+function isToolGeneratedEntry(name, isDirectory) {
+  if (isDirectory) return name === '__pycache__';
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith('.pyc') ||
+    lower.endsWith('.pyo') ||
+    lower === '.ds_store' ||
+    lower === 'thumbs.db' ||
+    lower === 'desktop.ini'
+  );
+}
+
+/**
  * Scan a library skill directory for mirror creation or verification.
  * Returns { dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mode, dev, ino }>, symlinks: Map<relPosix, linkTarget> }.
  */
@@ -1469,6 +1529,10 @@ function scanLibrarySkillTree(libSkillDir) {
 
     for (const d of dirents) {
       if (!relPrefix && d.name === MIRROR_MARKER_FILENAME) {
+        continue;
+      }
+      // Caches created by running the skill are never copied into mirrors (see isToolGeneratedEntry).
+      if (isToolGeneratedEntry(d.name, d.isDirectory())) {
         continue;
       }
       const absPath = path.join(curDir, d.name);
@@ -1969,6 +2033,11 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
       if (!relPrefix && d.name === MIRROR_MARKER_FILENAME) {
         continue;
       }
+      // `__pycache__` etc. appear when an agent runs the skill's scripts from the mirror. They are
+      // not user edits, so they must not block disable/resync/remove (see isToolGeneratedEntry).
+      if (isToolGeneratedEntry(d.name, d.isDirectory())) {
+        continue;
+      }
       const absPath = path.join(curDir, d.name);
       const relPosix = relPrefix ? `${relPrefix}/${d.name}` : d.name;
       const lst = fs.lstatSync(absPath);
@@ -2015,7 +2084,21 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
           lst.ino !== 0 &&
           libFile.dev === lst.dev &&
           libFile.ino === lst.ino;
-        if (!matchesRecordedHash && !stillHardlinkedToLib) {
+        // A hard-linked mirror file shares its content with the library file it was linked from.
+        // If that library file was edited in place (editor save, `>>`, or a save through
+        // .claude/skills/<name>) the mirror's bytes change too, so the hash in the marker goes
+        // stale. That was harmless while the inode still matched the library, but as soon as the
+        // library copy was replaced (import/install --replace, trash restore --replace, the sync
+        // scripts) the inode no longer matched and the mirror looked "modified by user" forever:
+        // it could not be resynced, disabled or removed.
+        //
+        // If the file still has another hard link (nlink > 1), the same bytes live on somewhere
+        // else (the old library copy now in .trash/, or another workspace's mirror), so replacing
+        // or deleting this mirror loses nothing. Only a hard link that is now the *last* copy of
+        // edited bytes is treated as a user edit and protected.
+        const editedButStillShared =
+          rec.hardlink === true && lst.ino !== 0 && typeof lst.nlink === 'number' && lst.nlink > 1;
+        if (!matchesRecordedHash && !stillHardlinkedToLib && !editedButStillShared) {
           userModified = true;
         }
         continue;
@@ -2179,10 +2262,69 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
  * Inspect a single target entry for a given skill name.
  * `targetOrDir` may be a TARGETS entry or its `dir` string.
  */
+/**
+ * When two target folders are the same physical folder (for example `.agents/skills` is a
+ * symlink to `.claude/skills`, a common way to share skills between Codex and Claude), only one
+ * of them may manage entries. Otherwise enabling for Claude alone created `.claude/skills/<name>`
+ * and the next step, "remove it from `.agents/skills` because Codex is not selected", deleted the
+ * very same entry while reporting success (v1.0.0 review A#3).
+ *
+ * Returns the primary target folder that `dir` is an alias of, or null. In a group of folders
+ * that resolve to the same real path, the primary is the one that is a real directory (not a
+ * symlink); if every member is a symlink, the first one in TARGETS order. `baseDir` is the
+ * workspace, or the home folder for the global targets (they use the same relative folders).
+ */
+function findTargetDirAlias(baseDir, dir) {
+  const real = realpathOrNull(path.join(baseDir, dir));
+  if (real === null) return null;
+  const group = [];
+  for (const t of TARGETS) {
+    if (group.some((g) => g.dir === t.dir)) continue;
+    const otherReal = t.dir === dir ? real : realpathOrNull(path.join(baseDir, t.dir));
+    if (otherReal !== null && pathsEqual(otherReal, real)) {
+      group.push({ dir: t.dir, isSymlink: isSymlinkPath(path.join(baseDir, t.dir)) });
+    }
+  }
+  if (group.length < 2) return null;
+  const primary = group.find((g) => !g.isSymlink) || group[0];
+  return primary.dir === dir ? null : primary.dir;
+}
+
+function realpathOrNull(p) {
+  try {
+    return canonicalPath(fs.realpathSync(p));
+  } catch {
+    return null;
+  }
+}
+
+function isSymlinkPath(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 function inspectLink(workspace, libraryRoot, targetOrDir, skillName) {
   const target = typeof targetOrDir === 'string' ? getTargetByDir(targetOrDir) : targetOrDir;
   const mode = target ? target.mode : 'symlink';
   const dir = target ? target.dir : targetOrDir;
+  // An aliased folder reports what its primary folder holds, and is never owned, so no command
+  // creates, migrates or removes anything through it (see findTargetDirAlias).
+  const primaryDir = findTargetDirAlias(workspace, dir);
+  if (primaryDir !== null) {
+    const primaryInfo = inspectLink(workspace, libraryRoot, primaryDir, skillName);
+    return {
+      status: primaryInfo.status === 'linked' ? 'linked' : primaryInfo.status === 'missing' ? 'missing' : 'conflict',
+      owned: false,
+      alias: true,
+      mode,
+      path: path.join(workspace, dir, skillName),
+      target: primaryInfo.target,
+      detail: `shared folder: ${dir} is the same folder as ${primaryDir}`,
+    };
+  }
   if (mode === 'mirror') {
     return inspectMirrorLink(workspace, libraryRoot, dir, skillName);
   }
@@ -2229,6 +2371,10 @@ function isSymlinkIntoLibrary(entryPath, libraryRoot) {
  */
 function inspectManagedTargetEntry(workspace, libraryRoot, target, entryName) {
   const entryPath = path.join(workspace, target.dir, entryName);
+  // Entries seen through an aliased folder belong to its primary folder; never touch them here.
+  if (findTargetDirAlias(workspace, target.dir) !== null) {
+    return { managed: false, path: entryPath, alias: true };
+  }
   const symCheck = isSymlinkIntoLibrary(entryPath, libraryRoot);
   if (symCheck.isLibraryLink) {
     return {
@@ -2486,8 +2632,18 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
     }
   }
 
-  // 3. Clean up project-level enablement of now-global skills in registered workspaces
-  if (desiredNames.length > 0) {
+  // 3. Clean up project-level enablement of now-global skills in registered workspaces.
+  //
+  // Only skills whose global entries are really in place in *every* global folder are cleaned.
+  // A global folder can already hold a foreign entry with the same name (for example the user's
+  // own ~/.claude/skills/<name>); step 1 then reports a conflict and leaves it alone. Cleaning the
+  // workspace anyway removed the library version there while nothing global replaced it, and the
+  // skill could not be re-enabled per workspace either (SKILL_IS_GLOBAL) (v1.0.0 review A#5).
+  const fullyGlobal = desiredNames.filter((name) =>
+    GLOBAL_TARGETS.every((gTarget) => inspectGlobalLink(homeDir, libraryRoot, gTarget, name).status === 'linked')
+  );
+  const homeReal = realpathOrNull(homeDir);
+  if (fullyGlobal.length > 0) {
     const regRes = readWorkspaceRegistry(libraryRoot, { pruneWrite: true });
     if (!regRes.ok) {
       errors.push(regRes.error);
@@ -2513,6 +2669,9 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
           wsIsDir = false;
         }
         if (!wsIsDir) continue;
+        // A workspace opened at the home folder has the global folders as its own target
+        // folders; "cleaning" it would delete the global entries just created.
+        if (homeReal !== null && pathsEqual(canonicalPath(wsPath), homeReal)) continue;
 
         const wsRec = readRecord(wsPath);
         if (!wsRec.ok) {
@@ -2525,7 +2684,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
         let recordChanged = false;
         let linksRemoved = false;
 
-        for (const skillName of desiredNames) {
+        for (const skillName of fullyGlobal) {
           const inRecord = Object.prototype.hasOwnProperty.call(nextEnabled, skillName);
           let removedAnyLink = false;
 
@@ -2626,6 +2785,47 @@ function runGit(workspace, args) {
   }
 }
 
+/**
+ * Roots of the other worktrees of the repository `workspace` belongs to (excluding the one at
+ * `ownToplevelReal`). Empty when git is unavailable or there is only one worktree.
+ */
+function listOtherWorktreeRoots(workspace, ownToplevelReal) {
+  const out = runGit(workspace, ['worktree', 'list', '--porcelain']);
+  if (!out) return [];
+  const roots = [];
+  for (const line of out.split(/\r?\n/)) {
+    if (!line.startsWith('worktree ')) continue;
+    const root = canonicalPath(line.slice('worktree '.length));
+    if (!pathsEqual(root, ownToplevelReal)) roots.push(root);
+  }
+  return roots;
+}
+
+/**
+ * Whether an info/exclude entry written by updateGitExclude (`/<ws>/.orca-skills.json` or
+ * `/<ws>/<target dir>/<skill>`) still names something managed by orca-skill under `root`.
+ */
+function isExcludeEntryInUse(root, entry, libraryRoot) {
+  const rel = entry.slice(1);
+  if (rel === RECORD_FILENAME || rel.endsWith(`/${RECORD_FILENAME}`)) {
+    return fs.existsSync(path.join(root, rel));
+  }
+  const slash = rel.lastIndexOf('/');
+  if (slash < 0) return false;
+  const dirPart = rel.slice(0, slash);
+  const name = rel.slice(slash + 1);
+  for (const target of TARGETS) {
+    if (dirPart !== target.dir && !dirPart.endsWith(`/${target.dir}`)) continue;
+    const wsRel = dirPart.slice(0, dirPart.length - target.dir.length);
+    try {
+      if (inspectManagedTargetEntry(path.join(root, wsRel), libraryRoot, target, name).managed) return true;
+    } catch {
+      // unreadable entry: treat as not in use
+    }
+  }
+  return false;
+}
+
 function updateGitExclude(workspace, libraryRoot) {
   const inside = runGit(workspace, ['rev-parse', '--is-inside-work-tree']);
   if (inside !== 'true') {
@@ -2686,8 +2886,6 @@ function updateGitExclude(workspace, libraryRoot) {
     }
   }
 
-  const managedBlock = [GIT_EXCLUDE_BEGIN, ...entries, GIT_EXCLUDE_END].join('\n');
-
   const lines = existing === '' ? [] : existing.split(/\r?\n/);
   // Remove single trailing empty element produced by trailing newline
   if (lines.length > 0 && lines[lines.length - 1] === '') {
@@ -2696,6 +2894,34 @@ function updateGitExclude(workspace, libraryRoot) {
 
   const beginIdx = lines.indexOf(GIT_EXCLUDE_BEGIN);
   const endIdx = beginIdx >= 0 ? lines.indexOf(GIT_EXCLUDE_END, beginIdx + 1) : -1;
+
+  // Linked worktrees of one repository share a single info/exclude (`--git-path info/exclude`
+  // resolves to the common git dir), and the patterns are relative to each worktree's root. The
+  // block used to be rebuilt from *this* worktree only, so enabling a skill in worktree B dropped
+  // the entries worktree A needed, and A's symlinks and mirror copies showed up as untracked
+  // files that an agent's `git add -A` would commit (v1.0.0 review A#2). Entries from the old
+  // block are therefore kept while some worktree of the repository still has them.
+  if (beginIdx >= 0 && endIdx > beginIdx) {
+    const oldEntries = lines.slice(beginIdx + 1, endIdx);
+    const mine = new Set(entries);
+    const otherRoots = listOtherWorktreeRoots(workspace, toplevelReal);
+    const kept = [];
+    for (const entry of oldEntries) {
+      if (!entry.startsWith('/') || mine.has(entry)) continue;
+      if (otherRoots.some((root) => isExcludeEntryInUse(root, entry, libraryRoot))) {
+        kept.push(entry);
+      }
+    }
+    if (kept.length > 0) {
+      const all = [...new Set([...entries, ...kept])];
+      const records = all.filter((e) => e.endsWith(`/${RECORD_FILENAME}`)).sort(cmpAscii);
+      const links = all.filter((e) => !e.endsWith(`/${RECORD_FILENAME}`)).sort(cmpAscii);
+      entries.length = 0;
+      entries.push(...records, ...links);
+    }
+  }
+
+  const managedBlock = [GIT_EXCLUDE_BEGIN, ...entries, GIT_EXCLUDE_END].join('\n');
 
   let nextContent;
   if (beginIdx >= 0 && endIdx > beginIdx) {
@@ -2917,6 +3143,12 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
   }
 
   const desiredDirs = new Set(dirsForAgents(requestedAgents));
+  // If a requested folder is an alias of another target folder, the entry has to be created in
+  // the primary folder (the alias then shows it too); see findTargetDirAlias.
+  for (const dir of [...desiredDirs]) {
+    const primaryDir = findTargetDirAlias(workspace, dir);
+    if (primaryDir !== null) desiredDirs.add(primaryDir);
+  }
 
   const rec = readRecord(workspace);
   if (!rec.ok) {
@@ -2965,7 +3197,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
     if (!isValidSkillName(name)) {
       const err = makeError(
         'INVALID_NAME',
-        `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or ".."`,
+        `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
         { name }
       );
       errors.push(err);
@@ -3003,6 +3235,12 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
     for (const target of TARGETS) {
       const targetDirAbs = path.join(workspace, target.dir);
       const info = inspectLink(workspace, library, target, name);
+
+      // Aliased folder: everything happens in its primary folder (findTargetDirAlias).
+      if (info.alias) {
+        links[target.dir] = serializeLinkInfo(info, 'shared');
+        continue;
+      }
 
       if (desiredDirs.has(target.dir)) {
         if (info.status === 'linked') {
@@ -3214,7 +3452,7 @@ function cmdDisable({ workspace, library, names }) {
       errors.push(
         makeError(
           'INVALID_NAME',
-          `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or ".."`,
+          `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
           { name }
         )
       );
@@ -3229,6 +3467,12 @@ function cmdDisable({ workspace, library, names }) {
 
     for (const target of TARGETS) {
       const info = inspectLink(workspace, library, target, name);
+
+      // Aliased folder: its entry is removed through the primary folder (findTargetDirAlias).
+      if (info.alias) {
+        links[target.dir] = serializeLinkInfo(info, 'shared');
+        continue;
+      }
 
       if (info.status === 'missing') {
         links[target.dir] = serializeLinkInfo(info, 'absent');
@@ -3532,7 +3776,7 @@ function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
         errors: [
           makeError(
             'INVALID_NAME',
-            `Invalid skill name "${skillName}": must match ${SKILL_NAME_RE} without path separators or ".."`,
+            `Invalid skill name "${skillName}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
             { name: skillName }
           ),
         ],
@@ -3807,7 +4051,12 @@ export function parseGithubUrl(raw) {
     if (kind === 'blob') rest = rest.slice(0, -1);
   }
   if (ref !== null && (!GIT_REF_RE.test(ref) || ref.includes('..') || ref.startsWith('-'))) return null;
-  if (rest.some((seg) => seg === '.' || seg === '..' || /[\u0000-\u001F\\]/.test(seg))) return null;
+  // Segments are decoded *after* splitting on "/", so `..%2F..%2Fsecret` arrives here as one
+  // segment "../../secret". Refusing "/" inside a decoded segment keeps the sub-path from walking
+  // out of the downloaded checkout (v1.0.0 review A#6 / D1).
+  if (rest.some((seg) => seg === '.' || seg === '..' || seg.includes('/') || /[\u0000-\u001F\\]/.test(seg))) {
+    return null;
+  }
   const subPath = rest.join('/');
   const canonical =
     `https://github.com/${owner}/${repo}` + (ref ? `/tree/${ref}${subPath ? `/${subPath}` : ''}` : '');
@@ -4029,7 +4278,11 @@ function cmdInstallScan({ workspace, library, url }) {
   const scopeDir = source.path ? path.join(checkoutDir, ...source.path.split('/')) : checkoutDir;
   let scopeOk = false;
   try {
-    scopeOk = fs.lstatSync(scopeDir).isDirectory();
+    // Second line of defence next to parseGithubUrl: the folder to scan must resolve inside the
+    // checkout (also catches a symlinked folder in the repository pointing elsewhere).
+    scopeOk =
+      fs.lstatSync(scopeDir).isDirectory() &&
+      isPathInside(canonicalPath(fs.realpathSync(checkoutDir)), canonicalPath(fs.realpathSync(scopeDir)));
   } catch {
     scopeOk = false;
   }
@@ -4235,6 +4488,8 @@ function scanDoctorIssues(workspace, library, record) {
 
     for (const target of TARGETS) {
       const info = inspectLink(workspace, library, target, name);
+      // Aliased folders mirror their primary folder, which is checked on its own.
+      if (info.alias) continue;
       const modeFields = { mode: target.mode };
       if (info.hardlinked !== undefined) modeFields.hardlinked = info.hardlinked;
 
@@ -5060,7 +5315,7 @@ function cmdTags({ workspace, library, home, args }) {
         errors: [
           makeError(
             'INVALID_NAME',
-            `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or ".."`,
+            `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
             { name }
           ),
         ],
@@ -5216,7 +5471,7 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
         errors: [
           makeError(
             'INVALID_NAME',
-            `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or ".."`,
+            `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
             { name }
           ),
         ],

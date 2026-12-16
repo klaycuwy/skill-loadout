@@ -67,6 +67,54 @@ function toSkillError(err: unknown): SkillError {
   return { code, message: errorMessageOf(err) }
 }
 
+/**
+ * The array fields the panel reads from each command's result. A failed CLI run does not always
+ * produce them: a top-level failure (WORKSPACE_NOT_FOUND, UNKNOWN_COMMAND from an older server CLI,
+ * INTERNAL_ERROR) returns only `{ ok, command, workspace, library, errors }`, and an
+ * all-or-nothing failure (INVALID_RECORD, INVALID_META) returns them empty.
+ */
+function resultArrayFields(command: SkillCommand): readonly string[] {
+  switch (command.subcommand) {
+    case 'list':
+      return ['skills']
+    case 'enable':
+    case 'disable':
+      return ['results']
+    case 'doctor':
+      return ['issues', 'fixed']
+    case 'tags':
+      return ['tags']
+    case 'remove':
+      return ['workspaces']
+    case 'global':
+      return ['linked', 'removed', 'conflicts', 'workspacesCleaned']
+    case 'install':
+      return 'url' in command ? ['candidates'] : ['installed', 'failed']
+    case 'trash':
+      if (command.action === 'list') return ['items']
+      if (command.action === 'empty') return ['deletedIds']
+      return []
+  }
+}
+
+/**
+ * Whether a *failed* result still describes what happened per item, so the panel may apply it.
+ *
+ * v1.0.0 review B#2: the panel used to take any `result` it got. A top-level failure without
+ * `skills` crashed the list render; one without `results` threw inside setSkillAgents before
+ * `pendingAction` was cleared, leaving every button disabled; `results: []` from INVALID_RECORD
+ * kept an optimistic toggle on screen (and in the cache); `issues: []` made doctor report
+ * "0 problems" and hide the real error. When this returns false the worker sends only the error.
+ */
+export function isUsableFailedResult(command: SkillCommand, result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false
+  const fields = resultArrayFields(command)
+  const record = result as Record<string, unknown>
+  if (!fields.every((field) => Array.isArray(record[field]))) return false
+  // Every field empty means the command stopped before touching any item.
+  return fields.length === 0 || fields.some((field) => (record[field] as unknown[]).length > 0)
+}
+
 function stringSetting(settings: Record<string, unknown>, key: string): string {
   const value = settings[key]
   return typeof value === 'string' ? value : ''
@@ -168,7 +216,8 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         return {
           ok: false,
           target,
-          result,
+          // Only per-item failures carry a result the panel can apply; see isUsableFailedResult.
+          ...(isUsableFailedResult(skillCommand, result) ? { result } : {}),
           error: {
             code: errors[0]?.code ?? 'orca_skill_failed',
             message: errors.map((e) => e.message).join('\n') || 'orca-skill reported a failure.'
@@ -206,6 +255,9 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         return { subcommand: 'enable', names: [name], agents }
       }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
     )
+    // Library-level changes pass the panel's workspace id too, so a run is refused when focus
+    // moved to another workspace (maybe on another host, with another library) since the panel
+    // loaded its list (v1.0.0 review B#1).
     orca.panels.handle('skills.setGlobalCategory', (input, { signal }) =>
       handle(() => {
         const raw = (input ?? {}) as { category?: unknown; global?: unknown }
@@ -214,12 +266,13 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           throw new SkillSyncError('invalid_input', 'global must be a boolean.')
         }
         return { subcommand: 'global', action: 'set', category, global: raw.global }
-      }, signal)
+      }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
     )
     orca.panels.handle('skills.doctor', (input, { signal }) =>
       handle(
         () => ({ subcommand: 'doctor', fix: (input as { fix?: unknown } | null)?.fix === true }),
-        signal
+        signal,
+        (input as { workspaceId?: unknown } | null)?.workspaceId
       )
     )
     orca.panels.handle('skills.setTags', (input, { signal }) =>
@@ -230,7 +283,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           name: validateSkillName(raw.name),
           tags: validateTags(raw.tags)
         }
-      }, signal)
+      }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
     )
     orca.panels.handle('skills.remove', (input, { signal }) =>
       handle(() => {
@@ -240,7 +293,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           name: validateSkillName(raw.name),
           dryRun: raw.dryRun === true
         }
-      }, signal)
+      }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
     )
     orca.panels.handle('skills.trashList', (input, { signal }) =>
       handle(
@@ -292,7 +345,8 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           subcommand: 'install',
           url: validateInstallUrl((input as { url?: unknown } | null)?.url)
         }),
-        signal
+        signal,
+        (input as { workspaceId?: unknown } | null)?.workspaceId
       )
     )
     orca.panels.handle('skills.install', (input, { signal }) =>
@@ -304,7 +358,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           names: validateSkillNames(raw.names),
           replace: raw.replace === true
         }
-      }, signal)
+      }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
     )
 
     async function handlePluginAction<T>(

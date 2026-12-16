@@ -253,6 +253,22 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     assert.equal(fs.readlinkSync(foreignLink), foreignTarget);
   });
 
+  // Regression (v1.0.0 review D6): a library folder named after an Object.prototype member used to
+  // make `list` fail in every workspace. Such names are now refused and skipped by `list`.
+  it('refuses reserved skill names and keeps list working when one is already in the library', () => {
+    for (const reserved of ['toString', 'constructor', 'valueOf', 'CON', 'nul', 'COM1', 'NUL.txt', 'trailing.']) {
+      const en = runCliJson(['enable', reserved, '--workspace', workspace], { library });
+      assert.equal(en.status, 1, `expected exit 1 for "${reserved}"`);
+      assert.equal(en.json.errors[0].code, 'INVALID_NAME');
+    }
+    createLibrarySkill(library, 'toString', '---\nname: toString\n---\n# x\n');
+    createLibrarySkill(library, 'ok-skill', '---\nname: ok-skill\n---\n# ok\n');
+    const li = runCliJson(['list', '--workspace', workspace], { library });
+    assert.equal(li.status, 0);
+    assert.equal(li.json.ok, true);
+    assert.deepEqual(li.json.skills.map((s) => s.name), ['ok-skill']);
+  });
+
   it('rejects invalid skill names and returns proper exit codes', () => {
     const badNames = ['../escape', 'a/b', 'a\\b', '.hidden', '..foo', 'foo..bar', 'has space'];
     for (const bad of badNames) {

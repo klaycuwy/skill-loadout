@@ -468,6 +468,16 @@ export class PanelController {
     }
     if (this.signal.aborted || this.disposed) return
     const target = response?.target
+    // v1.0.0 review B#3: the busy check at the top ran before awaiting `skills.target`. A change
+    // the user started meanwhile (the buttons are enabled while the id check runs) would be torn
+    // down by showWorkspace, and its rollback written into the newly shown workspace's list.
+    // Check again now; if a change is running, re-run the id check once it has finished
+    // (drainQueuedRefresh picks up pendingFocusCheck).
+    const changingNow = isPanelBusy(this.state) && this.state.pendingAction?.kind !== 'refresh'
+    if (target?.workspaceId && target.workspaceId !== this.listWorkspaceId && changingNow) {
+      this.pendingFocusCheck = true
+      return
+    }
     if (target?.workspaceId) {
       if (target.workspaceId !== this.listWorkspaceId) this.showWorkspace(target)
     } else if (this.listWorkspaceId === null && !isPanelBusy(this.state)) {
@@ -612,7 +622,7 @@ export class PanelController {
       if (wasGlobal && !targetAlreadyGlobal) {
         const res = (await this.bridge.plugin.request(
           'skills.setGlobalCategory',
-          { category: newTag, global: true },
+          { category: newTag, global: true, ...this.workspaceGuard() },
           { signal: this.signal, timeoutMs: 60_000 }
         )) as SkillsResponse<GlobalResult>
         if (this.signal.aborted || this.disposed) return
@@ -630,7 +640,7 @@ export class PanelController {
           }
           const res = (await this.bridge.plugin.request(
             'skills.setTags',
-            { name: skill.name, tags: nextTags },
+            { name: skill.name, tags: nextTags, ...this.workspaceGuard() },
             { signal: this.signal, timeoutMs: 60_000 }
           )) as SkillsResponse
           if (this.signal.aborted || this.disposed) return
@@ -644,7 +654,7 @@ export class PanelController {
       if (!firstError && wasGlobal) {
         const res = (await this.bridge.plugin.request(
           'skills.setGlobalCategory',
-          { category: oldTag, global: false },
+          { category: oldTag, global: false, ...this.workspaceGuard() },
           { signal: this.signal, timeoutMs: 60_000 }
         )) as SkillsResponse<GlobalResult>
         if (this.signal.aborted || this.disposed) return
@@ -691,13 +701,17 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.setGlobalCategory',
-        { category, global: targetGlobal },
+        { category, global: targetGlobal, ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<GlobalResult>
     } catch (err) {
       response = failure<GlobalResult>(err)
     }
     if (this.signal.aborted || this.disposed) return
+    // v1.0.0 review B#1: library-level changes (tags, categories, remove, install, doctor) carry
+    // the workspace id too, so a focus change between the click and the run (possibly to a
+    // workspace on another host, with another library) changes nothing and reloads the panel.
+    if (await this.recoverFromWorkspaceChange(response)) return
 
     if (response.target !== undefined) {
       this.patchState({ target: response.target })
@@ -837,13 +851,17 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.doctor',
-        fix ? { fix: true } : undefined,
+        { ...(fix ? { fix: true } : {}), ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<DoctorResult>
     } catch (err) {
       response = failure<DoctorResult>(err)
     }
     if (this.signal.aborted || this.disposed) return
+    // v1.0.0 review B#1: library-level changes (tags, categories, remove, install, doctor) carry
+    // the workspace id too, so a focus change between the click and the run (possibly to a
+    // workspace on another host, with another library) changes nothing and reloads the panel.
+    if (await this.recoverFromWorkspaceChange(response)) return
 
     if (response.target !== undefined) {
       this.patchState({ target: response.target })
@@ -935,13 +953,17 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.setTags',
-        { name, tags },
+        { name, tags, ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse
     } catch (err) {
       response = failure(err)
     }
     if (this.signal.aborted || this.disposed) return
+    // v1.0.0 review B#1: library-level changes (tags, categories, remove, install, doctor) carry
+    // the workspace id too, so a focus change between the click and the run (possibly to a
+    // workspace on another host, with another library) changes nothing and reloads the panel.
+    if (await this.recoverFromWorkspaceChange(response)) return
 
     if (response.target !== undefined) {
       this.patchState({ target: response.target })
@@ -974,13 +996,17 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.remove',
-        { name, dryRun: true },
+        { name, dryRun: true, ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<RemoveResult>
     } catch (err) {
       response = failure<RemoveResult>(err)
     }
     if (this.signal.aborted || this.disposed) return
+    // v1.0.0 review B#1: library-level changes (tags, categories, remove, install, doctor) carry
+    // the workspace id too, so a focus change between the click and the run (possibly to a
+    // workspace on another host, with another library) changes nothing and reloads the panel.
+    if (await this.recoverFromWorkspaceChange(response)) return
 
     if (response.target !== undefined) {
       this.patchState({ target: response.target })
@@ -1012,13 +1038,17 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.remove',
-        { name },
+        { name, ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<RemoveResult>
     } catch (err) {
       response = failure<RemoveResult>(err)
     }
     if (this.signal.aborted || this.disposed) return
+    // v1.0.0 review B#1: library-level changes (tags, categories, remove, install, doctor) carry
+    // the workspace id too, so a focus change between the click and the run (possibly to a
+    // workspace on another host, with another library) changes nothing and reloads the panel.
+    if (await this.recoverFromWorkspaceChange(response)) return
 
     if (response.target !== undefined) {
       this.patchState({ target: response.target })
@@ -1092,13 +1122,17 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.installScan',
-        { url },
+        { url, ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 180_000 }
       )) as SkillsResponse<InstallScanResult>
     } catch (err) {
       response = failure<InstallScanResult>(err)
     }
     if (this.signal.aborted || this.disposed) return
+    // v1.0.0 review B#1: library-level changes (tags, categories, remove, install, doctor) carry
+    // the workspace id too, so a focus change between the click and the run (possibly to a
+    // workspace on another host, with another library) changes nothing and reloads the panel.
+    if (await this.recoverFromWorkspaceChange(response)) return
 
     const current = this.state.install
     if (current) {
@@ -1128,13 +1162,17 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.install',
-        { token, names, replace },
+        { token, names, replace, ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 180_000 }
       )) as SkillsResponse<InstallResult>
     } catch (err) {
       response = failure<InstallResult>(err)
     }
     if (this.signal.aborted || this.disposed) return
+    // v1.0.0 review B#1: library-level changes (tags, categories, remove, install, doctor) carry
+    // the workspace id too, so a focus change between the click and the run (possibly to a
+    // workspace on another host, with another library) changes nothing and reloads the panel.
+    if (await this.recoverFromWorkspaceChange(response)) return
 
     const installed = response.result?.installed.map((i) => i.name) ?? []
     if (installed.length > 0) {

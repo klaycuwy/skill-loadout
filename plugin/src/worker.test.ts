@@ -192,12 +192,12 @@ test('terminal create failure is returned after the one retry, with nothing to c
 
 test('the environment setting is used without listing environments', async () => {
   const { fake, worker } = await start(answers(LIST), {
-    settings: { environment: ' 100.119.10.86 ' }
+    settings: { environment: ' my-server ' }
   })
   const response = await worker.request('skills.list')
-  assert.equal(response.target?.environment, '100.119.10.86')
+  assert.equal(response.target?.environment, 'my-server')
   assert.ok(!fake.verbs().includes('environment list'))
-  assert.equal(flag(fake.calls[0], '--environment'), '100.119.10.86')
+  assert.equal(flag(fake.calls[0], '--environment'), 'my-server')
 })
 
 test('several or no saved environments are errors that open no terminal', async () => {
@@ -251,7 +251,7 @@ test('a listed runtime: workspace is remote; local Windows runs directly; remote
     {},
     {
       focused: 'w1',
-      rows: [{ id: 'w1', path: 'C:\\Users\\lenovo\\综合', hostId: null }],
+      rows: [{ id: 'w1', path: 'C:\\Users\\alice\\综合', hostId: null }],
       deps: {
         localRunner: async (scriptPath, args) => {
           localCalls.push({ scriptPath, args })
@@ -264,10 +264,10 @@ test('a listed runtime: workspace is remote; local Windows runs directly; remote
   assert.equal(localRes.ok, true)
   assert.equal(localRes.target?.location, 'local')
   assert.equal(localRes.target?.environment, null)
-  assert.equal(localRes.target?.path, 'C:\\Users\\lenovo\\综合')
+  assert.equal(localRes.target?.path, 'C:\\Users\\alice\\综合')
   assert.deepEqual(windows.fake.calls, [])
   assert.equal(localCalls.length, 1)
-  assert.deepEqual(localCalls[0].args, ['list', '--workspace', 'C:\\Users\\lenovo\\综合', '--json'])
+  assert.deepEqual(localCalls[0].args, ['list', '--workspace', 'C:\\Users\\alice\\综合', '--json'])
 
   const enableRes = await windows.worker.request('skills.setAgents', {
     name: 'alpha',
@@ -280,7 +280,7 @@ test('a listed runtime: workspace is remote; local Windows runs directly; remote
     '--agents',
     'claude,codex',
     '--workspace',
-    'C:\\Users\\lenovo\\综合',
+    'C:\\Users\\alice\\综合',
     '--json',
     '--',
     'alpha'
@@ -368,7 +368,7 @@ test('a failed orca-skill reply keeps the result and surfaces its errors', async
   const conflict = {
     ok: false,
     command: 'enable',
-    results: [],
+    results: [{ name: 'alpha', status: 'partial', agents: ['claude'], links: {} }],
     errors: [{ code: 'LINK_CONFLICT', message: 'existing directory' }]
   }
   const { worker } = await start(answers(conflict, 2))
@@ -376,6 +376,37 @@ test('a failed orca-skill reply keeps the result and surfaces its errors', async
   assert.equal(response.ok, false)
   assert.deepEqual(response.result, conflict)
   assert.deepEqual(response.error, { code: 'LINK_CONFLICT', message: 'existing directory' })
+})
+
+// Regression (v1.0.0 review B#2): a top-level CLI failure has no per-item arrays; passing it on
+// as `result` crashed the panel or left it stuck busy. Only the error must reach the panel.
+test('a top-level orca-skill failure is sent as an error without a result', async () => {
+  const notFound = {
+    ok: false,
+    command: 'list',
+    workspace: '/gone',
+    library: '/lib',
+    errors: [{ code: 'WORKSPACE_NOT_FOUND', message: 'Workspace path does not exist: /gone' }]
+  }
+  const { worker } = await start(answers(notFound, 3))
+  const response = await worker.request('skills.list')
+  assert.equal(response.ok, false)
+  assert.equal(response.result, undefined)
+  assert.equal(response.error?.code, 'WORKSPACE_NOT_FOUND')
+})
+
+test('an all-or-nothing failure with empty results is sent as an error without a result', async () => {
+  const invalidRecord = {
+    ok: false,
+    command: 'enable',
+    results: [],
+    errors: [{ code: 'INVALID_RECORD', message: 'Invalid JSON in .orca-skills.json' }]
+  }
+  const { worker } = await start(answers(invalidRecord, 2))
+  const response = await worker.request('skills.enable', { names: ['alpha'] })
+  assert.equal(response.ok, false)
+  assert.equal(response.result, undefined)
+  assert.equal(response.error?.code, 'INVALID_RECORD')
 })
 
 test('invalid skill names are refused before anything runs', async () => {
@@ -629,6 +660,26 @@ test('skills.setGlobalCategory runs global set on|off with quoted spaces/CJK and
   assert.equal(staleDelete.ok, false)
   assert.equal(staleDelete.error?.code, 'WORKSPACE_CHANGED')
   assert.equal(fake.calls.length, callsBeforeInvalid)
+})
+
+// Regression (v1.0.0 review B#1): library-level changes were not guarded, so a focus change between
+// the delete preview and the confirm could remove the skill from another host's library.
+test('library-level changes refuse to run when the focused workspace changed', async () => {
+  const { fake, worker } = await start(answers(LIST))
+  const stale = { workspaceId: 'r::/srv/some-other-project' }
+  const requests: [string, Record<string, unknown>][] = [
+    ['skills.remove', { name: 'alpha', ...stale }],
+    ['skills.setTags', { name: 'alpha', tags: ['x'], ...stale }],
+    ['skills.setGlobalCategory', { category: 'x', global: true, ...stale }],
+    ['skills.doctor', { fix: true, ...stale }],
+    ['skills.installScan', { url: 'https://github.com/acme/pack', ...stale }],
+    ['skills.install', { token: 'f'.repeat(24), names: ['alpha'], ...stale }]
+  ]
+  for (const [name, input] of requests) {
+    const response = await worker.request(name as never, input as never)
+    assert.equal(response.error?.code, 'WORKSPACE_CHANGED', name)
+  }
+  assert.equal(fake.commands.length, 0)
 })
 
 test('skills.setAgents refuses when the focused workspace is not the one the panel listed', async () => {

@@ -3,10 +3,10 @@
   Pushes local Windows skills/ and meta.json into a remote Linux/macOS Orca server library.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server klaycuwy@100.119.10.86
+  powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server user@your-server
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server klaycuwy@100.119.10.86 -DryRun
+  powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server user@your-server -DryRun
 #>
 [CmdletBinding()]
 param(

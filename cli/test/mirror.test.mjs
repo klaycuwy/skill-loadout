@@ -364,4 +364,50 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(fs.existsSync(path.join(workspace, '.agents/skills/unrec-clean')), false);
     assert.equal(fs.readFileSync(dirtyFile, 'utf8'), 'user work\n');
   });
+
+  // Regression (v1.0.0 review A#1): an in-place edit of a library file also changes the
+  // hard-linked mirror, so the marker hash goes stale. Once the library copy is replaced the mirror
+  // must still be recognised as ours (the old bytes survive in .trash/), not as a user edit.
+  it('still owns a hard-linked mirror after an in-place library edit followed by import --replace', () => {
+    const libDir = createLibrarySkill(library, 'edit-skill', '---\nname: edit-skill\n---\n# v1\n');
+    const en = runCliJson(['enable', 'edit-skill', '--workspace', workspace], { library });
+    assert.equal(en.status, 0);
+    if (en.json.results[0].links['.agents/skills'].hardlinked !== true) return; // copy fallback: not applicable
+
+    fs.appendFileSync(path.join(libDir, 'SKILL.md'), 'edited in place\n');
+    const src = path.join(root, 'src');
+    fs.mkdirSync(src, { recursive: true });
+    const v2 = createLibrarySkill(src, 'edit-skill', '---\nname: edit-skill\n---\n# v2\n');
+    const imp = runCliJson(['import', v2, '--replace'], { library });
+    assert.equal(imp.status, 0);
+
+    const rs = runCliJson(['resync', 'edit-skill', '--workspace', workspace], { library });
+    assert.equal(rs.status, 0);
+    const mirrorMd = path.join(workspace, '.agents/skills/edit-skill/SKILL.md');
+    assert.match(fs.readFileSync(mirrorMd, 'utf8'), /# v2/);
+
+    const dis = runCliJson(['disable', 'edit-skill', '--workspace', workspace], { library });
+    assert.equal(dis.status, 0);
+    assert.equal(fs.existsSync(path.join(workspace, '.agents/skills/edit-skill')), false);
+  });
+
+  // Regression (v1.0.0 review A#4): running a skill's Python script from the mirror (or through
+  // the .claude symlink into the library) creates __pycache__; that must not block disable.
+  it('ignores __pycache__ / *.pyc created by running the skill', () => {
+    const libDir = createLibrarySkill(library, 'py-skill', '---\nname: py-skill\n---\n# py\n', {
+      'helper.py': 'x = 1\n',
+    });
+    assert.equal(runCliJson(['enable', 'py-skill', '--workspace', workspace], { library }).status, 0);
+    const mirrorDir = path.join(workspace, '.agents/skills/py-skill');
+    fs.mkdirSync(path.join(mirrorDir, '__pycache__'));
+    fs.writeFileSync(path.join(mirrorDir, '__pycache__', 'helper.cpython-312.pyc'), 'bytecode');
+    fs.mkdirSync(path.join(libDir, '__pycache__'));
+    fs.writeFileSync(path.join(libDir, '__pycache__', 'helper.cpython-312.pyc'), 'bytecode');
+
+    const li = runCliJson(['list', '--workspace', workspace], { library });
+    assert.equal(li.json.skills[0].links['.agents/skills'].status, 'linked');
+    const dis = runCliJson(['disable', 'py-skill', '--workspace', workspace], { library });
+    assert.equal(dis.status, 0);
+    assert.equal(fs.existsSync(mirrorDir), false);
+  });
 });

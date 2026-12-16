@@ -162,6 +162,30 @@ describe('orca-skill global categories & global sync', () => {
     assertOrcaBuiltinsIntact(home);
   });
 
+  // Regression (v1.0.0 review A#5): a foreign entry with the same name in a global folder made
+  // `global set` clean the workspace although nothing global replaced it.
+  it('keeps workspace enablement while a global folder still has a conflicting entry', () => {
+    createLibrarySkill(library, 'g-conf', '---\nname: g-conf\n---\n');
+    runCliJson(['tags', 'g-conf', 'gcat'], { library, home });
+    assert.equal(runCliJson(['enable', 'g-conf', '--workspace', workspace], { library, home }).status, 0);
+    const userDir = path.join(home, '.claude/skills/g-conf');
+    fs.mkdirSync(userDir, { recursive: true });
+    fs.writeFileSync(path.join(userDir, 'SKILL.md'), 'user\n', 'utf8');
+
+    const on = runCliJson(['global', 'set', 'gcat', 'on'], { library, home });
+    assert.equal(on.status, 2);
+    assert.deepEqual(on.json.workspacesCleaned, []);
+    assert.equal(fs.lstatSync(path.join(workspace, '.claude/skills/g-conf')).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(path.join(userDir, 'SKILL.md'), 'utf8'), 'user\n');
+
+    // Once the conflict is gone, the next sync makes it global and cleans the workspace.
+    fs.rmSync(userDir, { recursive: true });
+    const sync = runCliJson(['global', 'sync'], { library, home });
+    assert.equal(sync.status, 0);
+    assert.equal(sync.json.workspacesCleaned.length, 1);
+    assert.equal(fs.existsSync(path.join(workspace, '.claude/skills/g-conf')), false);
+  });
+
   it('rejects enabling global skills with SKILL_IS_GLOBAL while letting non-global skills proceed', () => {
     createLibrarySkill(library, 'g-skill', '---\nname: G\n---\n');
     createLibrarySkill(library, 'p-skill', '---\nname: P\n---\n');

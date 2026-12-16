@@ -31,9 +31,9 @@ Options:
   -h, --help               Show this help
 
 Examples:
-  node scripts/sync-from-server.mjs klaycuwy@100.119.10.86
-  node scripts/sync-from-server.mjs klaycuwy@100.119.10.86 --dry-run
-  node scripts/sync-from-server.mjs klaycuwy@100.119.10.86 --sync-global`);
+  node scripts/sync-from-server.mjs user@your-server
+  node scripts/sync-from-server.mjs user@your-server --dry-run
+  node scripts/sync-from-server.mjs user@your-server --sync-global`);
 }
 
 function expandLocalHome(rawPath) {
@@ -85,8 +85,19 @@ function writeFileAtomic(filePath, content) {
 
 const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+// Reserved names, same rule as isReservedSkillName in cli/orca-skill.mjs: Object.prototype members,
+// Windows device names and a trailing dot are refused so they are never synced into a library.
+const OBJECT_PROTOTYPE_KEYS = new Set(Object.getOwnPropertyNames(Object.prototype));
+const WINDOWS_DEVICE_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function isReservedSkillName(name) {
+  if (OBJECT_PROTOTYPE_KEYS.has(name)) return true;
+  if (name.endsWith('.')) return true;
+  return WINDOWS_DEVICE_NAME_RE.test(name.split('.')[0]);
+}
+
 function isValidSkillName(name) {
-  return typeof name === 'string' && name.length > 0 && name.length <= 255 && !name.includes('..') && SKILL_NAME_RE.test(name);
+  return typeof name === 'string' && name.length > 0 && name.length <= 255 && !name.includes('..') && SKILL_NAME_RE.test(name) && !isReservedSkillName(name);
 }
 
 function isIgnoredEntryName(name) {
@@ -494,7 +505,7 @@ async function main() {
     return;
   }
   if (!opts.server) {
-    console.error('error: missing server address (e.g. klaycuwy@100.119.10.86). Use --help for usage.');
+    console.error('error: missing server address (e.g. user@your-server). Use --help for usage.');
     process.exitCode = 1;
     return;
   }

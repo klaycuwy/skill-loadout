@@ -18,12 +18,12 @@ import {
 describe('Windows path normalization and all-mirror mode', () => {
   test('normalizePathForCompare, pathsEqual, and isPathInside handle Windows casing and roots', () => {
     assert.equal(
-      normalizePathForCompare('C:\\Users\\Lenovo\\Proj\\', 'win32'),
-      'c:\\users\\lenovo\\proj'
+      normalizePathForCompare('C:\\Users\\Alice\\Proj\\', 'win32'),
+      'c:\\users\\alice\\proj'
     );
     assert.equal(normalizePathForCompare('C:\\', 'win32'), 'c:\\');
     assert.equal(
-      pathsEqual('C:\\Users\\Lenovo\\Skill', 'c:\\users\\lenovo\\skill\\', 'win32'),
+      pathsEqual('C:\\Users\\Alice\\Skill', 'c:\\users\\alice\\skill\\', 'win32'),
       true
     );
     assert.equal(
@@ -31,11 +31,11 @@ describe('Windows path normalization and all-mirror mode', () => {
       false
     );
     assert.equal(
-      isPathInside('C:\\Users\\lenovo\\.orca-skill-library\\skills', 'c:\\users\\lenovo\\.orca-skill-library\\skills\\alpha', 'win32'),
+      isPathInside('C:\\Users\\alice\\.orca-skill-library\\skills', 'c:\\users\\alice\\.orca-skill-library\\skills\\alpha', 'win32'),
       true
     );
     assert.equal(
-      isPathInside('C:\\Users\\lenovo\\.orca-skill-library\\skills', 'C:\\Users\\lenovo\\.orca-skill-library\\skills-other\\alpha', 'win32'),
+      isPathInside('C:\\Users\\alice\\.orca-skill-library\\skills', 'C:\\Users\\alice\\.orca-skill-library\\skills-other\\alpha', 'win32'),
       false
     );
     assert.equal(

@@ -50,7 +50,7 @@ const remoteTarget: TargetInfo = {
   path: '/srv/w',
   location: 'remote',
   environment: 'env-1',
-  environmentName: '100.119.10.86'
+  environmentName: 'my-server'
 }
 
 const localTarget: TargetInfo = {
@@ -229,7 +229,7 @@ test('pure helpers: computeNextAgents, parseTagInput, collectTagCounts, and form
   assert.match(formatGlobalToggleTooltip('00 通用辅助', false), /设为全局/)
   assert.match(formatGlobalToggleTooltip('00 通用辅助', true), /取消全局/)
   assert.equal(formatTargetLine(localTarget), '本机')
-  assert.equal(formatTargetLine(remoteTarget), '服务器 100.119.10.86')
+  assert.equal(formatTargetLine(remoteTarget), '服务器 my-server')
   assert.equal(
     formatGlobalEnableConfirm('00 通用辅助', 4),
     '「00 通用辅助」里的 4 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。'
@@ -315,7 +315,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assert.ok(html.includes('data-action="refresh" title="刷新" aria-label="刷新"'))
   assert.ok(html.includes('data-action="doctor" title="体检" aria-label="体检"'))
   assert.ok(html.includes('orca skill'))
-  assert.ok(html.includes('服务器 100.119.10.86'))
+  assert.ok(html.includes('服务器 my-server'))
   assert.ok(html.includes('Alpha 助手'))
   assert.ok(html.includes('beta'))
   // Real agent logo images embedded as data: URIs
@@ -731,7 +731,7 @@ test('category globe toggle confirms ON/OFF, calls skills.setGlobalCategory, and
   // Reopen and confirm ON
   controller.toggleGlobalCategoryConfirm('00 通用辅助')
   await controller.confirmGlobalCategory('00 通用辅助', true)
-  assert.deepEqual(globalCalls, [{ category: '00 通用辅助', global: true }])
+  assert.deepEqual(globalCalls, [{ category: '00 通用辅助', global: true, workspaceId: remoteTarget.workspaceId }])
   assert.equal(listCalls, 2)
   assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('cat-globe-btn--global'))
 
@@ -748,8 +748,8 @@ test('category globe toggle confirms ON/OFF, calls skills.setGlobalCategory, and
   // Confirm OFF
   await controller.confirmGlobalCategory('00 通用辅助', false)
   assert.deepEqual(globalCalls, [
-    { category: '00 通用辅助', global: true },
-    { category: '00 通用辅助', global: false }
+    { category: '00 通用辅助', global: true, workspaceId: remoteTarget.workspaceId },
+    { category: '00 通用辅助', global: false, workspaceId: remoteTarget.workspaceId }
   ])
   assert.equal(listCalls, 3)
   assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('cat-globe-btn--global'))
@@ -921,7 +921,7 @@ test('doctor and fix flow shows issues, fixes via icon button, refreshes list, a
   assert.ok(warnHtml.includes('data-action="doctor-fix"'))
 
   await controller.runDoctor(true)
-  assert.deepEqual(doctorInputs, [undefined, { fix: true }])
+  assert.deepEqual(doctorInputs, [{ workspaceId: remoteTarget.workspaceId }, { fix: true, workspaceId: remoteTarget.workspaceId }])
   assert.equal(listCalls, 2)
   assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('已自动修复 1 项问题'))
 
@@ -1298,6 +1298,64 @@ test('checkWorkspace reloads the list when another workspace is focused', async 
   controller.dispose()
 })
 
+// Regression (v1.0.0 review B#3): a toggle started while the focus check was waiting for its
+// answer must finish on its own workspace; the switch happens only after it.
+test('checkWorkspace waits for a change started during the focus check before switching', async () => {
+  const other = { ...remoteTarget, workspaceId: 'r::/srv/other', name: 'other' }
+  let focused = remoteTarget
+  let releaseTarget: () => void = () => {}
+  let releaseToggle: () => void = () => {}
+  let holdTarget = false
+  const listed: string[] = []
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listed.push(focused.workspaceId)
+        return { ok: true, target: focused, result: makeList() }
+      },
+      // Answers at once, except while the test holds it to start a toggle in between.
+      'skills.target': () =>
+        holdTarget
+          ? new Promise((resolve) => {
+              releaseTarget = () => resolve({ ok: true, target: focused })
+            })
+          : { ok: true, target: focused },
+      'skills.setAgents': (input) =>
+        new Promise((resolve) => {
+          const { name, agents } = input as { name: string; agents: AgentId[] }
+          releaseToggle = () => resolve({ ...makeSetAgentsResponse(name, agents), target: remoteTarget })
+        })
+    }
+  })
+  let t = 0
+  const controller = new PanelController(bridge, undefined, () => t)
+  controller.start()
+  await flushMicrotasks()
+  assert.deepEqual(listed, [remoteTarget.workspaceId])
+
+  focused = other
+  t = 10_000
+  holdTarget = true
+  const check = controller.checkWorkspace()
+  await flushMicrotasks()
+  const toggle = controller.toggleSkillAgent('beta', 'claude')
+  await flushMicrotasks()
+  releaseTarget()
+  await check
+  await flushMicrotasks()
+  holdTarget = false
+  // Still on the first workspace while the toggle runs.
+  assert.deepEqual(listed, [remoteTarget.workspaceId])
+  assert.equal(controller.getState().target?.workspaceId, remoteTarget.workspaceId)
+
+  releaseToggle()
+  await toggle
+  await flushMicrotasks()
+  await flushMicrotasks()
+  assert.deepEqual(listed, [remoteTarget.workspaceId, other.workspaceId])
+  controller.dispose()
+})
+
 test('inline tag editor validates, normalizes, saves, and refreshes', async () => {
   const sent: unknown[] = []
   let listCalls = 0
@@ -1333,7 +1391,7 @@ test('inline tag editor validates, normalizes, saves, and refreshes', async () =
 
   controller.updateTagInput('00 通用辅助，04 网页与界面, 00 通用辅助')
   await controller.saveTags('alpha')
-  assert.deepEqual(sent, [{ name: 'alpha', tags: ['00 通用辅助', '04 网页与界面'] }])
+  assert.deepEqual(sent, [{ name: 'alpha', tags: ['00 通用辅助', '04 网页与界面'], workspaceId: remoteTarget.workspaceId }])
   assert.equal(listCalls, 2)
   assert.equal(controller.getState().editingTags, null)
   controller.dispose()
@@ -1377,7 +1435,7 @@ test('delete flow runs dry-run preview, cancels or confirms, and refreshes', asy
   await flushMicrotasks()
 
   await controller.startDelete('alpha')
-  assert.deepEqual(removeCalls, [{ name: 'alpha', dryRun: true }])
+  assert.deepEqual(removeCalls, [{ name: 'alpha', dryRun: true, workspaceId: remoteTarget.workspaceId }])
   assert.ok(
     renderPanelHtml(controller.getState(), TEST_ASSETS).includes(
       '删除 alpha？它会从 2 个 Workspace 中移除（proj-a、proj-b）'
@@ -1390,9 +1448,9 @@ test('delete flow runs dry-run preview, cancels or confirms, and refreshes', asy
   await controller.startDelete('alpha')
   await controller.confirmDelete('alpha')
   assert.deepEqual(removeCalls, [
-    { name: 'alpha', dryRun: true },
-    { name: 'alpha', dryRun: true },
-    { name: 'alpha' }
+    { name: 'alpha', dryRun: true, workspaceId: remoteTarget.workspaceId },
+    { name: 'alpha', dryRun: true, workspaceId: remoteTarget.workspaceId },
+    { name: 'alpha', workspaceId: remoteTarget.workspaceId }
   ])
   assert.equal(listCalls, 2)
   controller.dispose()
@@ -1655,7 +1713,7 @@ test('install from GitHub: check a link, pick skills, confirm an overwrite, then
   await controller.scanInstall()
   assert.deepEqual(received[0], {
     name: 'skills.installScan',
-    input: { url: 'https://github.com/acme/pack' }
+    input: { url: 'https://github.com/acme/pack', workspaceId: remoteTarget.workspaceId }
   })
   // New skills are ticked; an existing one is offered but not ticked; a broken one cannot be.
   assert.deepEqual(controller.getState().install?.selected, ['fresh'])
@@ -1679,7 +1737,7 @@ test('install from GitHub: check a link, pick skills, confirm an overwrite, then
   await controller.installSelected()
   assert.deepEqual(received[1], {
     name: 'skills.install',
-    input: { token: 'f'.repeat(24), names: ['fresh', 'beta'], replace: true }
+    input: { token: 'f'.repeat(24), names: ['fresh', 'beta'], replace: true, workspaceId: remoteTarget.workspaceId }
   })
   assert.equal(listCalls, before + 1)
   const state = controller.getState()
@@ -1884,10 +1942,10 @@ test('right-click context menu opens inline rename and renames global category c
   await controller.saveCategoryRename()
 
   assert.deepEqual(calls, [
-    { name: 'skills.setGlobalCategory', input: { category: '通用辅助', global: true } },
-    { name: 'skills.setTags', input: { name: 'a', tags: ['通用辅助', '其他'] } },
-    { name: 'skills.setTags', input: { name: 'b', tags: ['通用辅助'] } },
-    { name: 'skills.setGlobalCategory', input: { category: '00 通用辅助', global: false } }
+    { name: 'skills.setGlobalCategory', input: { category: '通用辅助', global: true, workspaceId: remoteTarget.workspaceId } },
+    { name: 'skills.setTags', input: { name: 'a', tags: ['通用辅助', '其他'], workspaceId: remoteTarget.workspaceId } },
+    { name: 'skills.setTags', input: { name: 'b', tags: ['通用辅助'], workspaceId: remoteTarget.workspaceId } },
+    { name: 'skills.setGlobalCategory', input: { category: '00 通用辅助', global: false, workspaceId: remoteTarget.workspaceId } }
   ])
   assert.equal(controller.getState().selectedTag, '通用辅助')
   assert.equal(controller.getState().renamingCategory, null)
@@ -2282,7 +2340,7 @@ test('clicking a skill category badge opens a picker; choosing a category moves 
   controller.cancelTagEditor()
 
   await controller.moveSkillToCategory('beta', '05 图解与架构', '04 网页与界面')
-  assert.deepEqual(setTagsCalls, [{ name: 'beta', tags: ['04 网页与界面'] }])
+  assert.deepEqual(setTagsCalls, [{ name: 'beta', tags: ['04 网页与界面'], workspaceId: remoteTarget.workspaceId }])
   assert.equal(controller.getState().skillCategoryMenu, null)
   assert.deepEqual(
     controller.getState().list?.skills.find((s) => s.name === 'beta')?.tags,
@@ -2291,7 +2349,7 @@ test('clicking a skill category badge opens a picker; choosing a category moves 
 
   // Moving into a category the skill already has just drops the old one; other tags stay in place.
   await controller.moveSkillToCategory('alpha', '00 通用辅助', '04 网页与界面')
-  assert.deepEqual(setTagsCalls[1], { name: 'alpha', tags: ['04 网页与界面'] })
+  assert.deepEqual(setTagsCalls[1], { name: 'alpha', tags: ['04 网页与界面'], workspaceId: remoteTarget.workspaceId })
 
   // Same category is a no-op.
   await controller.moveSkillToCategory('beta', '04 网页与界面', '04 网页与界面')
@@ -2306,7 +2364,7 @@ test('clicking a skill category badge opens a picker; choosing a category moves 
   const uncatMenu = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(!uncatMenu.includes('aria-checked="true"'))
   await controller.moveSkillToCategory('gamma', '', '04 网页与界面')
-  assert.deepEqual(setTagsCalls[2], { name: 'gamma', tags: ['04 网页与界面'] })
+  assert.deepEqual(setTagsCalls[2], { name: 'gamma', tags: ['04 网页与界面'], workspaceId: remoteTarget.workspaceId })
   assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('data-skill="gamma" data-tag=""'))
   controller.dispose()
 })

@@ -16,7 +16,7 @@ test('resolveNodeExecutable finds node.exe on Windows PATH, standard folders, or
     resolveNodeExecutable({
       platform: 'win32',
       env: { Path: 'C:\\Windows\\System32;C:\\Program Files\\nodejs' },
-      execPath: 'C:\\Users\\lenovo\\AppData\\Local\\Programs\\orca\\Orca.exe',
+      execPath: 'C:\\Users\\alice\\AppData\\Local\\Programs\\orca\\Orca.exe',
       isExecutable: (p) => p === foundPath
     }),
     { executable: foundPath }
@@ -27,14 +27,14 @@ test('resolveNodeExecutable finds node.exe on Windows PATH, standard folders, or
     resolveNodeExecutable({
       platform: 'win32',
       env: { Path: 'C:\\Windows\\System32', ProgramFiles: 'C:\\Program Files' },
-      execPath: 'C:\\Users\\lenovo\\AppData\\Local\\Programs\\orca\\Orca.exe',
+      execPath: 'C:\\Users\\alice\\AppData\\Local\\Programs\\orca\\Orca.exe',
       isExecutable: (p) => p === foundPath
     }),
     { executable: foundPath }
   )
 
   // Falls back to Electron binary with ELECTRON_RUN_AS_NODE=1 when no system node exists
-  const orcaExe = 'C:\\Users\\lenovo\\AppData\\Local\\Programs\\orca\\Orca.exe'
+  const orcaExe = 'C:\\Users\\alice\\AppData\\Local\\Programs\\orca\\Orca.exe'
   assert.deepEqual(
     resolveNodeExecutable({
       platform: 'win32',
@@ -64,7 +64,7 @@ test('resolveLocalCliScript prefers explicit setting, then installed library bin
     resolveLocalCliScript({
       platform: 'win32',
       localCliPath: `"${explicit}"`,
-      env: { USERPROFILE: 'C:\\Users\\lenovo' },
+      env: { USERPROFILE: 'C:\\Users\\alice' },
       isFile: (p) => p === explicit
     }),
     explicit
@@ -76,18 +76,18 @@ test('resolveLocalCliScript prefers explicit setting, then installed library bin
       resolveLocalCliScript({
         platform: 'win32',
         localCliPath: 'D:\\missing\\orca-skill.mjs',
-        env: { USERPROFILE: 'C:\\Users\\lenovo' },
+        env: { USERPROFILE: 'C:\\Users\\alice' },
         isFile: () => false
       }),
     (err: { code?: string }) => err.code === 'local_cli_not_installed'
   )
 
   // Installed copy under %USERPROFILE%\.orca-skill-library\bin\orca-skill.mjs
-  const installed = 'C:\\Users\\lenovo\\.orca-skill-library\\bin\\orca-skill.mjs'
+  const installed = 'C:\\Users\\alice\\.orca-skill-library\\bin\\orca-skill.mjs'
   assert.equal(
     resolveLocalCliScript({
       platform: 'win32',
-      env: { USERPROFILE: 'C:\\Users\\lenovo' },
+      env: { USERPROFILE: 'C:\\Users\\alice' },
       moduleDir: null,
       cwd: 'C:\\Other',
       isFile: (p) => p === installed
@@ -96,14 +96,14 @@ test('resolveLocalCliScript prefers explicit setting, then installed library bin
   )
 
   // Bundled cli/orca-skill.mjs inside plugin repo root
-  const repoRoot = 'C:\\Users\\lenovo\\orca-skill-sync'
+  const repoRoot = 'C:\\Users\\alice\\orca-skill-sync'
   const bundled = `${repoRoot}\\cli\\orca-skill.mjs`
   const manifest = `${repoRoot}\\plugin\\orca-plugin.json`
   const existing = new Set([`${repoRoot}\\.git`, manifest, bundled])
   assert.equal(
     resolveLocalCliScript({
       platform: 'win32',
-      env: { USERPROFILE: 'C:\\Users\\lenovo' },
+      env: { USERPROFILE: 'C:\\Users\\alice' },
       moduleDir: `${repoRoot}\\plugin\\src`,
       cwd: 'C:\\Other',
       exists: (p) => existing.has(p),
@@ -115,7 +115,7 @@ test('resolveLocalCliScript prefers explicit setting, then installed library bin
 })
 
 test('buildSkillArgv builds clean unquoted argv arrays for all subcommands', () => {
-  const ws = "C:\\Users\\lenovo\\OneDrive\\综合 & bob's"
+  const ws = "C:\\Users\\alice\\OneDrive\\综合 & bob's"
   assert.deepEqual(buildSkillArgv({ subcommand: 'list' }, { workspacePath: ws }), [
     'list',
     '--workspace',

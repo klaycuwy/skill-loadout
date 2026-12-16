@@ -55,7 +55,7 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
         ) + '\n',
         'utf8'
       );
-      const localWorkspacesJson = JSON.stringify({ version: 1, workspaces: ['C:\\Users\\lenovo\\综合'] }) + '\n';
+      const localWorkspacesJson = JSON.stringify({ version: 1, workspaces: ['C:\\Users\\alice\\综合'] }) + '\n';
       fs.writeFileSync(path.join(localLib, 'workspaces.json'), localWorkspacesJson, 'utf8');
 
       // Dry-run changes nothing

@@ -35,7 +35,9 @@ export type LinkInfo = {
   mode?: 'symlink' | 'mirror'
   hardlinked?: boolean
   path: string
-  action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error'
+  // 'shared': the target folder is the same physical folder as another target (e.g. .agents/skills
+  // is a symlink to .claude/skills); the CLI manages the entry only through that other folder.
+  action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error' | 'shared'
   target?: string
   detail?: string
 }

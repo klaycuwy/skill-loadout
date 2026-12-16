@@ -11,6 +11,16 @@ export const DEFAULT_SERVER_CLI = '~/.orca-skill-library/bin/orca-skill'
 // A conservative cap: the command is one CLI argument and one shell line.
 const MAX_COMMAND_CHARS = 3500
 const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+// Same reserved names as `isReservedSkillName` in cli/orca-skill.mjs: Object.prototype members
+// (they break plain-object lookups such as `enabled[name]`), Windows device names, trailing dots.
+const OBJECT_PROTOTYPE_KEYS = new Set(Object.getOwnPropertyNames(Object.prototype))
+const WINDOWS_DEVICE_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
+function isReservedSkillName(name: string): boolean {
+  if (OBJECT_PROTOTYPE_KEYS.has(name)) return true
+  if (name.endsWith('.')) return true
+  return WINDOWS_DEVICE_NAME_RE.test(name.split('.')[0] ?? '')
+}
 const AGENT_ID_SET = new Set<string>(AGENT_IDS)
 
 export type SkillCommand =
@@ -39,7 +49,11 @@ export type BuildOptions = {
 /** Same rule as `isValidSkillName` in cli/orca-skill.mjs. */
 export function isValidSkillName(name: unknown): name is string {
   return (
-    typeof name === 'string' && name.length <= 255 && !name.includes('..') && SKILL_NAME_RE.test(name)
+    typeof name === 'string' &&
+    name.length <= 255 &&
+    !name.includes('..') &&
+    SKILL_NAME_RE.test(name) &&
+    !isReservedSkillName(name)
   )
 }
 

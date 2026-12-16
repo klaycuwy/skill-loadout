@@ -97,12 +97,12 @@
 
 ## T0-b 实测结论（2026-12-14）：改走本地 `orca` CLI
 
-- 用户本地是 Windows（`C:\Users\lenovo\...`，PowerShell），本地 Orca 保存的服务器环境：名称 `100.119.10.86`，
-  id `07275649-590d-4845-b861-a9623e026425`，`ws://100.119.10.86:6768`。
+- 用户本地是 Windows（`C:\Users\alice\...`，PowerShell），本地 Orca 保存的服务器环境：名称 `my-server`，
+  id `07275649-590d-4845-b861-a9623e026425`，`ws://my-server:6768`。
 - 插件 host API 在本地客户端**看不到**服务器工作区：`workspace.readContext` 返回服务器工作区 id
   `429bc7e6-4094-491c-b608-ec89900df349::/home/klaycuwy/orca/projects/orca skill`，但 `workspace.list` 只有 9 个
   `host=local` 的本地工作区；`terminal.create` 用该 id 报 `action_failed: no workspace has this id`。
-- 用户在本地 PowerShell 手动验证通过：`orca terminal create --environment 100.119.10.86 --worktree "path:<服务器路径>" --command ... --json`
+- 用户在本地 PowerShell 手动验证通过：`orca terminal create --environment my-server --worktree "path:<服务器路径>" --command ... --json`
   → `orca terminal read --environment ... --terminal <handle> --json`（`result.terminal.tail` 含命令输出）
   → `orca terminal close --environment ... --terminal <handle>`。
 - **因此插件 worker 改为在本地用 Node `child_process` 调用本地 `orca` CLI（带 `--environment`）**，不再依赖

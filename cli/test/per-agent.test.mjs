@@ -263,4 +263,26 @@ describe('orca-skill v1 -> v2 record migration and per-agent enable', () => {
     assert.equal(li.json.errors[0].code, 'INVALID_RECORD');
     assert.equal(fs.readFileSync(recPath, 'utf8'), badRec);
   });
+
+  // Regression (v1.0.0 review A#3): `.agents/skills -> .claude/skills` used to make
+  // `enable --agents claude` delete the link it had just created while reporting success.
+  it('manages a skill only once when .agents/skills is a symlink to .claude/skills', () => {
+    createLibrarySkill(library, 'shared-skill', '---\nname: shared-skill\n---\n# s\n');
+    fs.mkdirSync(path.join(workspace, '.claude/skills'), { recursive: true });
+    fs.mkdirSync(path.join(workspace, '.agents'), { recursive: true });
+    fs.symlinkSync('../.claude/skills', path.join(workspace, '.agents/skills'), 'dir');
+    const entry = path.join(workspace, '.claude/skills/shared-skill');
+
+    const en = runCliJson(['enable', 'shared-skill', '--agents', 'claude', '--workspace', workspace], { library, home });
+    assert.equal(en.status, 0);
+    assert.equal(en.json.results[0].links['.agents/skills'].action, 'shared');
+    assert.equal(fs.lstatSync(entry).isSymbolicLink(), true);
+
+    const doc = runCliJson(['doctor', '--workspace', workspace], { library, home });
+    assert.equal(doc.status, 0);
+
+    const dis = runCliJson(['disable', 'shared-skill', '--workspace', workspace], { library, home });
+    assert.equal(dis.status, 0);
+    assert.equal(fs.existsSync(entry), false);
+  });
 });

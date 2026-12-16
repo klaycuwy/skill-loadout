@@ -133,6 +133,34 @@ describe('orca-skill git info/exclude management', () => {
     assert.equal(fs.existsSync(path.join(linkedWt, '.gitignore')), false);
   });
 
+  // Regression (v1.0.0 review A#2): worktrees share one info/exclude. Changing skills in one
+  // worktree must not drop the entries another worktree still needs.
+  it('keeps the entries of other linked worktrees that share the same info/exclude', () => {
+    const mainRepo = path.join(root, 'main-repo');
+    fs.mkdirSync(mainRepo, { recursive: true });
+    runGit(mainRepo, ['init']);
+    fs.writeFileSync(path.join(mainRepo, 'README.md'), '# Repo\n', 'utf8');
+    runGit(mainRepo, ['add', 'README.md']);
+    runGit(mainRepo, ['commit', '-m', 'init']);
+    const otherWt = path.join(root, 'other worktree');
+    runGit(mainRepo, ['worktree', 'add', '-b', 'other', otherWt]);
+
+    assert.equal(runCliJson(['enable', 'alpha', '--workspace', mainRepo], { library }).status, 0);
+    assert.equal(runCliJson(['enable', 'beta', '--workspace', otherWt], { library }).status, 0);
+    assert.equal(runGit(mainRepo, ['status', '--porcelain', '-uall']), '');
+    assert.equal(runGit(otherWt, ['status', '--porcelain', '-uall']), '');
+
+    // Disabling everything in one worktree still leaves the other one clean.
+    assert.equal(runCliJson(['disable', 'beta', '--workspace', otherWt], { library }).status, 0);
+    assert.equal(runGit(mainRepo, ['status', '--porcelain', '-uall']), '');
+
+    // Once no worktree has a skill enabled, its entries are dropped.
+    assert.equal(runCliJson(['disable', 'alpha', '--workspace', mainRepo], { library }).status, 0);
+    const exclude = fs.readFileSync(path.join(mainRepo, '.git', 'info', 'exclude'), 'utf8');
+    assert.equal(exclude.includes('/.claude/skills/alpha'), false);
+    assert.equal(exclude.includes('/.claude/skills/beta'), false);
+  });
+
   it('does not add conflicted real directories to info/exclude and handles git subdirectories', () => {
     const repo = path.join(root, 'sub-repo');
     const subWs = path.join(repo, 'packages', 'app one');

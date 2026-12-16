@@ -46,7 +46,7 @@ const TARGET = {
   path: '/home/klaycuwy/orca/projects/orca skill',
   location: 'remote',
   environment: '07275649-590d-4845-b861-a9623e026425',
-  environmentName: '100.119.10.86'
+  environmentName: 'my-server'
 }
 
 const LIB = '/home/klaycuwy/.orca-skill-library'
