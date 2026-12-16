@@ -1990,3 +1990,241 @@ test('skill cards show a distilled one-line summary, expand full description on 
   assert.ok(html.includes('>递归深入讲解一个概念</p>'))
   controller.dispose()
 })
+
+test('header trash button shows badge count and drawer supports restore, overwrite confirm, delete confirm, and empty', async () => {
+  const trashItems = [
+    {
+      id: 'alpha-20261216T083000Z',
+      name: 'alpha',
+      displayName: 'Alpha',
+      description: 'First deleted skill',
+      trashedAt: '2026-12-16T08:30:00.000Z',
+      reason: 'remove',
+      tags: ['00 通用辅助'],
+      fileCount: 2,
+      existsInLibrary: false
+    },
+    {
+      id: 'beta-20261216T082500Z',
+      name: 'beta',
+      displayName: 'Beta',
+      description: 'Conflicting deleted skill',
+      trashedAt: '2026-12-16T08:25:00.000Z',
+      reason: 'replace',
+      tags: [],
+      fileCount: 1,
+      existsInLibrary: true
+    }
+  ]
+
+  let currentTrash = [...trashItems]
+  const restoredCalls: { id: string; replace?: boolean }[] = []
+  const deletedCalls: string[] = []
+  let emptiedCount = 0
+
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: {
+          ...makeListResultFixture('/srv/w', LIB, [makeSkillFixture('/srv/w', LIB, 'beta', { description: 'Current beta' })]),
+          trashCount: currentTrash.length
+        }
+      }),
+      'skills.trashList': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: {
+          ok: true,
+          command: 'trash',
+          action: 'list',
+          workspace: '/srv/w',
+          library: LIB,
+          items: [...currentTrash],
+          errors: []
+        }
+      }),
+      'skills.trashRestore': (input) => {
+        const req = input as { id: string; replace?: boolean }
+        restoredCalls.push(req)
+        const item = currentTrash.find((i) => i.id === req.id)
+        currentTrash = currentTrash.filter((i) => i.id !== req.id)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'trash',
+            action: 'restore',
+            workspace: '/srv/w',
+            library: LIB,
+            id: req.id,
+            name: item?.name ?? req.id,
+            replaced: req.replace === true,
+            trashedPath: null,
+            tags: item?.tags ?? [],
+            errors: []
+          }
+        }
+      },
+      'skills.trashDelete': (input) => {
+        const req = input as { id: string }
+        deletedCalls.push(req.id)
+        const item = currentTrash.find((i) => i.id === req.id)
+        currentTrash = currentTrash.filter((i) => i.id !== req.id)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'trash',
+            action: 'delete',
+            workspace: '/srv/w',
+            library: LIB,
+            id: req.id,
+            name: item?.name ?? req.id,
+            errors: []
+          }
+        }
+      },
+      'skills.trashEmpty': () => {
+        const deletedIds = currentTrash.map((i) => i.id)
+        emptiedCount += deletedIds.length
+        currentTrash = []
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'trash',
+            action: 'empty',
+            workspace: '/srv/w',
+            library: LIB,
+            deletedCount: deletedIds.length,
+            deletedIds,
+            errors: []
+          }
+        }
+      }
+    }
+  })
+
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  // Header trash button displays badge count 2 from list.trashCount before opening drawer
+  let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-action="toggle-trash"'))
+  assert.ok(html.includes('<span class="icon-btn-badge" aria-hidden="true">2</span>'))
+  assert.ok(!html.includes('class="trash-box"'))
+
+  // Open trash drawer -> loads items
+  await controller.openTrash()
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('class="trash-box"'))
+  assert.ok(html.includes('alpha'))
+  assert.ok(html.includes('00 通用辅助'))
+  assert.ok(html.includes('库中已有同名'))
+  assert.ok(html.includes('覆盖备份'))
+
+  // Direct restore for non-conflicting item (alpha)
+  await controller.requestTrashRestore('alpha-20261216T083000Z')
+  assert.deepEqual(restoredCalls, [{ id: 'alpha-20261216T083000Z', workspaceId: remoteTarget.workspaceId }])
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('已从回收站还原「alpha」'))
+  assert.ok(html.includes('<span class="icon-btn-badge" aria-hidden="true">1</span>'))
+
+  // Conflicting item (beta) asks for overwrite confirmation first
+  await controller.requestTrashRestore('beta-20261216T082500Z')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-role="trash-restore-confirm"'))
+  assert.equal(restoredCalls.length, 1)
+
+  // Cancel confirm, then request permanent delete confirm & execute
+  controller.cancelTrashConfirm()
+  controller.requestTrashDelete('beta-20261216T082500Z')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-role="trash-delete-confirm"'))
+  await controller.confirmTrashDelete('beta-20261216T082500Z')
+  assert.deepEqual(deletedCalls, ['beta-20261216T082500Z'])
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('回收站为空'))
+  assert.ok(!html.includes('icon-btn-badge'))
+
+  // Re-populate and test empty confirm flow
+  currentTrash = [...trashItems]
+  await controller.openTrash()
+  controller.requestTrashEmpty()
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-role="trash-empty-confirm"'))
+  await controller.confirmTrashEmpty()
+  assert.equal(emptiedCount, 2)
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('已清空回收站，永久删除 2 个 Skill'))
+
+  controller.dispose()
+})
+
+test('trash restore switches to overwrite confirm when SKILL_EXISTS is returned for stale existsInLibrary', async () => {
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: { ...makeListResultFixture('/srv/w', LIB, []), trashCount: 1 }
+      }),
+      'skills.trashList': () => ({
+        ok: true,
+        target: remoteTarget,
+        result: {
+          ok: true,
+          command: 'trash',
+          action: 'list',
+          workspace: '/srv/w',
+          library: LIB,
+          items: [
+            {
+              id: 'gamma-20261216T083000Z',
+              name: 'gamma',
+              trashedAt: '2026-12-16T08:30:00.000Z',
+              existsInLibrary: false
+            }
+          ],
+          errors: []
+        }
+      }),
+      'skills.trashRestore': () => ({
+        ok: false,
+        target: remoteTarget,
+        result: {
+          ok: false,
+          command: 'trash',
+          action: 'restore',
+          workspace: '/srv/w',
+          library: LIB,
+          id: 'gamma-20261216T083000Z',
+          name: 'gamma',
+          replaced: false,
+          trashedPath: null,
+          tags: [],
+          errors: [{ code: 'SKILL_EXISTS', message: 'already exists' }]
+        },
+        error: { code: 'SKILL_EXISTS', message: 'already exists' }
+      })
+    }
+  })
+
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  await controller.openTrash()
+  await controller.requestTrashRestore('gamma-20261216T083000Z')
+
+  const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('data-role="trash-restore-confirm"'))
+  assert.equal(controller.getState().trash?.error, null)
+  assert.equal(controller.getState().trash?.items?.[0].existsInLibrary, true)
+  controller.dispose()
+})

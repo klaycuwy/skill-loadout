@@ -65,7 +65,8 @@ const IN_PROCESS_COMMANDS = new Set<SkillCommand['subcommand']>([
   'tags',
   'global',
   'doctor',
-  'remove'
+  'remove',
+  'trash'
 ])
 
 type CapturedRun = { exitCode: number; stdout: string; stderr: string }

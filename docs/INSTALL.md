@@ -137,19 +137,34 @@ Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记
   powershell -ExecutionPolicy Bypass -File scripts\install-local.ps1
   ```
 
-- **一键从服务器同步 skill 库和分类到本机**（使用本机已配好的 SSH 免密连接；不会覆盖本机 `workspaces.json`，也会保留仅在本机安装的 skill）：
+- **双向同步 skill 库和分类（服务器 ↔ 本机 Windows）**（使用本机 SSH 连接；不会覆盖对方 `workspaces.json`、`bin/` 和 `.trash/`，自动忽略 `__pycache__` 和纯 CRLF/LF 差异；加 `-Prune` 时也会把被清理的 skill 移入回收站而非直接删除）：
+
+  **从服务器拉取到本机 Windows（Server → Local）：**
 
   ```powershell
   cd C:\Users\lenovo\orca-skill-sync
   powershell -ExecutionPolicy Bypass -File scripts\sync-from-server.ps1 -Server klaycuwy@100.119.10.86
   ```
 
-  常用可选参数：
-  - `-DryRun`：仅预览会新增/更新哪些 skill，不改动本地文件
-  - `-SyncGlobal`：连同服务器的全局分类设置一起同步到本机 `meta.json`
-  - `-Prune`：删除本机存在但服务器上已删除的 skill
+  **从本机 Windows 反向推送到服务器（Local → Server）：**
 
-  同步完成后，在 Orca 右侧 **Loadout** 面板点一次 **刷新** 即可看到全部 skill 和分类。
+  ```powershell
+  cd C:\Users\lenovo\orca-skill-sync
+  powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server klaycuwy@100.119.10.86
+  ```
+
+  常用可选参数（双向通用）：
+  - `-DryRun`：仅预览会新增/更新哪些 skill，不改动目标端文件
+  - `-SyncGlobal`：连同全局分类设置一起同步到目标端 `meta.json`（反向推送到服务器时还会自动运行服务器 `global sync`）
+  - `-Prune`：将目标端存在但源端已移除的 skill 移入目标端回收站（`.trash/`）
+  - `-AddOnly`（仅 `sync-to-server.ps1`）：只向服务器补充新增 skill，不覆盖服务器上已有的同名 skill
+
+  同步完成后，在 Orca 右侧 **Loadout** 面板点一次 **刷新** 即可看到最新列表。
+
+- **Skill 回收站（本机 Windows 与服务器两端通用）**：
+  - 在 Loadout 面板删除（或覆盖安装替换）任意 skill 时，文件不会立即永久销毁，而是连同原分类/元数据移入 `~/.orca-skill-library/.trash/`。
+  - 点击面板右上角的 **回收站图标**（有已删除项时会显示数量角标）即可展开回收站抽屉，支持 **一键还原**（同名冲突时可确认覆盖还原）、**永久删除单个** 或 **清空回收站**。
+  - 也可在终端通过 CLI 操作：`orca-skill trash list`、`orca-skill trash restore [--replace] <id>`、`orca-skill trash delete <id>`、`orca-skill trash empty`。
 
 ---
 

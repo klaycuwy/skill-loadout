@@ -20,6 +20,10 @@ export type SkillCommand =
   | { subcommand: 'doctor'; fix?: boolean }
   | { subcommand: 'tags'; name: string; tags: readonly string[] }
   | { subcommand: 'remove'; name: string; dryRun?: boolean }
+  | { subcommand: 'trash'; action: 'list' }
+  | { subcommand: 'trash'; action: 'restore'; id: string; replace?: boolean }
+  | { subcommand: 'trash'; action: 'delete'; id: string }
+  | { subcommand: 'trash'; action: 'empty' }
   | { subcommand: 'global'; action: 'set'; category: string; global: boolean }
   | { subcommand: 'install'; url: string }
   | { subcommand: 'install'; from: string; names: readonly string[]; replace?: boolean }
@@ -44,6 +48,13 @@ export function validateSkillName(name: unknown): string {
     throw new SkillSyncError('invalid_name', `Invalid skill name: ${JSON.stringify(name)}`)
   }
   return name
+}
+
+export function validateTrashId(id: unknown): string {
+  if (!isValidSkillName(id)) {
+    throw new SkillSyncError('invalid_name', `Invalid trash entry id: ${JSON.stringify(id)}`)
+  }
+  return id
 }
 
 export function validateSkillNames(names: unknown): string[] {
@@ -159,6 +170,10 @@ export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions
   }
   const args: string[] = [command.subcommand]
   if (command.subcommand === 'global') args.push(command.action)
+  if (command.subcommand === 'trash') {
+    args.push(command.action)
+    if (command.action === 'restore' && command.replace) args.push('--replace')
+  }
   if (command.subcommand === 'doctor' && command.fix) args.push('--fix')
   if (command.subcommand === 'remove' && command.dryRun) args.push('--dry-run')
   if (command.subcommand === 'install' && 'from' in command) {
@@ -180,6 +195,10 @@ export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions
     args.push('--', validateSkillName(command.name), ...validateTags(command.tags))
   } else if (command.subcommand === 'remove') {
     args.push('--', validateSkillName(command.name))
+  } else if (command.subcommand === 'trash') {
+    if (command.action === 'restore' || command.action === 'delete') {
+      args.push('--', validateTrashId(command.id))
+    }
   } else if (command.subcommand === 'install') {
     if ('from' in command) args.push('--', ...validateSkillNames(command.names))
     else args.push('--', validateInstallUrl(command.url))
@@ -192,6 +211,10 @@ export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions
 export function buildSkillCommand(command: SkillCommand, options: BuildOptions): string {
   const words = [serverCliWord(options.serverCliPath), command.subcommand]
   if (command.subcommand === 'global') words.push(command.action)
+  if (command.subcommand === 'trash') {
+    words.push(command.action)
+    if (command.action === 'restore' && command.replace) words.push('--replace')
+  }
   if (command.subcommand === 'doctor' && command.fix) words.push('--fix')
   if (command.subcommand === 'remove' && command.dryRun) words.push('--dry-run')
   if (command.subcommand === 'install' && 'from' in command) {
@@ -213,6 +236,10 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
     words.push('--', quoteValue(validateSkillName(command.name)), ...validateTags(command.tags).map(quoteValue))
   } else if (command.subcommand === 'remove') {
     words.push('--', quoteValue(validateSkillName(command.name)))
+  } else if (command.subcommand === 'trash') {
+    if (command.action === 'restore' || command.action === 'delete') {
+      words.push('--', quoteValue(validateTrashId(command.id)))
+    }
   } else if (command.subcommand === 'install') {
     if ('from' in command) words.push('--', ...validateSkillNames(command.names).map(quoteValue))
     else words.push('--', quoteValue(validateInstallUrl(command.url)))

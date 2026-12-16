@@ -34,6 +34,7 @@ import {
   validateSkillName,
   validateSkillNames,
   validateTags,
+  validateTrashId,
   type SkillCommand
 } from './skills'
 import { isWindowsPath, resolveTarget, type EnvironmentCache } from './target'
@@ -240,6 +241,49 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           dryRun: raw.dryRun === true
         }
       }, signal)
+    )
+    orca.panels.handle('skills.trashList', (input, { signal }) =>
+      handle(
+        () => ({ subcommand: 'trash', action: 'list' }),
+        signal,
+        (input as { workspaceId?: unknown } | null)?.workspaceId
+      )
+    )
+    orca.panels.handle('skills.trashRestore', (input, { signal }) =>
+      handle(
+        () => {
+          const raw = (input ?? {}) as { id?: unknown; replace?: unknown }
+          return {
+            subcommand: 'trash',
+            action: 'restore',
+            id: validateTrashId(raw.id),
+            replace: raw.replace === true
+          }
+        },
+        signal,
+        (input as { workspaceId?: unknown } | null)?.workspaceId
+      )
+    )
+    orca.panels.handle('skills.trashDelete', (input, { signal }) =>
+      handle(
+        () => {
+          const raw = (input ?? {}) as { id?: unknown }
+          return {
+            subcommand: 'trash',
+            action: 'delete',
+            id: validateTrashId(raw.id)
+          }
+        },
+        signal,
+        (input as { workspaceId?: unknown } | null)?.workspaceId
+      )
+    )
+    orca.panels.handle('skills.trashEmpty', (input, { signal }) =>
+      handle(
+        () => ({ subcommand: 'trash', action: 'empty' }),
+        signal,
+        (input as { workspaceId?: unknown } | null)?.workspaceId
+      )
     )
 
     orca.panels.handle('skills.installScan', (input, { signal }) =>

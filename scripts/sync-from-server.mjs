@@ -83,6 +83,34 @@ function writeFileAtomic(filePath, content) {
   }
 }
 
+const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function isValidSkillName(name) {
+  return typeof name === 'string' && name.length > 0 && name.length <= 255 && !name.includes('..') && SKILL_NAME_RE.test(name);
+}
+
+function isIgnoredEntryName(name) {
+  return name === '.orca-skill-managed.json' || name === '__pycache__' || name.endsWith('.pyc');
+}
+
+function normalizeForHash(buf) {
+  // Treat buffers containing NUL bytes as binary; strip CR only when followed by LF at the raw
+  // byte level so non-UTF-8 files are hashed losslessly while CRLF/LF differences stay ignored.
+  if (buf.includes(0)) return buf;
+  let crlfCount = 0;
+  for (let i = 0; i < buf.length - 1; i++) {
+    if (buf[i] === 0x0d && buf[i + 1] === 0x0a) crlfCount++;
+  }
+  if (crlfCount === 0) return buf;
+  const out = Buffer.allocUnsafe(buf.length - crlfCount);
+  let w = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0x0d && i + 1 < buf.length && buf[i + 1] === 0x0a) continue;
+    out[w++] = buf[i];
+  }
+  return out;
+}
+
 /** Deterministic content digest of a skill folder to detect whether anything changed. */
 function hashSkillDir(dirPath) {
   const hash = crypto.createHash('sha256');
@@ -90,7 +118,7 @@ function hashSkillDir(dirPath) {
     const entries = fs.readdirSync(cur, { withFileTypes: true });
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const d of entries) {
-      if (d.name === '.orca-skill-managed.json') continue;
+      if (isIgnoredEntryName(d.name)) continue;
       const full = path.join(cur, d.name);
       const nextRel = rel ? `${rel}/${d.name}` : d.name;
       const lst = fs.lstatSync(full);
@@ -100,8 +128,9 @@ function hashSkillDir(dirPath) {
         hash.update(`D:${nextRel}\n`);
         walk(full, nextRel);
       } else if (lst.isFile()) {
-        hash.update(`F:${nextRel}:${lst.size}:`);
-        hash.update(fs.readFileSync(full));
+        const content = normalizeForHash(fs.readFileSync(full));
+        hash.update(`F:${nextRel}:${content.length}:`);
+        hash.update(content);
         hash.update('\n');
       }
     }
@@ -114,6 +143,7 @@ function copyDirClean(srcDir, dstDir) {
   fs.mkdirSync(dstDir, { recursive: true });
   const entries = fs.readdirSync(srcDir, { withFileTypes: true });
   for (const d of entries) {
+    if (isIgnoredEntryName(d.name)) continue;
     const src = path.join(srcDir, d.name);
     const dst = path.join(dstDir, d.name);
     const lst = fs.lstatSync(src);
@@ -143,7 +173,7 @@ function listValidSkillNames(skillsDir) {
   if (!fs.existsSync(skillsDir)) return [];
   const names = [];
   for (const d of fs.readdirSync(skillsDir, { withFileTypes: true })) {
-    if (d.name.startsWith('.')) continue;
+    if (!isValidSkillName(d.name)) continue;
     const full = path.join(skillsDir, d.name);
     try {
       const st = fs.statSync(full);
@@ -157,6 +187,46 @@ function listValidSkillNames(skillsDir) {
   }
   names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return names;
+}
+
+function moveSkillToTrash(libraryRoot, skillName, skillDir, prevSkillMeta, reason = 'prune') {
+  const trashRoot = path.join(libraryRoot, '.trash');
+  fs.mkdirSync(trashRoot, { recursive: true });
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const ts =
+    `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T` +
+    `${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
+  const buildId = (suffix = '') => {
+    const tail = `-${ts}${suffix}`;
+    const maxPrefix = Math.max(1, 220 - tail.length);
+    return `${skillName.length > maxPrefix ? skillName.slice(0, maxPrefix) : skillName}${tail}`;
+  };
+  let id = buildId();
+  let candidate = path.join(trashRoot, id);
+  if (fs.existsSync(candidate)) {
+    id = buildId(`-${crypto.randomBytes(3).toString('hex')}`);
+    candidate = path.join(trashRoot, id);
+  }
+  fs.renameSync(skillDir, candidate);
+  try {
+    const metaDir = path.join(trashRoot, '.meta');
+    fs.mkdirSync(metaDir, { recursive: true });
+    const sidecar = {
+      version: 1,
+      id,
+      name: skillName,
+      trashedAt: now.toISOString(),
+      reason,
+      ...(prevSkillMeta && typeof prevSkillMeta === 'object' && !Array.isArray(prevSkillMeta)
+        ? { meta: prevSkillMeta }
+        : {}),
+    };
+    writeFileAtomic(path.join(metaDir, `${id}.json`), JSON.stringify(sidecar, null, 2) + '\n');
+  } catch {
+    // best-effort sidecar
+  }
+  return candidate;
 }
 
 /**
@@ -175,6 +245,18 @@ export function applySyncedLibrary({
   const remoteNames = listValidSkillNames(remoteSkillsDir);
   const remoteSet = new Set(remoteNames);
   const localNames = listValidSkillNames(localSkillsDir);
+
+  if (prune && remoteNames.length === 0) {
+    throw new Error('Refusing --prune because the source library contains 0 valid skills.');
+  }
+
+  const remoteMeta = readJsonSafe(path.join(extractedDir, 'meta.json'));
+  const localMetaPath = path.join(localLibrary, 'meta.json');
+  const localMeta = readJsonSafe(localMetaPath) || { version: 1, skills: {} };
+  const existingSkillsMeta =
+    localMeta.skills && typeof localMeta.skills === 'object' && !Array.isArray(localMeta.skills)
+      ? localMeta.skills
+      : {};
 
   const added = [];
   const updated = [];
@@ -221,7 +303,7 @@ export function applySyncedLibrary({
         fs.rmSync(tmpNew, { recursive: true, force: true });
         throw err;
       }
-      fs.rmSync(tmpOld, { recursive: true, force: true });
+      moveSkillToTrash(localLibrary, name, tmpOld, existingSkillsMeta[name] || null, 'replace');
     }
   }
 
@@ -230,16 +312,13 @@ export function applySyncedLibrary({
       if (!remoteSet.has(name)) {
         pruned.push(name);
         if (!dryRun) {
-          fs.rmSync(path.join(localSkillsDir, name), { recursive: true, force: true });
+          moveSkillToTrash(localLibrary, name, path.join(localSkillsDir, name), existingSkillsMeta[name] || null, 'prune');
         }
       }
     }
   }
 
   // Merge meta.json (categories/tags & source metadata)
-  const remoteMeta = readJsonSafe(path.join(extractedDir, 'meta.json'));
-  const localMetaPath = path.join(localLibrary, 'meta.json');
-  const localMeta = readJsonSafe(localMetaPath) || { version: 1, skills: {} };
   const serverGlobalCategories = Array.isArray(remoteMeta?.globalCategories)
     ? remoteMeta.globalCategories.filter((c) => typeof c === 'string')
     : [];
@@ -446,8 +525,21 @@ async function main() {
     );
     if (summary.added.length > 0) console.log(`  新增: ${summary.added.join(', ')}`);
     if (summary.updated.length > 0) console.log(`  更新: ${summary.updated.join(', ')}`);
-    if (summary.pruned.length > 0) console.log(`  清理: ${summary.pruned.join(', ')}`);
+    if (summary.pruned.length > 0) console.log(`  移入回收站: ${summary.pruned.join(', ')}`);
     if (summary.metaUpdated) console.log(`  分类/标签 (meta.json): 已同步`);
+    if (!opts.dryRun && summary.updated.length > 0) {
+      const cliScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli', 'orca-skill.mjs');
+      if (fs.existsSync(cliScript)) {
+        const resyncRes = spawnSync(
+          process.execPath,
+          [cliScript, 'resync', '--library', opts.localLibrary, '--json', '--', ...summary.updated],
+          { shell: false, windowsHide: true, encoding: 'utf8' }
+        );
+        if (resyncRes.status === 0) {
+          console.log(`  镜像副本: 已自动刷新 ${summary.updated.length} 个已更新 skill 的工作区/全局镜像`);
+        }
+      }
+    }
     if (!opts.syncGlobal && summary.serverGlobalCategories.length > 0) {
       console.log(
         `  提示: 服务器设置了全局分类 (${summary.serverGlobalCategories.join(', ')})，` +

@@ -15,6 +15,7 @@ import {
   iconPackage,
   iconPencil,
   iconRefresh,
+  iconRotateCcw,
   iconSpinner,
   iconStethoscope,
   iconTrash,
@@ -43,6 +44,8 @@ import {
   formatShortDescription,
   formatSkillError,
   formatTargetLine,
+  formatTrashButtonTooltip,
+  formatTrashedAt,
   formatUpdateTooltip,
   GLOBAL_DISABLE_CONFIRM,
   GLOBAL_INSTALLED_TEXT,
@@ -52,6 +55,7 @@ import {
   SECTION_DISABLED,
   SECTION_ENABLED,
   SECTION_GLOBAL,
+  TRASH_TOOLTIP,
   summarizeGlobalLinks,
   summarizeMissingEntry,
   summarizeSkillStatus,
@@ -65,6 +69,7 @@ import {
   getResolvedAgents,
   getSkillActiveAgents,
   getSkillSections,
+  getTrashBadgeCount,
   isCategoryGlobal,
   isPanelBusy,
   isSectionCollapsed,
@@ -214,6 +219,138 @@ function renderInstallNotice(state: PanelState): string {
       <p class="callout-body">${escapeHtml(state.installNotice)}</p>
       <button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-install-notice" title="关闭" aria-label="关闭">${iconClose(13)}</button>
     </div>
+  </section>`
+}
+
+function renderTrashNotice(state: PanelState): string {
+  if (!state.trashNotice) return ''
+  return `<section class="callout callout--success" role="status">
+    <div class="callout-header">
+      <p class="callout-body">${escapeHtml(state.trashNotice)}</p>
+      <button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-trash-notice" title="关闭" aria-label="关闭">${iconClose(13)}</button>
+    </div>
+  </section>`
+}
+
+function renderTrashBox(state: PanelState): string {
+  const trash = state.trash
+  if (!trash) return ''
+  const loading = state.pendingAction?.kind === 'trashList'
+  const busy = isPanelBusy(state)
+  const items = trash.items
+  const count = items?.length ?? 0
+
+  const emptyBtn =
+    count > 0
+      ? `<button type="button" class="trash-empty-btn" data-action="trash-empty" title="清空回收站"${busy ? ' disabled' : ''}>清空</button>`
+      : ''
+
+  const headerHtml = `<div class="trash-header">
+    <div class="trash-title-group">
+      ${iconTrash(13)}
+      <span class="trash-title">${TRASH_TOOLTIP}</span>
+      ${items !== null ? `<span class="trash-count">${count}</span>` : ''}
+    </div>
+    <div class="header-actions">
+      ${emptyBtn}
+      <button type="button" class="icon-btn icon-btn--sm" data-action="close-trash" title="关闭" aria-label="关闭"${busy ? ' disabled' : ''}>${iconClose(13)}</button>
+    </div>
+  </div>`
+
+  const errorHtml = trash.error ? renderErrorCallout(trash.error) : ''
+
+  let confirmHtml = ''
+  if (trash.confirm?.kind === 'empty') {
+    const emptying = state.pendingAction?.kind === 'trashEmpty'
+    confirmHtml = `<section class="callout callout--danger trash-confirm" data-role="trash-empty-confirm">
+      <p class="callout-body">确定永久清空回收站中的全部 ${count} 个 Skill？此操作不可撤销。</p>
+      <div class="callout-actions">
+        <button type="button" class="dialog-btn dialog-btn--danger" data-action="trash-empty-confirm"${busy ? ' disabled' : ''}>${emptying ? iconSpinner(12) : ''}确认清空</button>
+        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="trash-cancel-confirm"${busy ? ' disabled' : ''}>取消</button>
+      </div>
+    </section>`
+  }
+
+  let bodyHtml = ''
+  if (loading && items === null) {
+    bodyHtml = `<div class="trash-loading">${iconSpinner(13)}<span>正在读取回收站…</span></div>`
+  } else if (items !== null && items.length === 0) {
+    bodyHtml = `<p class="trash-empty-hint">回收站为空。删除或覆盖替换的 Skill 会先暂存在这里，随时可以还原。</p>`
+  } else if (items !== null) {
+    const rows = items
+      .map((item) => {
+        const restoringThis = state.pendingAction?.kind === 'trashRestore' && state.pendingAction.id === item.id
+        const deletingThis = state.pendingAction?.kind === 'trashDelete' && state.pendingAction.id === item.id
+        const badges: string[] = []
+        if (item.reason === 'replace') {
+          badges.push('<span class="install-badge">覆盖备份</span>')
+        }
+        if (item.existsInLibrary) {
+          badges.push('<span class="install-badge install-badge--warning">库中已有同名</span>')
+        }
+        const tagsHtml =
+          item.tags && item.tags.length > 0
+            ? item.tags
+                .map(
+                  (tag) =>
+                    `<span class="trash-tag cat-c${categoryColorIndex(tag)}"><span class="tag-dot" aria-hidden="true"></span>${escapeHtml(tag)}</span>`
+                )
+                .join('')
+            : ''
+        const metaParts = [formatTrashedAt(item.trashedAt)]
+        if (typeof item.fileCount === 'number' && item.fileCount > 0) {
+          metaParts.push(`${item.fileCount} 个文件`)
+        }
+        const descHtml = item.description
+          ? `<div class="trash-desc" title="${escapeHtml(item.description)}">${escapeHtml(truncateDescription(item.description, 72))}</div>`
+          : ''
+
+        let rowConfirmHtml = ''
+        if (trash.confirm?.kind === 'restoreReplace' && trash.confirm.id === item.id) {
+          rowConfirmHtml = `<div class="trash-inline-confirm callout callout--warning" data-role="trash-restore-confirm">
+            <p class="callout-body">库中已存在同名「${escapeHtml(item.name)}」，是否覆盖还原？（当前库中版本会移入回收站）</p>
+            <div class="callout-actions">
+              <button type="button" class="dialog-btn dialog-btn--warning" data-action="trash-restore-confirm" data-id="${escapeHtml(item.id)}"${busy ? ' disabled' : ''}>${restoringThis ? iconSpinner(12) : ''}覆盖还原</button>
+              <button type="button" class="dialog-btn dialog-btn--ghost" data-action="trash-cancel-confirm"${busy ? ' disabled' : ''}>取消</button>
+            </div>
+          </div>`
+        } else if (trash.confirm?.kind === 'delete' && trash.confirm.id === item.id) {
+          rowConfirmHtml = `<div class="trash-inline-confirm callout callout--danger" data-role="trash-delete-confirm">
+            <p class="callout-body">永久删除「${escapeHtml(item.name)}」？此操作不可撤销。</p>
+            <div class="callout-actions">
+              <button type="button" class="dialog-btn dialog-btn--danger" data-action="trash-delete-confirm" data-id="${escapeHtml(item.id)}"${busy ? ' disabled' : ''}>${deletingThis ? iconSpinner(12) : ''}永久删除</button>
+              <button type="button" class="dialog-btn dialog-btn--ghost" data-action="trash-cancel-confirm"${busy ? ' disabled' : ''}>取消</button>
+            </div>
+          </div>`
+        }
+
+        return `<li class="trash-item" data-trash-id="${escapeHtml(item.id)}">
+          <div class="trash-item-main">
+            <div class="trash-item-info">
+              <div class="trash-name-row">
+                <span class="trash-name" title="${escapeHtml(item.id)}">${escapeHtml(item.name)}</span>
+                ${badges.join('')}
+              </div>
+              <div class="trash-meta">${escapeHtml(metaParts.join(' · '))}${tagsHtml ? `<span class="trash-tags">${tagsHtml}</span>` : ''}</div>
+              ${descHtml}
+            </div>
+            <div class="trash-item-actions">
+              <button type="button" class="icon-btn icon-btn--sm" data-action="trash-restore" data-id="${escapeHtml(item.id)}" title="${item.existsInLibrary ? '覆盖还原' : '还原到 Skill 库'}" aria-label="还原"${busy ? ' disabled' : ''}>${restoringThis ? iconSpinner(13) : iconRotateCcw(13)}</button>
+              <button type="button" class="icon-btn icon-btn--sm icon-btn--danger" data-action="trash-delete" data-id="${escapeHtml(item.id)}" title="永久删除" aria-label="永久删除"${busy ? ' disabled' : ''}>${deletingThis ? iconSpinner(13) : iconTrash(13)}</button>
+            </div>
+          </div>
+          ${rowConfirmHtml}
+        </li>`
+      })
+      .join('')
+    bodyHtml = `<ul class="trash-list">${rows}</ul>`
+  }
+
+  return `<section class="trash-box" aria-label="${TRASH_TOOLTIP}">
+    ${headerHtml}
+    ${errorHtml}
+    ${confirmHtml}
+    ${bodyHtml}
   </section>`
 }
 
@@ -596,6 +733,13 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
     }
   }
 
+  const trashCount = getTrashBadgeCount(state)
+  const trashTip = formatTrashButtonTooltip(trashCount)
+  const trashBadge =
+    trashCount > 0
+      ? `<span class="icon-btn-badge" aria-hidden="true">${trashCount > 99 ? '99+' : trashCount}</span>`
+      : ''
+
   return `<main class="panel">
     <header class="panel-header">
       <div class="header-top">
@@ -606,6 +750,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
         <div class="header-actions">
           ${headerSpinner}
           <button type="button" class="icon-btn${state.install ? ' icon-btn--active' : ''}" data-action="open-install" title="${INSTALL_TOOLTIP}" aria-label="${INSTALL_TOOLTIP}"${isBusy ? ' disabled' : ''}>${iconPlus(15)}</button>
+          <button type="button" class="icon-btn icon-btn--badge-host${state.trash ? ' icon-btn--active' : ''}" data-action="toggle-trash" title="${escapeHtml(trashTip)}" aria-label="${escapeHtml(trashTip)}" aria-expanded="${state.trash ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}>${iconTrash(14)}${trashBadge}</button>
           <button type="button" class="icon-btn" data-action="refresh" title="刷新" aria-label="刷新"${isBusy ? ' disabled' : ''}>${iconRefresh(15)}</button>
           <button type="button" class="icon-btn" data-action="doctor" title="体检" aria-label="体检"${isBusy ? ' disabled' : ''}>${iconStethoscope(15)}</button>
         </div>
@@ -614,6 +759,8 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
     </header>
     ${renderInstallBox(state)}
     ${renderInstallNotice(state)}
+    ${renderTrashBox(state)}
+    ${renderTrashNotice(state)}
     ${errorHtml}
     ${doctorHtml}
     ${bodyHtml}
@@ -829,6 +976,45 @@ export function mountPanelView(
         break
       case 'dismiss-install-notice':
         controller.dismissInstallNotice()
+        break
+      case 'toggle-trash':
+        if (controller.getState().trash) controller.closeTrash()
+        else void controller.openTrash()
+        break
+      case 'close-trash':
+        controller.closeTrash()
+        break
+      case 'dismiss-trash-notice':
+        controller.dismissTrashNotice()
+        break
+      case 'trash-restore': {
+        const id = btn.dataset.id
+        if (id) controller.requestTrashRestore(id)
+        break
+      }
+      case 'trash-restore-confirm': {
+        const id = btn.dataset.id
+        if (id) void controller.restoreFromTrash(id, true)
+        break
+      }
+      case 'trash-delete': {
+        const id = btn.dataset.id
+        if (id) controller.requestTrashDelete(id)
+        break
+      }
+      case 'trash-delete-confirm': {
+        const id = btn.dataset.id
+        if (id) void controller.confirmTrashDelete(id)
+        break
+      }
+      case 'trash-empty':
+        controller.requestTrashEmpty()
+        break
+      case 'trash-empty-confirm':
+        void controller.confirmTrashEmpty()
+        break
+      case 'trash-cancel-confirm':
+        controller.cancelTrashConfirm()
         break
       case 'check-update':
         void controller.checkPluginUpdate({ silent: false })

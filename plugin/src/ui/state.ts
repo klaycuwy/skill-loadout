@@ -12,6 +12,7 @@ import {
   type SkillItem,
   type TargetInfo,
   type ToggleResult,
+  type TrashItem,
   type UpdateCommit
 } from '../protocol'
 import {
@@ -55,6 +56,22 @@ export type PendingAction =
   | { kind: 'deleteConfirm'; skill: string }
   | { kind: 'installScan' }
   | { kind: 'install' }
+  | { kind: 'trashList' }
+  | { kind: 'trashRestore'; id: string }
+  | { kind: 'trashDelete'; id: string }
+  | { kind: 'trashEmpty' }
+
+export type TrashConfirmAction =
+  | { kind: 'restoreReplace'; id: string; name: string }
+  | { kind: 'delete'; id: string; name: string }
+  | { kind: 'empty' }
+
+/** The 「回收站」 drawer opened from the header icon. */
+export type TrashUiState = {
+  items: TrashItem[] | null
+  error: SkillError | null
+  confirm: TrashConfirmAction | null
+}
 
 /** The 「从 GitHub 安装」 box: a link, then the skills found in it. */
 export type InstallUiState = {
@@ -93,6 +110,10 @@ export type PanelState = {
   install: InstallUiState | null
   /** Shown after an install, until dismissed. */
   installNotice: string | null
+  /** Opened from the header trash icon. */
+  trash: TrashUiState | null
+  /** Shown after restoring or permanently deleting from trash, until dismissed. */
+  trashNotice: string | null
   updateCheck: CachedUpdateCheck | null
   updateChecking: boolean
   updateBusy: boolean
@@ -134,6 +155,8 @@ export function createInitialState(): PanelState {
     pendingDelete: null,
     install: null,
     installNotice: null,
+    trash: null,
+    trashNotice: null,
     updateCheck: null,
     updateChecking: false,
     updateBusy: false,
@@ -151,6 +174,11 @@ export function createInitialState(): PanelState {
 
 export function isPanelBusy(state: PanelState): boolean {
   return state.pendingAction !== null
+}
+
+export function getTrashBadgeCount(state: PanelState): number {
+  if (state.trash?.items) return state.trash.items.length
+  return Math.max(0, state.list?.trashCount ?? 0)
 }
 
 export function getResolvedAgents(list: ListResult | null): AgentDef[] {

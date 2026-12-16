@@ -82,6 +82,7 @@ export type ListResult = OrcaSkillResult & {
     agents?: AgentId[]
     links: Record<string, LinkInfo>
   }[]
+  trashCount?: number
 }
 
 export type ToggleResult = OrcaSkillResult & {
@@ -144,6 +145,48 @@ export type RemoveResult = OrcaSkillResult & {
   dryRun: boolean
   workspaces: RemoveWorkspaceEntry[]
   trashedTo: string | null
+}
+
+export type TrashItem = {
+  id: string
+  name: string
+  displayName?: string
+  description?: string
+  trashedAt: string
+  reason?: string
+  tags?: string[]
+  fileCount?: number
+  existsInLibrary: boolean
+}
+
+export type TrashListResult = OrcaSkillResult & {
+  command: 'trash'
+  action: 'list'
+  items: TrashItem[]
+}
+
+export type TrashRestoreResult = OrcaSkillResult & {
+  command: 'trash'
+  action: 'restore'
+  id: string
+  name: string | null
+  replaced: boolean
+  trashedPath: string | null
+  tags: string[]
+}
+
+export type TrashDeleteResult = OrcaSkillResult & {
+  command: 'trash'
+  action: 'delete'
+  id: string
+  name: string | null
+}
+
+export type TrashEmptyResult = OrcaSkillResult & {
+  command: 'trash'
+  action: 'empty'
+  deletedCount: number
+  deletedIds: string[]
 }
 
 export type InstallSource = {
@@ -236,6 +279,16 @@ declare module 'orca' {
     'skills.doctor': { input: { fix?: boolean } | undefined; output: SkillsResponse<DoctorResult> }
     'skills.setTags': { input: { name: string; tags: string[] }; output: SkillsResponse<TagsResult> }
     'skills.remove': { input: { name: string; dryRun?: boolean }; output: SkillsResponse<RemoveResult> }
+    'skills.trashList': { input: { workspaceId?: string } | undefined; output: SkillsResponse<TrashListResult> }
+    'skills.trashRestore': {
+      input: { id: string; replace?: boolean; workspaceId?: string }
+      output: SkillsResponse<TrashRestoreResult>
+    }
+    'skills.trashDelete': {
+      input: { id: string; workspaceId?: string }
+      output: SkillsResponse<TrashDeleteResult>
+    }
+    'skills.trashEmpty': { input: { workspaceId?: string } | undefined; output: SkillsResponse<TrashEmptyResult> }
     'skills.installScan': { input: { url: string }; output: SkillsResponse<InstallScanResult> }
     'skills.install': {
       input: { token: string; names: string[]; replace?: boolean }

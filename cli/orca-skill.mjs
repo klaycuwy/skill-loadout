@@ -24,6 +24,9 @@ export const META_FILENAME = 'meta.json';
 export const META_VERSION = 1;
 export const WORKSPACES_FILENAME = 'workspaces.json';
 export const WORKSPACES_VERSION = 1;
+export const TRASH_DIRNAME = '.trash';
+export const TRASH_META_DIRNAME = '.meta';
+export const TRASH_META_VERSION = 1;
 
 export const MAX_TAG_LENGTH = 32;
 export const MAX_TAGS_PER_SKILL = 20;
@@ -651,6 +654,182 @@ function getLibrarySkillsDir(libraryRoot) {
 
 function getExpectedSkillDir(libraryRoot, skillName) {
   return path.join(getLibrarySkillsDir(libraryRoot), skillName);
+}
+
+function getTrashRoot(libraryRoot) {
+  return path.join(libraryRoot, TRASH_DIRNAME);
+}
+
+function getTrashMetaDir(libraryRoot) {
+  return path.join(getTrashRoot(libraryRoot), TRASH_META_DIRNAME);
+}
+
+function getTrashMetaPath(libraryRoot, id) {
+  return path.join(getTrashMetaDir(libraryRoot), `${id}.json`);
+}
+
+function isValidTrashId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 255 && !id.includes('..') && SKILL_NAME_RE.test(id);
+}
+
+/**
+ * Builds a filesystem-safe trash directory id `<prefix>-<ts>[suffix]` whose filename and
+ * `<id>.json` sidecar stay within the 255-byte NAME_MAX limit even for very long skill names.
+ */
+function buildTrashEntryId(skillName, ts, suffix = '') {
+  const tail = `-${ts}${suffix}`;
+  // Leave headroom for ".<id>.json.tmp.<pid>.<hex>" (~35 chars) so atomic sidecar writes stay <= 255 bytes.
+  const maxPrefixLen = Math.max(1, 220 - tail.length);
+  const prefix = skillName.length > maxPrefixLen ? skillName.slice(0, maxPrefixLen) : skillName;
+  return `${prefix}${tail}`;
+}
+
+function allocateTrashPath(libraryRoot, skillName, ts, excludePath = null) {
+  const trashRoot = getTrashRoot(libraryRoot);
+  fs.mkdirSync(trashRoot, { recursive: true });
+  let id = buildTrashEntryId(skillName, ts);
+  let candidate = path.join(trashRoot, id);
+  if (fs.existsSync(candidate) || (excludePath && pathsEqual(candidate, excludePath))) {
+    id = buildTrashEntryId(skillName, ts, `-${crypto.randomBytes(3).toString('hex')}`);
+    candidate = path.join(trashRoot, id);
+  }
+  return { id, path: candidate };
+}
+
+function parseTrashIdFallback(id) {
+  const m = /^(.+)-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?(?:-[a-f0-9]+)?$/.exec(id);
+  if (m && isValidSkillName(m[1])) {
+    return {
+      name: m[1],
+      trashedAt: `${m[2]}-${m[3]}-${m[4]}T${m[5]}:${m[6]}:${m[7]}.000Z`,
+    };
+  }
+  return { name: id, trashedAt: null };
+}
+
+function writeTrashMetaBestEffort(libraryRoot, id, info) {
+  try {
+    const metaDir = getTrashMetaDir(libraryRoot);
+    fs.mkdirSync(metaDir, { recursive: true });
+    const record = {
+      version: TRASH_META_VERSION,
+      id,
+      name: info.name,
+      trashedAt: info.trashedAt || new Date().toISOString(),
+      reason: info.reason || 'remove',
+      ...(info.meta && typeof info.meta === 'object' && !Array.isArray(info.meta) ? { meta: info.meta } : {}),
+    };
+    writeFileAtomic(getTrashMetaPath(libraryRoot, id), JSON.stringify(record, null, 2) + '\n');
+  } catch {
+    // best-effort metadata sidecar; never fail the move itself
+  }
+}
+
+function readTrashMeta(libraryRoot, id) {
+  try {
+    const raw = fs.readFileSync(getTrashMetaPath(libraryRoot, id), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {
+    // missing or unreadable sidecar
+  }
+  return null;
+}
+
+function removeTrashMetaBestEffort(libraryRoot, id) {
+  try {
+    fs.rmSync(getTrashMetaPath(libraryRoot, id), { force: true });
+  } catch {
+    // ignore
+  }
+}
+
+function isValidTrashSkillDir(entryDir) {
+  try {
+    const lst = fs.lstatSync(entryDir);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
+    const mdStat = fs.statSync(path.join(entryDir, SKILL_FILENAME));
+    return mdStat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+function countTrashEntries(libraryRoot) {
+  const trashRoot = getTrashRoot(libraryRoot);
+  let entries;
+  try {
+    entries = fs.readdirSync(trashRoot, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let count = 0;
+  for (const entry of entries) {
+    // Fast path for `list`: avoids per-entry lstat/stat(SKILL.md); full validation runs in `trash list`.
+    if (entry.isDirectory() && isValidTrashId(entry.name)) count++;
+  }
+  return count;
+}
+
+function readTrashEntries(libraryRoot) {
+  const trashRoot = getTrashRoot(libraryRoot);
+  let entries;
+  try {
+    entries = fs.readdirSync(trashRoot, { withFileTypes: true });
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return [];
+    throw err;
+  }
+
+  const items = [];
+  for (const entry of entries) {
+    const id = entry.name;
+    if (!isValidTrashId(id)) continue;
+    const entryDir = path.join(trashRoot, id);
+    if (!isValidTrashSkillDir(entryDir)) continue;
+
+    const sidecar = readTrashMeta(libraryRoot, id);
+    const fallback = parseTrashIdFallback(id);
+    const name = sidecar && isValidSkillName(sidecar.name) ? sidecar.name : fallback.name;
+
+    let fm = { name: null, description: '' };
+    try {
+      fm = parseSkillFrontmatter(fs.readFileSync(path.join(entryDir, SKILL_FILENAME), 'utf8'));
+    } catch {
+      // tolerate unreadable SKILL.md
+    }
+
+    let trashedAt = typeof sidecar?.trashedAt === 'string' && sidecar.trashedAt ? sidecar.trashedAt : fallback.trashedAt;
+    if (!trashedAt) {
+      try {
+        trashedAt = fs.statSync(entryDir).mtime.toISOString();
+      } catch {
+        trashedAt = new Date(0).toISOString();
+      }
+    }
+
+    const rawTags = Array.isArray(sidecar?.meta?.tags) ? sidecar.meta.tags : [];
+    const tags = rawTags.filter((t) => typeof t === 'string' && t.trim().length > 0);
+    const reason = typeof sidecar?.reason === 'string' && sidecar.reason ? sidecar.reason : 'remove';
+
+    items.push({
+      id,
+      name,
+      displayName: fm.name || name,
+      description: fm.description || '',
+      trashedAt,
+      reason,
+      tags,
+      fileCount: countRegularFiles(entryDir),
+      existsInLibrary: isValidSkillName(name) ? hasValidSkillInLibrary(libraryRoot, name) : false,
+    });
+  }
+
+  items.sort((a, b) => {
+    if (a.trashedAt !== b.trashedAt) return a.trashedAt > b.trashedAt ? -1 : 1;
+    return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
+  });
+  return items;
 }
 
 function hasValidSkillInLibrary(libraryRoot, skillName) {
@@ -2658,6 +2837,7 @@ function cmdList({ workspace, library, home }) {
       },
       skills,
       missingFromLibrary,
+      trashCount: countTrashEntries(library),
       errors: [],
     },
   };
@@ -3496,16 +3676,26 @@ function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
       }
     }
 
+    let trashedId = null;
     if (destExists) {
-      const trashRoot = path.join(library, '.trash');
-      fs.mkdirSync(trashRoot, { recursive: true });
       const ts = formatTimestamp();
-      let candidateTrash = path.join(trashRoot, `${skillName}-${ts}`);
-      if (fs.existsSync(candidateTrash)) {
-        candidateTrash = path.join(trashRoot, `${skillName}-${ts}-${crypto.randomBytes(3).toString('hex')}`);
-      }
-      renameSyncSafe(destDir, candidateTrash);
-      trashedPath = candidateTrash;
+      const alloc = allocateTrashPath(library, skillName, ts);
+      const existingMetaRes = readLibraryMeta(library);
+      const prevSkillMeta =
+        existingMetaRes.ok &&
+        existingMetaRes.data.skills &&
+        Object.prototype.hasOwnProperty.call(existingMetaRes.data.skills, skillName)
+          ? existingMetaRes.data.skills[skillName]
+          : null;
+      renameSyncSafe(destDir, alloc.path);
+      trashedPath = alloc.path;
+      trashedId = alloc.id;
+      writeTrashMetaBestEffort(library, trashedId, {
+        name: skillName,
+        trashedAt: new Date().toISOString(),
+        reason: 'replace',
+        meta: prevSkillMeta,
+      });
     }
 
     try {
@@ -3515,6 +3705,7 @@ function cmdImport({ workspace, library, sourcePath, explicitName, replace }) {
       if (trashedPath && !fs.existsSync(destDir)) {
         try {
           renameSyncSafe(trashedPath, destDir);
+          if (trashedId) removeTrashMetaBestEffort(library, trashedId);
         } catch {
           // ignore rollback error
         }
@@ -5306,19 +5497,29 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
     };
   }
 
+  // Capture existing metadata before trashing so trash restore can bring back tags & source
+  const metaResBeforeTrash = readLibraryMeta(library);
+  const prevSkillMeta =
+    metaResBeforeTrash.ok &&
+    metaResBeforeTrash.data.skills &&
+    Object.prototype.hasOwnProperty.call(metaResBeforeTrash.data.skills, name)
+      ? metaResBeforeTrash.data.skills[name]
+      : null;
+
   // Move <lib>/skills/<name> to <lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ> (rename; never rm)
   const skillDir = getExpectedSkillDir(library, name);
-  const trashRoot = path.join(library, '.trash');
   let trashedTo = null;
   try {
-    fs.mkdirSync(trashRoot, { recursive: true });
     const ts = formatTimestamp();
-    let candidateTrash = path.join(trashRoot, `${name}-${ts}`);
-    if (fs.existsSync(candidateTrash)) {
-      candidateTrash = path.join(trashRoot, `${name}-${ts}-${crypto.randomBytes(3).toString('hex')}`);
-    }
-    renameSyncSafe(skillDir, candidateTrash);
-    trashedTo = canonicalPath(candidateTrash);
+    const alloc = allocateTrashPath(library, name, ts);
+    renameSyncSafe(skillDir, alloc.path);
+    trashedTo = canonicalPath(alloc.path);
+    writeTrashMetaBestEffort(library, alloc.id, {
+      name,
+      trashedAt: new Date().toISOString(),
+      reason: 'remove',
+      meta: prevSkillMeta,
+    });
   } catch (err) {
     return {
       exitCode: EXIT_CODES.FAILURE,
@@ -5386,6 +5587,494 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
         workspacesCleaned: syncRes.workspacesCleaned,
       },
       errors: syncRes.errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Trash command (list / restore / delete / empty)
+// ---------------------------------------------------------------------------
+
+function cmdTrash({ workspace, library, home, args, replace }) {
+  const action = args.length > 0 ? args[0] : 'list';
+  const validActions = new Set(['list', 'restore', 'delete', 'empty']);
+  if (!validActions.has(action)) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        errors: [
+          makeError(
+            'USAGE_ERROR',
+            `Unknown trash subcommand "${action}". Expected one of: list, restore, delete, empty`
+          ),
+        ],
+      },
+    };
+  }
+
+  if (action !== 'restore' && replace) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        errors: [makeError('USAGE_ERROR', '--replace is only valid with trash restore')],
+      },
+    };
+  }
+
+  if (action === 'list') {
+    if (args.length > 1) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'trash',
+          action: 'list',
+          workspace,
+          library,
+          items: [],
+          errors: [makeError('USAGE_ERROR', 'trash list does not accept extra arguments')],
+        },
+      };
+    }
+    const items = readTrashEntries(library);
+    return {
+      exitCode: EXIT_CODES.OK,
+      payload: {
+        ok: true,
+        command: 'trash',
+        action: 'list',
+        workspace,
+        library,
+        items,
+        errors: [],
+      },
+    };
+  }
+
+  if (action === 'empty') {
+    if (args.length > 1) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'trash',
+          action: 'empty',
+          workspace,
+          library,
+          deletedCount: 0,
+          deletedIds: [],
+          errors: [makeError('USAGE_ERROR', 'trash empty does not accept extra arguments')],
+        },
+      };
+    }
+    const trashRoot = getTrashRoot(library);
+    const deletedIds = [];
+    const errors = [];
+    let entries = [];
+    try {
+      entries = fs.readdirSync(trashRoot, { withFileTypes: true });
+    } catch (err) {
+      if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
+        errors.push(makeError('IO_ERROR', `Failed to read trash directory: ${err.message}`, { path: trashRoot }));
+      }
+    }
+
+    for (const entry of entries) {
+      const id = entry.name;
+      if (!isValidTrashId(id)) continue;
+      const entryDir = path.join(trashRoot, id);
+      if (!isValidTrashSkillDir(entryDir)) continue;
+      try {
+        safeRemoveDirectory(entryDir);
+        removeTrashMetaBestEffort(library, id);
+        deletedIds.push(id);
+      } catch (err) {
+        errors.push(makeError('IO_ERROR', `Failed to permanently delete "${id}": ${err.message}`, { name: id, path: entryDir }));
+      }
+    }
+
+    // Clean up orphaned metadata sidecars if any remain
+    const metaDir = getTrashMetaDir(library);
+    try {
+      if (fs.existsSync(metaDir)) {
+        for (const f of fs.readdirSync(metaDir)) {
+          if (!f.endsWith('.json')) continue;
+          const id = f.slice(0, -5);
+          if (!fs.existsSync(path.join(trashRoot, id))) {
+            removeTrashMetaBestEffort(library, id);
+          }
+        }
+      }
+    } catch {
+      // ignore metadata cleanup errors
+    }
+
+    deletedIds.sort(cmpAscii);
+    const exitCode = errors.length === 0 ? EXIT_CODES.OK : deletedIds.length > 0 ? EXIT_CODES.PARTIAL : EXIT_CODES.FAILURE;
+    return {
+      exitCode,
+      payload: {
+        ok: errors.length === 0,
+        command: 'trash',
+        action: 'empty',
+        workspace,
+        library,
+        deletedCount: deletedIds.length,
+        deletedIds,
+        errors,
+      },
+    };
+  }
+
+  // restore or delete requires an exact trash entry id
+  if (args.length !== 2) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        id: args[1] || null,
+        errors: [makeError('USAGE_ERROR', `trash ${action} requires exactly one trash entry id`)],
+      },
+    };
+  }
+
+  const id = args[1];
+  if (!isValidTrashId(id)) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        id,
+        errors: [
+          makeError(
+            'INVALID_NAME',
+            `Invalid trash id "${id}": must match ${SKILL_NAME_RE} without path separators or ".."`,
+            { name: id }
+          ),
+        ],
+      },
+    };
+  }
+
+  const trashRoot = getTrashRoot(library);
+  const entryDir = path.join(trashRoot, id);
+  if (!isValidTrashSkillDir(entryDir)) {
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        id,
+        errors: [
+          makeError('TRASH_NOT_FOUND', `Trash entry "${id}" was not found`, { name: id, path: entryDir }),
+        ],
+      },
+    };
+  }
+
+  const sidecar = readTrashMeta(library, id);
+  const fallback = parseTrashIdFallback(id);
+  const targetName = sidecar && isValidSkillName(sidecar.name) ? sidecar.name : fallback.name;
+
+  if (action === 'delete') {
+    try {
+      safeRemoveDirectory(entryDir);
+      removeTrashMetaBestEffort(library, id);
+    } catch (err) {
+      return {
+        exitCode: EXIT_CODES.FAILURE,
+        payload: {
+          ok: false,
+          command: 'trash',
+          action: 'delete',
+          workspace,
+          library,
+          id,
+          name: isValidSkillName(targetName) ? targetName : null,
+          errors: [makeError('IO_ERROR', `Failed to permanently delete "${id}": ${err.message}`, { name: id, path: entryDir })],
+        },
+      };
+    }
+    return {
+      exitCode: EXIT_CODES.OK,
+      payload: {
+        ok: true,
+        command: 'trash',
+        action: 'delete',
+        workspace,
+        library,
+        id,
+        name: isValidSkillName(targetName) ? targetName : null,
+        errors: [],
+      },
+    };
+  }
+
+  // action === 'restore'
+  if (!isValidSkillName(targetName)) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: null,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [makeError('INVALID_NAME', `Cannot restore trash entry "${id}": invalid target skill name "${targetName}"`, { name: id })],
+      },
+    };
+  }
+
+  const skillsDir = getLibrarySkillsDir(library);
+  const destDir = getExpectedSkillDir(library, targetName);
+  const destExists = fs.existsSync(destDir);
+  if (destExists && !replace) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: targetName,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [
+          makeError(
+            'SKILL_EXISTS',
+            `Skill "${targetName}" already exists in library (pass --replace to overwrite)`,
+            { name: targetName, path: destDir }
+          ),
+        ],
+      },
+    };
+  }
+
+  let trashedPath = null;
+  let replacedTrashId = null;
+  try {
+    fs.mkdirSync(skillsDir, { recursive: true });
+    if (destExists) {
+      const ts = formatTimestamp();
+      const alloc = allocateTrashPath(library, targetName, ts, entryDir);
+      const existingMetaRes = readLibraryMeta(library);
+      const prevMeta =
+        existingMetaRes.ok &&
+        existingMetaRes.data.skills &&
+        Object.prototype.hasOwnProperty.call(existingMetaRes.data.skills, targetName)
+          ? existingMetaRes.data.skills[targetName]
+          : null;
+      renameSyncSafe(destDir, alloc.path);
+      trashedPath = canonicalPath(alloc.path);
+      replacedTrashId = alloc.id;
+      writeTrashMetaBestEffort(library, replacedTrashId, {
+        name: targetName,
+        trashedAt: new Date().toISOString(),
+        reason: 'replace',
+        meta: prevMeta,
+      });
+    }
+
+    try {
+      renameSyncSafe(entryDir, destDir);
+    } catch (renameErr) {
+      if (trashedPath && !fs.existsSync(destDir)) {
+        try {
+          renameSyncSafe(trashedPath, destDir);
+          if (replacedTrashId) removeTrashMetaBestEffort(library, replacedTrashId);
+        } catch {
+          // ignore rollback error
+        }
+      }
+      throw renameErr;
+    }
+  } catch (err) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: targetName,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [makeError('IO_ERROR', `Failed to restore "${targetName}": ${err.message}`, { name: targetName, path: destDir })],
+      },
+    };
+  }
+
+  removeTrashMetaBestEffort(library, id);
+
+  // Restore saved skill metadata (tags, source, etc.) if present in sidecar
+  const errors = [];
+  let restoredTags = [];
+  const savedMeta =
+    sidecar && sidecar.meta && typeof sidecar.meta === 'object' && !Array.isArray(sidecar.meta)
+      ? sidecar.meta
+      : null;
+
+  const metaRes = readLibraryMeta(library);
+  let latestMetaData = metaRes.ok ? metaRes.data : { version: META_VERSION, skills: {} };
+  if (savedMeta) {
+    if (metaRes.ok) {
+      const nextData = {
+        ...metaRes.data,
+        version: META_VERSION,
+        skills: {
+          ...metaRes.data.skills,
+          [targetName]: savedMeta,
+        },
+      };
+      try {
+        writeLibraryMeta(library, nextData);
+        latestMetaData = nextData;
+        restoredTags = getSkillTagsFromMeta(nextData, targetName);
+      } catch (err) {
+        errors.push(
+          makeError('IO_ERROR', `Restored "${targetName}" but failed updating meta.json: ${err.message}`, {
+            name: targetName,
+            path: getMetaPath(library),
+          })
+        );
+      }
+    } else if (metaRes.error) {
+      errors.push(
+        makeError('META_ERROR', `Restored "${targetName}" but could not restore saved tags because meta.json is unreadable: ${metaRes.error.message}`, {
+          name: targetName,
+          path: getMetaPath(library),
+        })
+      );
+    }
+  } else if (destExists && metaRes.ok) {
+    // Legacy trash item without sidecar replaced an existing skill: do not silently carry over
+    // the replaced skill's tags/source onto the restored legacy copy (the replaced copy's meta is preserved in its own trash sidecar).
+    if (metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, targetName)) {
+      const nextData = {
+        ...metaRes.data,
+        version: META_VERSION,
+        skills: { ...metaRes.data.skills },
+      };
+      delete nextData.skills[targetName];
+      try {
+        writeLibraryMeta(library, nextData);
+        latestMetaData = nextData;
+      } catch (err) {
+        errors.push(
+          makeError('IO_ERROR', `Restored "${targetName}" but failed clearing replaced metadata: ${err.message}`, {
+            name: targetName,
+            path: getMetaPath(library),
+          })
+        );
+      }
+    }
+    restoredTags = [];
+  } else if (metaRes.ok) {
+    restoredTags = getSkillTagsFromMeta(metaRes.data, targetName);
+  }
+
+  if (destExists) {
+    errors.push(...resyncReplacedSkill(library, home, targetName));
+  } else if (isSkillGlobal(latestMetaData, targetName)) {
+    const syncRes = syncGlobalSkills(library, home, latestMetaData);
+    errors.push(...syncRes.errors);
+  }
+
+  const exitCode = chooseExitCode(errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'trash',
+      action: 'restore',
+      workspace,
+      library,
+      id,
+      name: targetName,
+      replaced: destExists,
+      trashedPath,
+      tags: restoredTags,
+      errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Resync command (rebuild mirror copies after external library sync)
+// ---------------------------------------------------------------------------
+
+function cmdResync({ workspace, library, home, names }) {
+  const libSkills = readLibrarySkills(library);
+  const targets = names && names.length > 0 ? [...new Set(names)] : Array.from(libSkills.keys()).sort(cmpAscii);
+  const invalid = targets.filter((n) => !isValidSkillName(n));
+  if (invalid.length > 0) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'resync',
+        workspace,
+        library,
+        synced: [],
+        errors: invalid.map((n) => makeError('INVALID_NAME', `Invalid skill name "${n}"`, { name: n })),
+      },
+    };
+  }
+
+  const synced = [];
+  const errors = [];
+  for (const name of targets) {
+    if (!libSkills.has(name)) {
+      errors.push(makeError('SKILL_NOT_FOUND', `Skill "${name}" not found in library`, { name }));
+      continue;
+    }
+    const errs = resyncReplacedSkill(library, home, name);
+    errors.push(...errs);
+    synced.push(name);
+  }
+
+  const exitCode = chooseExitCode(errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'resync',
+      workspace,
+      library,
+      synced,
+      errors,
     },
   };
 }
@@ -5548,6 +6237,11 @@ function formatUsageText() {
     '  doctor [--fix]                                Check (and optionally fix) workspace & global links',
     '  tags <name> [--] [tag...]                     Set (or clear) tags for a library skill (auto-syncs global)',
     '  remove <name> [--dry-run]                     Disable across workspaces & global dirs and trash skill',
+    '  trash [list]                                  List skills currently in the library recycle bin',
+    '  trash restore [--replace] <id>                Restore a skill (and its tags) from the recycle bin',
+    '  trash delete <id>                             Permanently delete a skill from the recycle bin',
+    '  trash empty                                   Permanently delete all skills from the recycle bin',
+    '  resync [name...]                              Rebuild mirrors in registered workspaces & global dirs',
     '',
     'Global options:',
     '  --workspace <path>                            Target workspace directory (default: cwd)',
@@ -5693,6 +6387,28 @@ function formatHuman(payload) {
         lines.push(`  - [${w.action}] ${w.path}`);
       }
     }
+  } else if (cmd === 'trash') {
+    if (payload.action === 'list') {
+      if (!payload.items || payload.items.length === 0) {
+        lines.push('Trash is empty.');
+      } else {
+        lines.push(`Trash (${payload.items.length}):`);
+        for (const item of payload.items) {
+          const tagSummary = item.tags && item.tags.length > 0 ? ` [${item.tags.join(', ')}]` : '';
+          const conflictMark = item.existsInLibrary ? ' [exists in library]' : '';
+          lines.push(`  - ${item.id} (${item.name}, ${item.trashedAt})${tagSummary}${conflictMark}`);
+        }
+      }
+    } else if (payload.action === 'restore' && payload.ok) {
+      const rep = payload.replaced ? ' (replaced existing copy; previous copy moved to trash)' : '';
+      lines.push(`Restored "${payload.name}" from ${payload.id}${rep}`);
+    } else if (payload.action === 'delete' && payload.ok) {
+      lines.push(`Permanently deleted "${payload.id}" from trash.`);
+    } else if (payload.action === 'empty' && payload.ok) {
+      lines.push(`Emptied trash (${payload.deletedCount} item(s) permanently deleted).`);
+    }
+  } else if (cmd === 'resync') {
+    lines.push(`Resynced ${(payload.synced || []).length} skill(s).`);
   }
 
   if (payload.errors && payload.errors.length > 0) {
@@ -5805,13 +6521,13 @@ export function runCli(argv) {
       command: null,
       workspace: fallbackWorkspace,
       library,
-      errors: [makeError('USAGE_ERROR', 'Missing command. Expected one of: list, enable, disable, global, import, install, doctor, tags, remove')],
+      errors: [makeError('USAGE_ERROR', 'Missing command. Expected one of: list, enable, disable, global, import, install, doctor, tags, remove, trash, resync')],
     };
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
 
-  const validCommands = new Set(['list', 'enable', 'disable', 'global', 'import', 'install', 'doctor', 'tags', 'remove']);
+  const validCommands = new Set(['list', 'enable', 'disable', 'global', 'import', 'install', 'doctor', 'tags', 'remove', 'trash', 'resync']);
   if (!validCommands.has(opts.command)) {
     const payload = {
       ok: false,
@@ -5821,7 +6537,7 @@ export function runCli(argv) {
       errors: [
         makeError(
           'UNKNOWN_COMMAND',
-          `Unknown command "${opts.command}". Expected one of: list, enable, disable, global, import, install, doctor, tags, remove`
+          `Unknown command "${opts.command}". Expected one of: list, enable, disable, global, import, install, doctor, tags, remove, trash, resync`
         ),
       ],
     };
@@ -5832,14 +6548,14 @@ export function runCli(argv) {
   // Validate command-specific flags
   if (
     (opts.command !== 'import' && opts.name !== undefined) ||
-    (opts.command !== 'import' && opts.command !== 'install' && opts.replace)
+    (opts.command !== 'import' && opts.command !== 'install' && opts.command !== 'trash' && opts.replace)
   ) {
     const payload = {
       ok: false,
       command: opts.command,
       workspace: fallbackWorkspace,
       library,
-      errors: [makeError('USAGE_ERROR', '--name is only valid with import; --replace only with import and install')],
+      errors: [makeError('USAGE_ERROR', '--name is only valid with import; --replace only with import, install, and trash restore')],
     };
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
@@ -5942,10 +6658,15 @@ export function runCli(argv) {
     return EXIT_CODES.USAGE;
   }
 
-  // Resolve workspace (required for workspace commands; best-effort for import/tags/global)
+  // Resolve workspace (required for workspace commands; best-effort for import/tags/global/trash)
   let workspace;
   if (
-    (opts.command === 'import' || opts.command === 'install' || opts.command === 'tags' || opts.command === 'global') &&
+    (opts.command === 'import' ||
+      opts.command === 'install' ||
+      opts.command === 'tags' ||
+      opts.command === 'global' ||
+      opts.command === 'trash' ||
+      opts.command === 'resync') &&
     !opts.workspace
   ) {
     workspace = canonicalPath(process.cwd());
@@ -5999,6 +6720,21 @@ export function runCli(argv) {
         home,
         name: opts.positionals[0],
         dryRun: opts.dryRun,
+      });
+    } else if (opts.command === 'trash') {
+      result = cmdTrash({
+        workspace,
+        library,
+        home,
+        args: opts.positionals,
+        replace: opts.replace,
+      });
+    } else if (opts.command === 'resync') {
+      result = cmdResync({
+        workspace,
+        library,
+        home,
+        names: opts.positionals,
       });
     }
   } catch (err) {

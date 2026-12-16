@@ -617,6 +617,18 @@ test('skills.setGlobalCategory runs global set on|off with quoted spaces/CJK and
   assert.equal(badBool.error?.code, 'invalid_input')
   assert.equal(fake.calls.length, callsBeforeInvalid)
   assert.equal(host.calls.length, hostCallsBeforeInvalid)
+
+  // Stale workspaceId is refused before running destructive trash commands
+  const staleEmpty = await worker.request('skills.trashEmpty', { workspaceId: 'r::/srv/other-ws' })
+  assert.equal(staleEmpty.ok, false)
+  assert.equal(staleEmpty.error?.code, 'WORKSPACE_CHANGED')
+  const staleDelete = await worker.request('skills.trashDelete', {
+    id: 'alpha-20261216T083000Z',
+    workspaceId: 'r::/srv/other-ws'
+  })
+  assert.equal(staleDelete.ok, false)
+  assert.equal(staleDelete.error?.code, 'WORKSPACE_CHANGED')
+  assert.equal(fake.calls.length, callsBeforeInvalid)
 })
 
 test('skills.setAgents refuses when the focused workspace is not the one the panel listed', async () => {
@@ -634,4 +646,107 @@ test('skills.setAgents refuses when the focused workspace is not the one the pan
   const same = await worker.request('skills.setAgents', { name: 'alpha', agents: ['claude'], workspaceId: ID })
   assert.equal(same.error?.code === 'WORKSPACE_CHANGED', false)
   assert.equal(fake.commands.length, 1)
+})
+
+test('skills.trashList / trashRestore / trashDelete / trashEmpty send expected commands and validate trash ids', async () => {
+  const replies = [
+    { ok: true, command: 'trash', action: 'list', workspace: PATH, library: '/lib', items: [], errors: [] },
+    {
+      ok: true,
+      command: 'trash',
+      action: 'restore',
+      workspace: PATH,
+      library: '/lib',
+      id: 'alpha-20261216T083000Z',
+      name: 'alpha',
+      replaced: false,
+      trashedPath: null,
+      tags: [],
+      errors: []
+    },
+    {
+      ok: true,
+      command: 'trash',
+      action: 'restore',
+      workspace: PATH,
+      library: '/lib',
+      id: 'alpha-20261216T083000Z',
+      name: 'alpha',
+      replaced: true,
+      trashedPath: '/lib/.trash/alpha-20261216T083100Z',
+      tags: [],
+      errors: []
+    },
+    {
+      ok: true,
+      command: 'trash',
+      action: 'delete',
+      workspace: PATH,
+      library: '/lib',
+      id: 'alpha-20261216T083000Z',
+      name: 'alpha',
+      errors: []
+    },
+    {
+      ok: true,
+      command: 'trash',
+      action: 'empty',
+      workspace: PATH,
+      library: '/lib',
+      deletedCount: 2,
+      deletedIds: ['a-1', 'b-2'],
+      errors: []
+    }
+  ]
+  let idx = 0
+  const { fake, host, worker } = await start({
+    script: ({ command, nonce }) => {
+      const payload = replies[idx++]
+      return [{ tail: [`$ ${command}`, ...frameLines(nonce, payload, 0), sentinel(nonce, 0)] }]
+    }
+  })
+
+  const listed = await worker.request('skills.trashList', undefined)
+  assert.equal(listed.ok, true)
+  assert.match(fake.commands[0], / trash list --workspace /)
+
+  const restored = await worker.request('skills.trashRestore', { id: 'alpha-20261216T083000Z' })
+  assert.equal(restored.ok, true)
+  assert.match(fake.commands[1], / trash restore --workspace /)
+  assert.doesNotMatch(fake.commands[1], /--replace/)
+  assert.match(fake.commands[1], / -- 'alpha-20261216T083000Z'; printf /)
+
+  const replaced = await worker.request('skills.trashRestore', { id: 'alpha-20261216T083000Z', replace: true })
+  assert.equal(replaced.ok, true)
+  assert.match(fake.commands[2], / trash restore --replace --workspace /)
+
+  const deleted = await worker.request('skills.trashDelete', { id: 'alpha-20261216T083000Z' })
+  assert.equal(deleted.ok, true)
+  assert.match(fake.commands[3], / trash delete --workspace /)
+  assert.match(fake.commands[3], / -- 'alpha-20261216T083000Z'; printf /)
+
+  const emptied = await worker.request('skills.trashEmpty', undefined)
+  assert.equal(emptied.ok, true)
+  assert.match(fake.commands[4], / trash empty --workspace /)
+
+  const callsBeforeInvalid = fake.calls.length
+  const hostCallsBeforeInvalid = host.calls.length
+  for (const badId of ['', '../skills', 'a/b', '.meta']) {
+    const res = await worker.request('skills.trashDelete', { id: badId })
+    assert.equal(res.error?.code, 'invalid_name', JSON.stringify(badId))
+  }
+  assert.equal(fake.calls.length, callsBeforeInvalid)
+  assert.equal(host.calls.length, hostCallsBeforeInvalid)
+
+  // Stale workspaceId is refused before running destructive trash commands
+  const staleEmpty = await worker.request('skills.trashEmpty', { workspaceId: 'r::/srv/other-ws' })
+  assert.equal(staleEmpty.ok, false)
+  assert.equal(staleEmpty.error?.code, 'WORKSPACE_CHANGED')
+  const staleDelete = await worker.request('skills.trashDelete', {
+    id: 'alpha-20261216T083000Z',
+    workspaceId: 'r::/srv/other-ws'
+  })
+  assert.equal(staleDelete.ok, false)
+  assert.equal(staleDelete.error?.code, 'WORKSPACE_CHANGED')
+  assert.equal(fake.calls.length, callsBeforeInvalid)
 })

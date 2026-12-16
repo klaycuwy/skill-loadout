@@ -13,9 +13,19 @@ import {
   type SkillsResponse,
   type TargetInfo,
   type ToggleResult,
+  type TrashDeleteResult,
+  type TrashEmptyResult,
+  type TrashListResult,
+  type TrashRestoreResult,
   type UpdateResult
 } from '../protocol'
-import { computeNextAgents, formatInstallDone } from './messages'
+import {
+  computeNextAgents,
+  formatInstallDone,
+  formatTrashDeletedNotice,
+  formatTrashEmptiedNotice,
+  formatTrashRestoredNotice
+} from './messages'
 import {
   applyDisableMissingSuccess,
   applySetAgentsSuccess,
@@ -331,6 +341,8 @@ export class PanelController {
       expandedSkills: [],
       pendingDelete: null,
       pendingGlobalConfirm: null,
+      trash: null,
+      trashNotice: null,
       stickySections: {}
     })
     void this.refreshList({ restart: true, background: true })
@@ -478,7 +490,7 @@ export class PanelController {
       response.error?.code === 'WORKSPACE_CHANGED' ||
       (response.target != null && response.target.workspaceId !== this.listWorkspaceId)
     if (!changed) return false
-    this.patchState({ pendingAction: null })
+    this.patchState({ pendingAction: null, trash: null })
     await this.refreshList()
     if (!this.signal.aborted && !this.disposed && response.error?.code === 'WORKSPACE_CHANGED') {
       this.patchState({ error: response.error })
@@ -980,6 +992,10 @@ export class PanelController {
       this.patchState({ pendingDelete: null })
       await this.fetchList()
       if (this.signal.aborted || this.disposed) return
+      if (this.state.trash !== null) {
+        const recovered = await this.fetchTrashList()
+        if (recovered || this.signal.aborted || this.disposed) return
+      }
     } else {
       this.patchState({
         pendingDelete: null,
@@ -995,7 +1011,8 @@ export class PanelController {
     if (this.state.install !== null) return
     this.patchState({
       install: { url: '', scan: null, selected: [], error: null },
-      installNotice: null
+      installNotice: null,
+      trash: null
     })
   }
 
@@ -1105,6 +1122,280 @@ export class PanelController {
         }
       })
     }
+    this.patchState({ pendingAction: null })
+    this.drainQueuedRefresh()
+  }
+
+  private updateCachedTrashCountForLibrary(library: string, trashCount: number): void {
+    let changed = false
+    for (const [id, cached] of this.listCache.entries()) {
+      if (cached.library === library && cached.trashCount !== trashCount) {
+        this.listCache.set(id, { ...cached, trashCount })
+        changed = true
+      }
+    }
+    if (changed) {
+      const entries = [...this.listCache.entries()]
+      void this.bridge.storage?.set(LIST_CACHE_STORAGE_KEY, { entries }).catch(() => undefined)
+    }
+  }
+
+  private async fetchTrashList(): Promise<boolean> {
+    let response: SkillsResponse<TrashListResult>
+    try {
+      response = (await this.bridge.plugin.request('skills.trashList', this.workspaceGuard(), {
+        signal: this.signal,
+        timeoutMs: 60_000
+      })) as SkillsResponse<TrashListResult>
+    } catch (err) {
+      response = failure<TrashListResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return false
+    if (await this.recoverFromWorkspaceChange(response)) return true
+
+    if (response.target !== undefined) {
+      this.patchState({ target: response.target })
+    }
+    const current = this.state.trash
+    if (!current) return false
+
+    if (response.ok && response.result) {
+      const items = response.result.items ?? []
+      const nextList = this.state.list
+        ? { ...this.state.list, trashCount: items.length }
+        : this.state.list
+      if (nextList) {
+        this.rememberList(this.listWorkspaceId, nextList)
+        this.updateCachedTrashCountForLibrary(nextList.library, items.length)
+      }
+      this.patchState({
+        list: nextList,
+        trash: { items, error: null, confirm: null }
+      })
+    } else {
+      this.patchState({
+        trash: {
+          ...current,
+          error: response.error ?? { code: 'request_failed', message: '无法读取回收站列表。' },
+          confirm: null
+        }
+      })
+    }
+    return false
+  }
+
+  async openTrash(): Promise<void> {
+    if (isPanelBusy(this.state)) return
+    this.patchState({
+      install: null,
+      pendingDelete: null,
+      categoryMenu: null,
+      trashNotice: null,
+      trash: { items: this.state.trash?.items ?? null, error: null, confirm: null },
+      pendingAction: { kind: 'trashList' }
+    })
+    const recovered = await this.fetchTrashList()
+    if (recovered || this.signal.aborted || this.disposed) return
+    this.patchState({ pendingAction: null })
+    this.drainQueuedRefresh()
+  }
+
+  closeTrash(): void {
+    const kind = this.state.pendingAction?.kind
+    if (kind === 'trashList' || kind === 'trashRestore' || kind === 'trashDelete' || kind === 'trashEmpty') {
+      return
+    }
+    if (this.state.trash !== null) this.patchState({ trash: null })
+  }
+
+  cancelTrashConfirm(): void {
+    if (this.state.trash?.confirm) {
+      this.patchState({ trash: { ...this.state.trash, confirm: null } })
+    }
+  }
+
+  dismissTrashNotice(): void {
+    if (this.state.trashNotice !== null) this.patchState({ trashNotice: null })
+  }
+
+  async requestTrashRestore(id: string): Promise<void> {
+    if (isPanelBusy(this.state)) return
+    const item = this.state.trash?.items?.find((i) => i.id === id)
+    if (!item || !this.state.trash) return
+    if (item.existsInLibrary) {
+      this.patchState({
+        trash: { ...this.state.trash, error: null, confirm: { kind: 'restoreReplace', id: item.id, name: item.name } }
+      })
+      return
+    }
+    await this.restoreFromTrash(id, false)
+  }
+
+  async restoreFromTrash(id: string, replace: boolean): Promise<void> {
+    if (isPanelBusy(this.state) || !this.state.trash) return
+    const item = this.state.trash.items?.find((i) => i.id === id)
+    this.patchState({
+      pendingAction: { kind: 'trashRestore', id },
+      trash: { ...this.state.trash, error: null, confirm: null },
+      trashNotice: null
+    })
+
+    let response: SkillsResponse<TrashRestoreResult>
+    try {
+      response = (await this.bridge.plugin.request(
+        'skills.trashRestore',
+        { id, ...(replace ? { replace: true } : {}), ...this.workspaceGuard() },
+        { signal: this.signal, timeoutMs: 60_000 }
+      )) as SkillsResponse<TrashRestoreResult>
+    } catch (err) {
+      response = failure<TrashRestoreResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(response)) return
+
+    if (response.target !== undefined) {
+      this.patchState({ target: response.target })
+    }
+
+    if (response.ok && response.result) {
+      const restoredName = response.result.name ?? id
+      this.patchState({
+        trashNotice: formatTrashRestoredNotice(restoredName, response.result.replaced)
+      })
+      await this.fetchList()
+      if (this.signal.aborted || this.disposed) return
+      const recovered = await this.fetchTrashList()
+      if (recovered || this.signal.aborted || this.disposed) return
+    } else if (!replace && response.error?.code === 'SKILL_EXISTS' && this.state.trash) {
+      // Cached existsInLibrary was stale (another skill of the same name was created meanwhile):
+      // switch straight into the overwrite confirmation prompt.
+      const conflictName = response.result?.name ?? item?.name ?? id
+      const nextItems = this.state.trash.items
+        ? this.state.trash.items.map((entry) =>
+            entry.id === id ? { ...entry, existsInLibrary: true } : entry
+          )
+        : this.state.trash.items
+      this.patchState({
+        trash: {
+          items: nextItems,
+          error: null,
+          confirm: { kind: 'restoreReplace', id, name: conflictName }
+        }
+      })
+    } else if (this.state.trash) {
+      this.patchState({
+        trash: {
+          ...this.state.trash,
+          error: response.error ?? { code: 'request_failed', message: '还原失败。' },
+          confirm: null
+        }
+      })
+    }
+
+    this.patchState({ pendingAction: null })
+    this.drainQueuedRefresh()
+  }
+
+  requestTrashDelete(id: string): void {
+    if (isPanelBusy(this.state) || !this.state.trash) return
+    const item = this.state.trash.items?.find((i) => i.id === id)
+    if (!item) return
+    this.patchState({
+      trash: { ...this.state.trash, error: null, confirm: { kind: 'delete', id: item.id, name: item.name } }
+    })
+  }
+
+  async confirmTrashDelete(id: string): Promise<void> {
+    if (isPanelBusy(this.state) || !this.state.trash) return
+    const item = this.state.trash.items?.find((i) => i.id === id)
+    this.patchState({
+      pendingAction: { kind: 'trashDelete', id },
+      trash: { ...this.state.trash, error: null, confirm: null },
+      trashNotice: null
+    })
+
+    let response: SkillsResponse<TrashDeleteResult>
+    try {
+      response = (await this.bridge.plugin.request(
+        'skills.trashDelete',
+        { id, ...this.workspaceGuard() },
+        { signal: this.signal, timeoutMs: 60_000 }
+      )) as SkillsResponse<TrashDeleteResult>
+    } catch (err) {
+      response = failure<TrashDeleteResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(response)) return
+
+    if (response.target !== undefined) {
+      this.patchState({ target: response.target })
+    }
+
+    if (response.ok) {
+      const deletedName = response.result?.name ?? item?.name ?? id
+      this.patchState({ trashNotice: formatTrashDeletedNotice(deletedName) })
+      const recovered = await this.fetchTrashList()
+      if (recovered || this.signal.aborted || this.disposed) return
+    } else if (this.state.trash) {
+      this.patchState({
+        trash: {
+          ...this.state.trash,
+          error: response.error ?? { code: 'request_failed', message: '永久删除失败。' },
+          confirm: null
+        }
+      })
+    }
+
+    this.patchState({ pendingAction: null })
+    this.drainQueuedRefresh()
+  }
+
+  requestTrashEmpty(): void {
+    if (isPanelBusy(this.state) || !this.state.trash) return
+    if (!this.state.trash.items || this.state.trash.items.length === 0) return
+    this.patchState({
+      trash: { ...this.state.trash, error: null, confirm: { kind: 'empty' } }
+    })
+  }
+
+  async confirmTrashEmpty(): Promise<void> {
+    if (isPanelBusy(this.state) || !this.state.trash) return
+    this.patchState({
+      pendingAction: { kind: 'trashEmpty' },
+      trash: { ...this.state.trash, error: null, confirm: null },
+      trashNotice: null
+    })
+
+    let response: SkillsResponse<TrashEmptyResult>
+    try {
+      response = (await this.bridge.plugin.request('skills.trashEmpty', this.workspaceGuard(), {
+        signal: this.signal,
+        timeoutMs: 60_000
+      })) as SkillsResponse<TrashEmptyResult>
+    } catch (err) {
+      response = failure<TrashEmptyResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(response)) return
+
+    if (response.target !== undefined) {
+      this.patchState({ target: response.target })
+    }
+
+    if (response.ok && response.result) {
+      this.patchState({ trashNotice: formatTrashEmptiedNotice(response.result.deletedCount) })
+      const recovered = await this.fetchTrashList()
+      if (recovered || this.signal.aborted || this.disposed) return
+    } else if (this.state.trash) {
+      this.patchState({
+        trash: {
+          ...this.state.trash,
+          error: response.error ?? { code: 'request_failed', message: '清空回收站失败。' },
+          confirm: null
+        }
+      })
+    }
+
     this.patchState({ pendingAction: null })
     this.drainQueuedRefresh()
   }

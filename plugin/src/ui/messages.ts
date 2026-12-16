@@ -29,6 +29,32 @@ export const CODEBUDDY_CURRENT_SESSION_HINT =
 
 export const INSTALL_URL_PLACEHOLDER = 'GitHub 链接：仓库或其中的文件夹'
 export const INSTALL_TOOLTIP = '从 GitHub 安装'
+export const TRASH_TOOLTIP = '回收站'
+
+export function formatTrashButtonTooltip(count: number): string {
+  return count > 0 ? `回收站（${count} 个已删除）` : '回收站（空）'
+}
+
+export function formatTrashedAt(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+export function formatTrashRestoredNotice(name: string, replaced: boolean): string {
+  return replaced
+    ? `已从回收站覆盖还原「${name}」（原库中版本已移入回收站）。`
+    : `已从回收站还原「${name}」。`
+}
+
+export function formatTrashDeletedNotice(name: string): string {
+  return `已永久删除「${name}」。`
+}
+
+export function formatTrashEmptiedNotice(count: number): string {
+  return `已清空回收站，永久删除 ${count} 个 Skill。`
+}
 
 /** Why a skill found in a repository cannot be installed. */
 export function formatInstallProblem(code: string): string {
@@ -466,6 +492,18 @@ export function formatSkillError(error: SkillError): FormattedError {
       return {
         title: '该 Skill 属于全局分类',
         message: '全局分类里的 Skill 已自动安装到所有项目和所有 Agent，不能在单个项目里单独开关。',
+        showDetails: false
+      }
+    case 'TRASH_NOT_FOUND':
+      return {
+        title: '回收站中已找不到该记录',
+        message: '该 Skill 可能已被还原或永久删除，请刷新回收站列表。',
+        showDetails: false
+      }
+    case 'SKILL_EXISTS':
+      return {
+        title: '库中已存在同名 Skill',
+        message: '目标名称已在 Skill 库中存在，请选择「覆盖还原」或先处理库中的同名 Skill。',
         showDetails: false
       }
     case 'invalid_agent':

@@ -535,6 +535,197 @@ button:focus-visible, input:focus-visible {
   color: var(--orca-primary);
 }
 
+.icon-btn--badge-host {
+  position: relative;
+}
+
+.icon-btn-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--orca-primary);
+  color: var(--orca-primary-foreground);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 14px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--orca-background);
+}
+
+/* Trash drawer */
+.trash-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--ss-radius);
+  border: 1px solid var(--orca-border);
+  background: var(--orca-card);
+}
+
+.trash-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trash-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--orca-foreground);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.trash-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--orca-muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.trash-empty-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--orca-border);
+  border-radius: var(--ss-radius-sm);
+  background: transparent;
+  color: var(--orca-muted-foreground);
+  font-size: 11px;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.trash-empty-btn:hover:not(:disabled) {
+  background: var(--ss-danger-bg);
+  border-color: var(--ss-danger-border);
+  color: var(--ss-danger);
+}
+
+.trash-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px;
+  font-size: 12px;
+  color: var(--orca-muted-foreground);
+}
+
+.trash-empty-hint {
+  margin: 0;
+  padding: 4px 2px;
+  font-size: 12px;
+  color: var(--orca-muted-foreground);
+  line-height: 1.5;
+}
+
+.trash-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid var(--orca-border);
+  border-radius: var(--ss-radius-sm);
+}
+
+.trash-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+}
+
+.trash-item + .trash-item {
+  border-top: 1px solid var(--orca-border);
+}
+
+.trash-item-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trash-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.trash-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.trash-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--orca-foreground);
+  word-break: break-all;
+}
+
+.trash-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.trash-tags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.trash-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--ss-hover);
+  color: var(--orca-muted-foreground);
+  font-size: 10.5px;
+}
+
+.trash-desc {
+  font-size: 11.5px;
+  color: var(--orca-muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trash-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.trash-inline-confirm {
+  margin-top: 2px;
+}
+
 /* Install from GitHub */
 .install-box {
   display: flex;
