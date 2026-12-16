@@ -226,8 +226,65 @@ export function pathsEqual(a, b, platform = process.platform) {
  * Resolve a path to its canonical form by calling realpathSync on the deepest
  * existing ancestor and joining the remaining segments.
  */
+/**
+ * While a read-only command runs, the same paths are resolved over and over (each library
+ * skill once per target folder). Each realpath is several system calls, and slow on Windows,
+ * so `withCanonicalCache` remembers the answers for the duration of one such command.
+ */
+let canonicalCache = null;
+
+export function withCanonicalCache(fn) {
+  const outer = canonicalCache;
+  const outerDirs = dirNamesCache;
+  canonicalCache = outer || new Map();
+  dirNamesCache = outerDirs || new Map();
+  try {
+    return fn();
+  } finally {
+    canonicalCache = outer;
+    dirNamesCache = outerDirs;
+  }
+}
+
 export function canonicalPath(inputPath) {
   const abs = path.resolve(expandHome(inputPath));
+  if (canonicalCache) {
+    const hit = canonicalCache.get(abs);
+    if (hit !== undefined) return hit;
+    const resolved = canonicalPathUncached(abs);
+    canonicalCache.set(abs, resolved);
+    return resolved;
+  }
+  return canonicalPathUncached(abs);
+}
+
+/** Per-command memo of each target folder's entry names (null: the folder cannot be read). */
+let dirNamesCache = null;
+
+/**
+ * True when `entryPath` is certainly absent: its folder, listed once per cached command, has no
+ * such name. Outside a cached command, or when unsure, false (the caller then lstats as usual).
+ */
+function knownMissing(entryPath) {
+  if (!canonicalCache) return false;
+  if (!dirNamesCache) dirNamesCache = new Map();
+  const dir = path.dirname(entryPath);
+  let names = dirNamesCache.get(dir);
+  if (names === undefined) {
+    try {
+      names = new Set(fs.readdirSync(dir).map((n) => (IS_WINDOWS ? n.toLowerCase() : n)));
+    } catch (err) {
+      // A folder that does not exist holds nothing; any other failure: do not guess.
+      names = err && err.code === 'ENOENT' ? new Set() : null;
+    }
+    dirNamesCache.set(dir, names);
+  }
+  if (names === null) return false;
+  const base = path.basename(entryPath);
+  return !names.has(IS_WINDOWS ? base.toLowerCase() : base);
+}
+
+function canonicalPathUncached(abs) {
   try {
     return realpathSyncNative(abs);
   } catch {
@@ -988,18 +1045,12 @@ function countRegularFiles(dirPath) {
     } catch {
       return;
     }
+    // The dirent already knows its type: no stat per file (slow on Windows).
     for (const d of dirents) {
-      const fullPath = path.join(curDir, d.name);
-      let lst;
-      try {
-        lst = fs.lstatSync(fullPath);
-      } catch {
-        continue;
-      }
-      if (lst.isSymbolicLink()) continue;
-      if (lst.isDirectory()) {
-        walk(fullPath);
-      } else if (lst.isFile()) {
+      if (d.isSymbolicLink()) continue;
+      if (d.isDirectory()) {
+        walk(path.join(curDir, d.name));
+      } else if (d.isFile()) {
         count++;
       }
     }
@@ -1506,8 +1557,10 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
 
 function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
   const linkPath = path.join(workspace, targetDir, skillName);
+  if (knownMissing(linkPath)) {
+    return { status: 'missing', owned: false, mode: 'symlink', path: linkPath };
+  }
   const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, skillName));
-
   let lstat;
   try {
     lstat = fs.lstatSync(linkPath);
@@ -1617,8 +1670,10 @@ function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
 
 function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
   const linkPath = path.join(workspace, targetDir, skillName);
+  if (knownMissing(linkPath)) {
+    return { status: 'missing', owned: false, mode: 'mirror', path: linkPath };
+  }
   const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, skillName));
-
   let lstat;
   try {
     lstat = fs.lstatSync(linkPath);
@@ -5660,22 +5715,50 @@ export function encodeFramedOutput(payload, nonce, exitCode, gzip = false) {
   return [`ORCA-SKILL-BEGIN ${nonce}`, ...chunks, `ORCA-SKILL-END ${nonce} ${exitCode}`].join('\n') + '\n';
 }
 
+// While `runCliCaptured` runs, output goes to a buffer instead of the process streams.
+let outputSink = null;
+
+function writeStdout(text) {
+  if (outputSink) outputSink.stdout += text;
+  else process.stdout.write(text);
+}
+
+function writeStderr(text) {
+  if (outputSink) outputSink.stderr += text;
+  else process.stderr.write(text);
+}
+
+/**
+ * Runs the CLI inside the calling process and returns what it would have printed. The Loadout
+ * worker uses it for quick commands, so a refresh costs no new Node process (slow on Windows).
+ */
+export function runCliCaptured(argv) {
+  const outer = outputSink;
+  outputSink = { stdout: '', stderr: '' };
+  try {
+    const exitCode = runCli(argv);
+    return { exitCode, stdout: outputSink.stdout, stderr: outputSink.stderr };
+  } finally {
+    outputSink = outer;
+  }
+}
+
 function emitOutput(opts, payload, exitCode) {
   if (opts.frame !== null) {
     // Single write to stdout; nothing on stderr so PTY stream stays intact
-    process.stdout.write(encodeFramedOutput(payload, opts.frame, exitCode, opts.gzip));
+    writeStdout(encodeFramedOutput(payload, opts.frame, exitCode, opts.gzip));
     return;
   }
   if (opts.json) {
-    process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+    writeStdout(JSON.stringify(payload, null, 2) + '\n');
     return;
   }
   const text = formatHuman(payload);
   if (text.length > 0) {
     if (exitCode === EXIT_CODES.OK || exitCode === EXIT_CODES.PARTIAL) {
-      process.stdout.write(text + '\n');
+      writeStdout(text + '\n');
     } else {
-      process.stderr.write(text + '\n');
+      writeStderr(text + '\n');
     }
   }
 }
@@ -5690,11 +5773,11 @@ export function runCli(argv) {
   const home = resolveHomeDir();
 
   if (opts.help && opts.frame === null && !opts.json) {
-    process.stdout.write(formatUsageText() + '\n');
+    writeStdout(formatUsageText() + '\n');
     return EXIT_CODES.OK;
   }
   if (opts.version && opts.frame === null && !opts.json) {
-    process.stdout.write(`${CLI_VERSION}\n`);
+    writeStdout(`${CLI_VERSION}\n`);
     return EXIT_CODES.OK;
   }
 
@@ -5714,7 +5797,7 @@ export function runCli(argv) {
 
   if (!opts.command) {
     if (!opts.json && opts.frame === null) {
-      process.stdout.write(formatUsageText() + '\n');
+      writeStdout(formatUsageText() + '\n');
       return EXIT_CODES.USAGE;
     }
     const payload = {
@@ -5885,7 +5968,7 @@ export function runCli(argv) {
   let result;
   try {
     if (opts.command === 'list') {
-      result = cmdList({ workspace, library, home });
+      result = withCanonicalCache(() => cmdList({ workspace, library, home }));
     } else if (opts.command === 'enable') {
       result = cmdEnable({ workspace, library, names: opts.positionals, agents: opts.agents });
     } else if (opts.command === 'disable') {

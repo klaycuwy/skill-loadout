@@ -221,3 +221,47 @@ test('runLocalSkillCommand executes the real cli/orca-skill.mjs end-to-end (incl
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('quick commands run in-process and answer exactly as a separate Node process does', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'loadout-inproc-'))
+  const savedHome = process.env.ORCA_SKILL_HOME
+  try {
+    const library = join(root, 'library')
+    const home = join(root, 'home')
+    const workspace = join(root, 'workspace')
+    for (const name of ['alpha', 'beta']) {
+      mkdirSync(join(library, 'skills', name), { recursive: true })
+      writeFileSync(join(library, 'skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: d\n---\n`, 'utf8')
+    }
+    mkdirSync(home, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    process.env.ORCA_SKILL_HOME = home
+
+    const repoRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)))
+    const cliScript = join(repoRoot, 'cli', 'orca-skill.mjs')
+    const logs: string[] = []
+    const run = (command: Parameters<typeof runLocalSkillCommand>[1], inProcess?: boolean) =>
+      runLocalSkillCommand({ path: workspace }, command, {
+        timeoutMs: 15_000,
+        libraryPath: library,
+        inProcess,
+        log: (m) => logs.push(m),
+        resolveCliOptions: { localCliPath: cliScript }
+      })
+
+    const enabled = await run({ subcommand: 'enable', names: ['alpha'], agents: ['claude'] })
+    assert.equal(enabled.ok, true)
+    const fast = await run({ subcommand: 'list' })
+    const slow = await run({ subcommand: 'list' }, false)
+    assert.deepEqual(fast, slow)
+    const skills = (fast as { skills?: { name: string; enabled: boolean }[] }).skills ?? []
+    assert.deepEqual(skills.map((s) => [s.name, s.enabled]), [['alpha', true], ['beta', false]])
+    assert.match(logs[0], /enable \(in-process\)/)
+    assert.match(logs[1], /list \(in-process\)/)
+    assert.match(logs[2], /list \(node\)/)
+  } finally {
+    if (savedHome === undefined) delete process.env.ORCA_SKILL_HOME
+    else process.env.ORCA_SKILL_HOME = savedHome
+    rmSync(root, { recursive: true, force: true })
+  }
+})

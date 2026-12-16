@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process'
 import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { cancelledError, errorMessageOf, SkillSyncError } from './errors'
 import type { CliRunOptions, CliRunOutcome } from './orcaCli'
 import type { OrcaSkillResult, TargetInfo } from './protocol'
@@ -48,6 +49,57 @@ export type LocalSkillRunOptions = {
   resolveNodeOptions?: ResolveNodeOptions
   /** Custom runner injected by tests. */
   runner?: LocalProcessRunner
+  /** False forces a separate Node process even for quick commands. */
+  inProcess?: boolean
+}
+
+/**
+ * Quick commands run inside this worker: starting Node and compiling the CLI for each refresh
+ * costs about a second on Windows. Downloads and imports can take long and would block the
+ * worker, so they still get their own process.
+ */
+const IN_PROCESS_COMMANDS = new Set<SkillCommand['subcommand']>([
+  'list',
+  'enable',
+  'disable',
+  'tags',
+  'global',
+  'doctor',
+  'remove'
+])
+
+type CapturedRun = { exitCode: number; stdout: string; stderr: string }
+type CliModule = { runCliCaptured?: (argv: string[]) => CapturedRun }
+
+/** The loaded CLI, keyed by its path; reloaded when the file changes (after an update). */
+const cliModules = new Map<string, { mtimeMs: number; module: CliModule }>()
+
+async function loadCliModule(scriptPath: string): Promise<CliModule | null> {
+  // Only an .mjs file is sure to load as an ES module.
+  if (!scriptPath.toLowerCase().endsWith('.mjs')) return null
+  const mtimeMs = statSync(scriptPath).mtimeMs
+  const cached = cliModules.get(scriptPath)
+  if (cached && cached.mtimeMs === mtimeMs) return cached.module
+  const module = (await import(`${pathToFileURL(scriptPath).href}?v=${mtimeMs}`)) as CliModule
+  cliModules.set(scriptPath, { mtimeMs, module })
+  return module
+}
+
+/** Runs the command in this process, or null when the CLI cannot be loaded that way. */
+async function runInProcess(scriptPath: string, argv: readonly string[]): Promise<CapturedRun | null> {
+  let module: CliModule | null
+  try {
+    module = await loadCliModule(scriptPath)
+  } catch {
+    return null
+  }
+  if (typeof module?.runCliCaptured !== 'function') return null
+  try {
+    return module.runCliCaptured([...argv])
+  } catch {
+    // Let a separate process run it and report the failure with its output.
+    return null
+  }
 }
 
 function envValue(
@@ -324,18 +376,28 @@ export async function runLocalSkillCommand(
 
   return queue(async () => {
     const scriptPath = options.runner ? 'orca-skill.mjs' : resolveLocalCliScript(options.resolveCliOptions)
-    const runner =
-      options.runner ??
-      createLocalProcessRunner(
-        resolveNodeExecutable(options.resolveNodeOptions),
-        options.resolveNodeOptions?.env
-      )
     const startedAt = Date.now()
-    const outcome = await runner(scriptPath, argv, {
-      timeoutMs: options.timeoutMs,
-      signal: options.signal
-    })
-    options.log?.(`local orca-skill ${command.subcommand}: ${Date.now() - startedAt} ms`)
+    // A custom runner or environment (tests) needs its own process.
+    const inProcess =
+      options.inProcess !== false &&
+      !options.runner &&
+      options.resolveNodeOptions?.env === undefined &&
+      IN_PROCESS_COMMANDS.has(command.subcommand)
+    let outcome: CliRunOutcome | null = inProcess ? await runInProcess(scriptPath, argv) : null
+    const how = outcome ? 'in-process' : 'node'
+    if (!outcome) {
+      const runner =
+        options.runner ??
+        createLocalProcessRunner(
+          resolveNodeExecutable(options.resolveNodeOptions),
+          options.resolveNodeOptions?.env
+        )
+      outcome = await runner(scriptPath, argv, {
+        timeoutMs: options.timeoutMs,
+        signal: options.signal
+      })
+    }
+    options.log?.(`local orca-skill ${command.subcommand} (${how}): ${Date.now() - startedAt} ms`)
 
     const payload = parseLocalResult(outcome.stdout)
     if (payload) return payload
