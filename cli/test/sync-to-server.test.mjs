@@ -2,9 +2,19 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { cleanupDir, createSkillDir, makeTempRoot } from './helpers.mjs';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { cleanupDir, createSkillDir, makeTempRoot, runCliProc } from './helpers.mjs';
 import { buildRemoteMergeScript, stageLocalLibrary } from '../../scripts/sync-to-server.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const SYNC_TO_SCRIPT = path.join(REPO_ROOT, 'scripts', 'sync-to-server.mjs');
+const CLI_SCRIPT = path.join(REPO_ROOT, 'cli', 'orca-skill.mjs');
+const INSTALL_LOCAL_PS1 = path.join(REPO_ROOT, 'scripts', 'install-local.ps1');
+
+function writeExecutable(filePath, content) {
+  fs.writeFileSync(filePath, content, { mode: 0o755 });
+}
 
 function runRemoteMergeLocally(archivePath, targetLib, opts) {
   const res = spawnSync(
@@ -165,5 +175,351 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
     } finally {
       cleanupDir(root);
     }
+  });
+
+  test('C-1, C-2, C-7, C-8: overwrite prints trash path; rejects bad server & uses --; tar/scp use relative cwd; --identity expands ~\\; ssh stderr forwards live; resync failure warns', () => {
+    const root = makeTempRoot('orca-skill-push-e2e-');
+    try {
+      const fakeBin = path.join(root, 'fake-bin');
+      const localLib = path.join(root, 'local-lib');
+      const serverHome = path.join(root, 'server-home');
+      const serverLib = path.join(serverHome, '.orca-skill-library');
+      const localHome = path.join(root, 'local-home');
+      const serverWs = path.join(root, 'server-ws');
+      const tarLog = path.join(root, 'tar-call.json');
+      const scpLog = path.join(root, 'scp-call.json');
+      const sshLog = path.join(root, 'ssh-call.json');
+
+      fs.mkdirSync(fakeBin, { recursive: true });
+      fs.mkdirSync(path.join(localLib, 'skills'), { recursive: true });
+      fs.mkdirSync(path.join(serverLib, 'skills'), { recursive: true });
+      fs.mkdirSync(path.join(serverLib, 'bin'), { recursive: true });
+      fs.mkdirSync(localHome, { recursive: true });
+      fs.mkdirSync(serverWs, { recursive: true });
+
+      // Install server CLI so remote resync runs and reports mirror conflict
+      fs.copyFileSync(CLI_SCRIPT, path.join(serverLib, 'bin', 'orca-skill'));
+      fs.chmodSync(path.join(serverLib, 'bin', 'orca-skill'), 0o755);
+
+      createSkillDir(path.join(serverLib, 'skills'), 'alpha', '# Server v1\n');
+      const en = runCliProc(['enable', 'alpha'], {
+        cwd: serverWs,
+        library: serverLib,
+        home: serverHome,
+        env: { ORCA_SKILL_LINK_MODE: 'mirror' },
+      });
+      assert.equal(en.status, 0, en.stderr);
+      fs.writeFileSync(path.join(serverWs, '.claude', 'skills', 'alpha', 'USER_EDIT.txt'), 'conflict');
+
+      createSkillDir(path.join(localLib, 'skills'), 'alpha', '# Local v2\n');
+
+      // Fake scp logs cwd + argv and copies relative archive into serverHome
+      writeExecutable(
+        path.join(fakeBin, 'scp'),
+        `#!${process.execPath}\n` +
+          `const fs = require('node:fs');\n` +
+          `const path = require('node:path');\n` +
+          `const argv = process.argv.slice(2);\n` +
+          `fs.writeFileSync(${JSON.stringify(scpLog)}, JSON.stringify({ cwd: process.cwd(), argv }));\n` +
+          `const dd = argv.indexOf('--');\n` +
+          `const pos = dd !== -1 ? argv.slice(dd + 1) : argv.slice(-2);\n` +
+          `const src = path.resolve(process.cwd(), pos[0]);\n` +
+          `const remoteName = pos[1].split(':').slice(1).join(':');\n` +
+          `fs.copyFileSync(src, path.join(${JSON.stringify(serverHome)}, remoteName));\n`
+      );
+
+      // Fake ssh logs argv, emits live banner on stderr, and executes remote bash cmd with HOME=serverHome
+      writeExecutable(
+        path.join(fakeBin, 'ssh'),
+        `#!${process.execPath}\n` +
+          `const fs = require('node:fs');\n` +
+          `const { spawnSync } = require('node:child_process');\n` +
+          `const argv = process.argv.slice(2);\n` +
+          `fs.writeFileSync(${JSON.stringify(sshLog)}, JSON.stringify(argv));\n` +
+          `process.stderr.write('PUSH_SSH_LIVE_STDERR\\n');\n` +
+          `const cmd = argv[argv.length - 1];\n` +
+          `const r = spawnSync('bash', ['-c', cmd], { env: { ...process.env, HOME: ${JSON.stringify(serverHome)}, ORCA_SKILL_HOME: ${JSON.stringify(serverHome)} }, stdio: 'inherit' });\n` +
+          `process.exit(r.status ?? 1);\n`
+      );
+
+      // Wrapper tar logs first local tar call (createArchive) and delegates to real tar
+      const realTar = fs.existsSync('/usr/bin/tar') ? '/usr/bin/tar' : '/bin/tar';
+      writeExecutable(
+        path.join(fakeBin, 'tar'),
+        `#!${process.execPath}\n` +
+          `const fs = require('node:fs');\n` +
+          `const { spawnSync } = require('node:child_process');\n` +
+          `if (!fs.existsSync(${JSON.stringify(tarLog)})) {\n` +
+          `  fs.writeFileSync(${JSON.stringify(tarLog)}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }));\n` +
+          `}\n` +
+          `const r = spawnSync(${JSON.stringify(realTar)}, process.argv.slice(2), { stdio: 'inherit' });\n` +
+          `process.exit(r.status ?? 1);\n`
+      );
+
+      const baseEnv = {
+        ...process.env,
+        HOME: localHome,
+        ORCA_SKILL_HOME: localHome,
+        ORCA_SKILL_LIBRARY: localLib,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+      };
+
+      // C-2: reject dangerous server names via CLI arg and env
+      for (const bad of ['-oProxyCommand=id', 'user@host extra', 'user@host\nid']) {
+        const badRes = spawnSync(
+          process.execPath,
+          [SYNC_TO_SCRIPT, '--server', bad, '--local-library', localLib],
+          { env: baseEnv, encoding: 'utf8' }
+        );
+        assert.notEqual(badRes.status, 0);
+        assert.equal(fs.existsSync(scpLog), false);
+      }
+      const envBad = spawnSync(
+        process.execPath,
+        [SYNC_TO_SCRIPT, '--local-library', localLib],
+        { env: { ...baseEnv, ORCA_SKILL_SYNC_SERVER: '-oProxyCommand=id' }, encoding: 'utf8' }
+      );
+      assert.notEqual(envBad.status, 0);
+      assert.equal(fs.existsSync(scpLog), false);
+
+      // Run valid push with --identity ~\.ssh\id_ed25519
+      const okRes = spawnSync(
+        process.execPath,
+        [SYNC_TO_SCRIPT, 'user@fake', '--local-library', localLib, '--identity', '~\\.ssh\\id_ed25519'],
+        { env: baseEnv, encoding: 'utf8' }
+      );
+      assert.equal(okRes.status, 0, okRes.stderr);
+
+      // C-1: stdout prints explicit server trash path
+      assert.match(okRes.stdout, /旧版本已移入回收站：.*\/\.trash\/alpha-/);
+
+      // C-2: '--' before target in both scp and ssh
+      const scpCall = JSON.parse(fs.readFileSync(scpLog, 'utf8'));
+      const scpDd = scpCall.argv.indexOf('--');
+      assert.notEqual(scpDd, -1, `expected '--' in scp argv: ${JSON.stringify(scpCall.argv)}`);
+      assert.equal(scpCall.argv[scpDd + 1], 'library.tar.gz');
+
+      const sshArgv = JSON.parse(fs.readFileSync(sshLog, 'utf8'));
+      const sshDd = sshArgv.indexOf('--');
+      assert.notEqual(sshDd, -1, `expected '--' in ssh argv: ${JSON.stringify(sshArgv)}`);
+      assert.equal(sshArgv[sshDd + 1], 'user@fake');
+
+      // C-7: tar and scp both run inside temp dir with relative archive filename
+      const tarCall = JSON.parse(fs.readFileSync(tarLog, 'utf8'));
+      assert.match(path.basename(tarCall.cwd), /^orca-skill-push-/);
+      assert.deepEqual(tarCall.argv.slice(0, 4), ['-C', 'stage', '-czf', 'library.tar.gz']);
+      assert.equal(scpCall.cwd, tarCall.cwd);
+
+      // C-8: --identity expanded ~\ to localHome for both scp and ssh
+      const scpI = scpCall.argv.indexOf('-i');
+      const sshI = sshArgv.indexOf('-i');
+      assert.equal(scpCall.argv[scpI + 1].startsWith(localHome), true);
+      assert.equal(scpCall.argv[scpI + 1].includes('~'), false);
+      assert.equal(sshArgv[sshI + 1].startsWith(localHome), true);
+      assert.equal(sshArgv[sshI + 1].includes('~'), false);
+
+      // C-8: live ssh stderr forwarded & remote resync failure warned
+      assert.match(okRes.stderr, /PUSH_SSH_LIVE_STDERR/);
+      assert.match(okRes.stderr, /警告.*resync.*失败/);
+    } finally {
+      cleanupDir(root);
+    }
+  });
+
+  test('C-3: remote --prune invokes server bin/orca-skill remove and cleans workspace + global links', () => {
+    const root = makeTempRoot('orca-skill-push-c3-');
+    try {
+      const localLib = path.join(root, 'local-lib');
+      const serverHome = path.join(root, 'server-home');
+      const serverLib = path.join(serverHome, '.orca-skill-library');
+      const serverWs = path.join(root, 'server-ws');
+      const stageDir = path.join(root, 'stage');
+      const archivePath = path.join(root, 'library.tar.gz');
+
+      fs.mkdirSync(path.join(localLib, 'skills'), { recursive: true });
+      fs.mkdirSync(path.join(serverLib, 'skills'), { recursive: true });
+      fs.mkdirSync(path.join(serverLib, 'bin'), { recursive: true });
+      fs.mkdirSync(serverHome, { recursive: true });
+      fs.mkdirSync(serverWs, { recursive: true });
+
+      fs.copyFileSync(CLI_SCRIPT, path.join(serverLib, 'bin', 'orca-skill'));
+      fs.chmodSync(path.join(serverLib, 'bin', 'orca-skill'), 0o755);
+
+      createSkillDir(path.join(serverLib, 'skills'), 'keep-me', '# Keep\n');
+      createSkillDir(path.join(serverLib, 'skills'), 'server-prune', '# Prune\n');
+      fs.writeFileSync(
+        path.join(serverLib, 'meta.json'),
+        JSON.stringify({
+          version: 1,
+          globalCategories: ['全局分类'],
+          skills: { 'server-prune': { tags: ['全局分类'] } },
+        }) + '\n'
+      );
+
+      // Enable server-prune in workspace (mirror mode) and global dir
+      const gs = runCliProc(['global', 'sync'], { cwd: serverWs, library: serverLib, home: serverHome });
+      assert.equal(gs.status, 0, gs.stderr);
+      assert.equal(fs.existsSync(path.join(serverHome, '.claude', 'skills', 'server-prune', 'SKILL.md')), true);
+
+      // Also enable a non-global skill to be pruned in a workspace (symlink in .claude + mirror in .agents)
+      createSkillDir(path.join(serverLib, 'skills'), 'ws-prune', '# WS Prune\n');
+      const en = runCliProc(['enable', 'ws-prune'], {
+        cwd: serverWs,
+        library: serverLib,
+        home: serverHome,
+      });
+      assert.equal(en.status, 0, en.stderr);
+      assert.equal(fs.lstatSync(path.join(serverWs, '.claude', 'skills', 'ws-prune')).isSymbolicLink(), true);
+      assert.equal(fs.existsSync(path.join(serverWs, '.agents', 'skills', 'ws-prune', 'SKILL.md')), true);
+
+      // Push localLib containing only keep-me with --prune
+      createSkillDir(path.join(localLib, 'skills'), 'keep-me', '# Keep\n');
+      stageLocalLibrary(localLib, stageDir);
+      const tarRes = spawnSync('tar', ['-C', stageDir, '-czf', archivePath, 'skills'], { encoding: 'utf8' });
+      assert.equal(tarRes.status, 0);
+
+      const res = spawnSync(
+        process.execPath,
+        ['-e', buildRemoteMergeScript(), archivePath, serverLib, JSON.stringify({ cleanupArchive: false, prune: true })],
+        {
+          env: { ...process.env, HOME: serverHome, ORCA_SKILL_HOME: serverHome },
+          encoding: 'utf8',
+        }
+      );
+      assert.equal(res.status, 0, res.stderr);
+      const summary = JSON.parse(res.stdout);
+      assert.deepEqual(summary.pruned, ['server-prune', 'ws-prune']);
+      assert.equal(fs.existsSync(path.join(serverHome, '.claude', 'skills', 'server-prune')), false);
+      assert.equal(fs.existsSync(path.join(serverWs, '.claude', 'skills', 'ws-prune')), false);
+      assert.equal(fs.existsSync(path.join(serverWs, '.agents', 'skills', 'ws-prune')), false);
+    } finally {
+      cleanupDir(root);
+    }
+  });
+
+  test('C-4: remote cleanup on merge failure omits BatchMode=yes, uses --, and prints manual delete path on failure; SIGINT cleans local temp', async () => {
+    const root = makeTempRoot('orca-skill-push-c4-');
+    try {
+      const fakeBin = path.join(root, 'fake-bin');
+      const localLib = path.join(root, 'local-lib');
+      const localHome = path.join(root, 'local-home');
+      const tmpBase = path.join(root, 'tmp-base');
+      const sshCallsLog = path.join(root, 'ssh-calls.jsonl');
+      fs.mkdirSync(fakeBin, { recursive: true });
+      fs.mkdirSync(path.join(localLib, 'skills'), { recursive: true });
+      fs.mkdirSync(localHome, { recursive: true });
+      fs.mkdirSync(tmpBase, { recursive: true });
+
+      createSkillDir(path.join(localLib, 'skills'), 'alpha', '# Alpha\n');
+
+      // Fake scp succeeds
+      writeExecutable(path.join(fakeBin, 'scp'), '#!/usr/bin/env bash\nexit 0\n');
+      // Fake ssh logs every invocation and exits 1 (simulating both merge failure AND cleanup failure)
+      writeExecutable(
+        path.join(fakeBin, 'ssh'),
+        `#!${process.execPath}\n` +
+          `const fs = require('node:fs');\n` +
+          `fs.appendFileSync(${JSON.stringify(sshCallsLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n` +
+          `process.exit(1);\n`
+      );
+
+      const env = {
+        ...process.env,
+        HOME: localHome,
+        ORCA_SKILL_HOME: localHome,
+        ORCA_SKILL_LIBRARY: localLib,
+        TMPDIR: tmpBase,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+      };
+
+      const failRes = spawnSync(
+        process.execPath,
+        [SYNC_TO_SCRIPT, 'user@fake', '--local-library', localLib],
+        { env, encoding: 'utf8' }
+      );
+      assert.notEqual(failRes.status, 0);
+
+      const calls = fs.readFileSync(sshCallsLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.equal(calls.length, 2, `expected merge + cleanup ssh calls, got ${calls.length}`);
+      const cleanupArgv = calls[1];
+      assert.equal(cleanupArgv.includes('BatchMode=yes'), false, `cleanup must not force BatchMode=yes: ${JSON.stringify(cleanupArgv)}`);
+      assert.equal(cleanupArgv.includes('--'), true, `cleanup must include '--': ${JSON.stringify(cleanupArgv)}`);
+      assert.match(failRes.stderr, /手动删除.*user@fake:~\/\.orca-skill-push-.*\.tar\.gz/);
+
+      // SIGINT during scp cleans up local orca-skill-push-* temp dir
+      const readyFile = path.join(root, 'scp-ready');
+      writeExecutable(
+        path.join(fakeBin, 'scp'),
+        `#!/usr/bin/env bash\ntouch ${JSON.stringify(readyFile)}\nexec sleep 30\n`
+      );
+      const child = spawn(
+        process.execPath,
+        [SYNC_TO_SCRIPT, 'user@fake', '--local-library', localLib],
+        { env, stdio: 'pipe' }
+      );
+      const deadline = Date.now() + 5000;
+      while (!fs.existsSync(readyFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      assert.equal(fs.existsSync(readyFile), true, 'fake scp did not start in time');
+      child.kill('SIGINT');
+      await new Promise((resolve) => child.on('close', resolve));
+
+      const leftovers = fs.readdirSync(tmpBase).filter((n) => n.startsWith('orca-skill-push-'));
+      assert.deepEqual(leftovers, [], `expected no orca-skill-push-* leftovers, found: ${JSON.stringify(leftovers)}`);
+    } finally {
+      cleanupDir(root);
+    }
+  });
+
+  test('C-5: remote merge clears server skill tags when source meta removes them (unless --add-only)', () => {
+    const root = makeTempRoot('orca-skill-push-c5-');
+    try {
+      const localLib = path.join(root, 'local-lib');
+      const serverLib = path.join(root, 'server-lib');
+      const stageDir = path.join(root, 'stage');
+      const archivePath = path.join(root, 'library.tar.gz');
+      fs.mkdirSync(path.join(localLib, 'skills'), { recursive: true });
+      fs.mkdirSync(path.join(serverLib, 'skills'), { recursive: true });
+
+      createSkillDir(path.join(localLib, 'skills'), 'alpha', '# Alpha\n');
+      createSkillDir(path.join(serverLib, 'skills'), 'alpha', '# Alpha\n');
+      fs.writeFileSync(path.join(localLib, 'meta.json'), JSON.stringify({ version: 1, skills: {} }) + '\n');
+      fs.writeFileSync(
+        path.join(serverLib, 'meta.json'),
+        JSON.stringify({ version: 1, skills: { alpha: { tags: ['旧分类'] } } }) + '\n'
+      );
+
+      stageLocalLibrary(localLib, stageDir);
+      const tarRes = spawnSync('tar', ['-C', stageDir, '-czf', archivePath, 'skills', 'meta.json'], { encoding: 'utf8' });
+      assert.equal(tarRes.status, 0);
+
+      // --add-only preserves server tags
+      runRemoteMergeLocally(archivePath, serverLib, { addOnly: true });
+      const metaAddOnly = JSON.parse(fs.readFileSync(path.join(serverLib, 'meta.json'), 'utf8'));
+      assert.deepEqual(metaAddOnly.skills.alpha.tags, ['旧分类']);
+
+      // Normal push clears server tags
+      const res = runRemoteMergeLocally(archivePath, serverLib, {});
+      assert.equal(res.metaUpdated, true);
+      const metaCleared = JSON.parse(fs.readFileSync(path.join(serverLib, 'meta.json'), 'utf8'));
+      assert.equal(metaCleared.skills.alpha, undefined);
+    } finally {
+      cleanupDir(root);
+    }
+  });
+
+  test('C-6: install-local.ps1 resolves -Library to absolute path before WriteAllText and always uses Resolve-Path -LiteralPath', () => {
+    const content = fs.readFileSync(INSTALL_LOCAL_PS1, 'utf8');
+    // Every Resolve-Path invocation must use -LiteralPath
+    const bareResolveMatches = content.match(/Resolve-Path(?!\s+-LiteralPath\b)/g);
+    assert.equal(bareResolveMatches, null, `found Resolve-Path without -LiteralPath: ${JSON.stringify(bareResolveMatches)}`);
+
+    // $libRoot must be resolved via Resolve-Path -LiteralPath before File.WriteAllText
+    const resolveLibIdx = content.indexOf('$libRoot = (Resolve-Path -LiteralPath $libRoot).Path');
+    const writeAllTextIdx = content.indexOf('WriteAllText($targetCmd');
+    assert.notEqual(resolveLibIdx, -1, 'expected $libRoot = (Resolve-Path -LiteralPath $libRoot).Path');
+    assert.notEqual(writeAllTextIdx, -1);
+    assert.equal(resolveLibIdx < writeAllTextIdx, true, '$libRoot must be resolved before WriteAllText');
   });
 });

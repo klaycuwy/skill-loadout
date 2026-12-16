@@ -71,6 +71,16 @@ function expandLocalHome(rawPath) {
   return rawPath;
 }
 
+// Reject leading '-' (SSH option injection), whitespace, or control chars in server target (v1.0.0 review C-2)
+export function validateServerTarget(server) {
+  if (typeof server !== 'string' || server.length === 0) return;
+  if (server.startsWith('-') || /[\s\x00-\x1f\x7f]/.test(server)) {
+    throw new Error(
+      `Invalid server address "${server}": must not start with "-" or contain whitespace/control characters.`
+    );
+  }
+}
+
 function posixSingleQuote(value) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
@@ -154,7 +164,12 @@ export function stageLocalLibrary(localLibrary, stageDir) {
 
 function createArchive(stageDir, archivePath, hasMeta) {
   const tarItems = hasMeta ? ['skills', 'meta.json'] : ['skills'];
-  const res = spawnSync('tar', ['-C', stageDir, '-czf', archivePath, ...tarItems], {
+  // Run tar with cwd = archive directory and relative paths so Windows drive letters (C:) are not parsed as remote hosts by GNU tar (v1.0.0 review C-7)
+  const cwd = path.dirname(archivePath);
+  const archiveName = path.basename(archivePath);
+  const relStage = path.relative(cwd, stageDir) || '.';
+  const res = spawnSync('tar', ['-C', relStage, '-czf', archiveName, ...tarItems], {
+    cwd,
     shell: false,
     windowsHide: true,
     encoding: 'utf8',
@@ -345,6 +360,22 @@ function moveSkillToTrash(libraryRoot, skillName, skillDir, prevMeta, reason) {
     };
     writeFileAtomic(path.join(metaDir, id + '.json'), JSON.stringify(sidecar, null, 2) + '\\n');
   } catch {}
+  return candidate;
+}
+
+// Extract a human-readable error message from a failed remote orca-skill CLI call (v1.0.0 review C-8)
+function formatCliError(res) {
+  if (res.error) return res.error.message;
+  const rawOut = (res.stdout || '').trim();
+  if (rawOut) {
+    try {
+      const parsed = JSON.parse(rawOut);
+      if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+        return parsed.errors.map((e) => (e && e.message ? e.message : String(e))).join('; ');
+      }
+    } catch {}
+  }
+  return (res.stderr || rawOut || '').trim() || ('exit code ' + res.status);
 }
 
 const archivePath = path.resolve(expandHome(rawArchivePath));
@@ -371,11 +402,20 @@ try {
   const dstMeta = readJsonSafe(dstMetaPath) || { version: 1, skills: {} };
   const existingSkillsMeta = dstMeta.skills && typeof dstMeta.skills === 'object' && !Array.isArray(dstMeta.skills) ? dstMeta.skills : {};
 
+  const cliBinCandidates = [
+    path.join(targetLib, 'bin', 'orca-skill'),
+    path.join(targetLib, 'bin', 'orca-skill.mjs'),
+  ];
+  const cliBin = cliBinCandidates.find((p) => fs.existsSync(p)) || null;
+
   const added = [];
   const updated = [];
   const skipped = [];
   const unchanged = [];
   const pruned = [];
+  const pruneFailed = [];
+  const replacedTrashPaths = Object.create(null);
+  let pruneCliMissing = false;
 
   if (!opts.dryRun) fs.mkdirSync(dstSkillsDir, { recursive: true });
 
@@ -386,8 +426,14 @@ try {
       added.push(name);
       if (!opts.dryRun) {
         const tmp = path.join(dstSkillsDir, '.sync-' + name + '-' + crypto.randomBytes(4).toString('hex'));
-        copyDirClean(srcSkill, tmp);
-        fs.renameSync(tmp, dstSkill);
+        // Clean up skills/.sync-* if copy or rename fails partway (v1.0.0 review C-4)
+        try {
+          copyDirClean(srcSkill, tmp);
+          fs.renameSync(tmp, dstSkill);
+        } catch (err) {
+          fs.rmSync(tmp, { recursive: true, force: true });
+          throw err;
+        }
       }
       continue;
     }
@@ -407,24 +453,43 @@ try {
       const rand = crypto.randomBytes(4).toString('hex');
       const tmpNew = path.join(dstSkillsDir, '.sync-new-' + name + '-' + rand);
       const tmpOld = path.join(dstSkillsDir, '.sync-old-' + name + '-' + rand);
-      copyDirClean(srcSkill, tmpNew);
-      fs.renameSync(dstSkill, tmpOld);
+      let movedOld = false;
+      // Clean up skills/.sync-new-* on any copy/rename failure and roll back dstSkill if swapped (v1.0.0 review C-4)
       try {
+        copyDirClean(srcSkill, tmpNew);
+        fs.renameSync(dstSkill, tmpOld);
+        movedOld = true;
         fs.renameSync(tmpNew, dstSkill);
       } catch (err) {
-        try { if (!fs.existsSync(dstSkill)) fs.renameSync(tmpOld, dstSkill); } catch {}
+        if (movedOld) {
+          try { if (!fs.existsSync(dstSkill)) fs.renameSync(tmpOld, dstSkill); } catch {}
+        }
         fs.rmSync(tmpNew, { recursive: true, force: true });
         throw err;
       }
-      moveSkillToTrash(targetLib, name, tmpOld, existingSkillsMeta[name] || null, 'replace');
+      // Record server trash path so caller can print exact backup location (v1.0.0 review C-1)
+      replacedTrashPaths[name] = moveSkillToTrash(targetLib, name, tmpOld, existingSkillsMeta[name] || null, 'replace');
     }
   }
 
   if (opts.prune) {
     for (const name of dstNames) {
       if (!srcSet.has(name)) {
-        pruned.push(name);
-        if (!opts.dryRun) {
+        if (opts.dryRun) {
+          pruned.push(name);
+          continue;
+        }
+        // Prefer server CLI 'remove' so registered workspaces and global dirs are cleaned before trashing (v1.0.0 review C-3)
+        if (cliBin) {
+          const rmRun = spawnSync(process.execPath, [cliBin, 'remove', '--library', targetLib, '--json', '--', name], { encoding: 'utf8' });
+          if (rmRun.status === 0) {
+            pruned.push(name);
+          } else {
+            pruneFailed.push({ name, error: formatCliError(rmRun) });
+          }
+        } else {
+          pruneCliMissing = true;
+          pruned.push(name);
           moveSkillToTrash(targetLib, name, path.join(dstSkillsDir, name), existingSkillsMeta[name] || null, 'prune');
         }
       }
@@ -433,6 +498,9 @@ try {
 
   const localGlobalCategories = Array.isArray(srcMeta && srcMeta.globalCategories)
     ? srcMeta.globalCategories.filter((c) => typeof c === 'string')
+    : [];
+  let targetGlobalCategories = Array.isArray(dstMeta.globalCategories)
+    ? dstMeta.globalCategories.filter((c) => typeof c === 'string')
     : [];
 
   let metaUpdated = false;
@@ -443,6 +511,9 @@ try {
       if (Object.prototype.hasOwnProperty.call(srcSkillsMeta, name)) {
         if (opts.addOnly && Object.prototype.hasOwnProperty.call(mergedSkills, name)) continue;
         mergedSkills[name] = srcSkillsMeta[name];
+      } else if (!opts.addOnly && Object.prototype.hasOwnProperty.call(mergedSkills, name)) {
+        // Clear server tags/metadata when source no longer has an entry for this skill (v1.0.0 review C-5)
+        delete mergedSkills[name];
       }
     }
     if (opts.prune) {
@@ -455,6 +526,7 @@ try {
     };
     if (opts.syncGlobal) {
       nextMeta.globalCategories = [...localGlobalCategories];
+      targetGlobalCategories = [...localGlobalCategories];
     }
     const prevJson = fs.existsSync(dstMetaPath) ? fs.readFileSync(dstMetaPath, 'utf8') : '';
     const nextJson = JSON.stringify(nextMeta, null, 2) + '\\n';
@@ -464,17 +536,23 @@ try {
     }
   }
 
-  const cliBin = path.join(targetLib, 'bin', 'orca-skill');
   let globalSyncRan = false;
+  let globalSyncError = null;
   let mirrorsResynced = false;
-  if (!opts.dryRun && fs.existsSync(cliBin)) {
-    if (opts.syncGlobal) {
+  let resyncError = null;
+  if (!opts.dryRun && cliBin) {
+    const shouldRunGlobalSync =
+      opts.syncGlobal ||
+      (targetGlobalCategories.length > 0 && (added.length > 0 || pruned.length > 0 || metaUpdated));
+    if (shouldRunGlobalSync) {
       const syncRun = spawnSync(process.execPath, [cliBin, 'global', 'sync', '--library', targetLib, '--json'], { encoding: 'utf8' });
       globalSyncRan = syncRun.status === 0;
+      if (!globalSyncRan) globalSyncError = formatCliError(syncRun);
     }
     if (updated.length > 0) {
       const resyncRun = spawnSync(process.execPath, [cliBin, 'resync', '--library', targetLib, '--json', '--', ...updated], { encoding: 'utf8' });
       mirrorsResynced = resyncRun.status === 0;
+      if (!mirrorsResynced) resyncError = formatCliError(resyncRun);
     }
   }
 
@@ -485,10 +563,15 @@ try {
     skipped,
     unchanged,
     pruned,
+    pruneFailed,
+    pruneCliMissing,
+    replacedTrashPaths,
     metaUpdated,
     localGlobalCategories,
     globalSyncRan,
+    globalSyncError,
     mirrorsResynced,
+    resyncError,
     syncGlobal: Boolean(opts.syncGlobal),
     dryRun: Boolean(opts.dryRun),
   }) + '\\n');
@@ -501,17 +584,23 @@ try {
 `;
 }
 
-function uploadArchiveViaScp(server, localArchivePath, remoteArchiveName, identityPath) {
+function uploadArchiveViaScp(server, localArchivePath, remoteArchiveName, identityPath, { onSpawn } = {}) {
+  // Run scp with cwd = temp dir and relative filename so Windows drive letters (C:) are not parsed as remote hosts (v1.0.0 review C-7)
+  const cwd = path.dirname(localArchivePath);
+  const archiveName = path.basename(localArchivePath);
   const scpArgs = [];
   if (identityPath) scpArgs.push('-i', identityPath);
+  // '--' terminates SCP options so target can never be parsed as a flag (v1.0.0 review C-2)
   // Uploading to `<server>:<filename>` places the archive in remote $HOME (owner-private), not /tmp.
-  scpArgs.push(localArchivePath, `${server}:${remoteArchiveName}`);
+  scpArgs.push('--', archiveName, `${server}:${remoteArchiveName}`);
 
   return new Promise((resolve, reject) => {
     const child = spawn('scp', scpArgs, {
+      cwd,
       shell: false,
       stdio: 'inherit',
     });
+    if (onSpawn) onSpawn(child);
     child.on('error', (err) => reject(new Error(`Failed to run scp: ${err.message}`)));
     child.on('close', (code) => {
       if (code !== 0) reject(new Error(`scp exited with status ${code}`));
@@ -531,7 +620,7 @@ function buildRemoteNodeFinder() {
   );
 }
 
-function runRemoteMergeViaSsh(server, remoteArchiveName, remoteLibrary, mergeOpts, identityPath) {
+function runRemoteMergeViaSsh(server, remoteArchiveName, remoteLibrary, mergeOpts, identityPath, { onSpawn } = {}) {
   const scriptB64 = Buffer.from(buildRemoteMergeScript(), 'utf8').toString('base64');
   const optsJson = JSON.stringify(mergeOpts);
   const remoteArchiveExpr = `"$HOME"/${posixSingleQuote(remoteArchiveName)}`;
@@ -543,13 +632,15 @@ function runRemoteMergeViaSsh(server, remoteArchiveName, remoteLibrary, mergeOpt
 
   const sshArgs = [];
   if (identityPath) sshArgs.push('-i', identityPath);
-  sshArgs.push(server, remoteCmd);
+  // '--' terminates SSH options so server target can never be parsed as a flag (v1.0.0 review C-2)
+  sshArgs.push('--', server, remoteCmd);
 
   return new Promise((resolve, reject) => {
     const child = spawn('ssh', sshArgs, {
       shell: false,
       stdio: ['inherit', 'pipe', 'pipe'],
     });
+    if (onSpawn) onSpawn(child);
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8');
@@ -559,6 +650,8 @@ function runRemoteMergeViaSsh(server, remoteArchiveName, remoteLibrary, mergeOpt
     });
     child.stderr.on('data', (chunk) => {
       stderr += chunk;
+      // Forward ssh stderr live so interactive prompts/warnings are visible immediately (v1.0.0 review C-8)
+      process.stderr.write(chunk);
     });
     child.on('error', (err) => reject(new Error(`Failed to run ssh: ${err.message}`)));
     child.on('close', (code) => {
@@ -581,17 +674,25 @@ function runRemoteMergeViaSsh(server, remoteArchiveName, remoteLibrary, mergeOpt
 }
 
 function cleanupRemoteArchiveBestEffort(server, remoteArchiveName, identityPath) {
-  const sshArgs = ['-o', 'BatchMode=yes'];
+  // Do NOT force BatchMode=yes so interactive password auth can clean up the uploaded archive;
+  // if cleanup still fails, print the exact remote path for manual deletion (v1.0.0 review C-4)
+  const sshArgs = [];
   if (identityPath) sshArgs.push('-i', identityPath);
-  sshArgs.push(server, `rm -f "$HOME"/${posixSingleQuote(remoteArchiveName)}`);
+  // '--' terminates SSH options (v1.0.0 review C-2)
+  sshArgs.push('--', server, `rm -f "$HOME"/${posixSingleQuote(remoteArchiveName)}`);
+  let failed = false;
   try {
-    spawnSync('ssh', sshArgs, { shell: false, windowsHide: true, stdio: 'ignore', timeout: 10_000 });
+    const res = spawnSync('ssh', sshArgs, { shell: false, windowsHide: true, stdio: 'inherit', timeout: 30_000 });
+    if (res.error || res.status !== 0) failed = true;
   } catch {
-    // best-effort cleanup
+    failed = true;
+  }
+  if (failed) {
+    console.error(`warning: 无法自动清理远端临时归档，请手动删除: ${server}:~/${remoteArchiveName}`);
   }
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     server: process.env.ORCA_SKILL_SYNC_SERVER || '',
     identity: '',
@@ -629,6 +730,13 @@ function parseArgs(argv) {
       throw new Error(`Unknown argument: ${arg} (use --help)`);
     }
   }
+  if (!opts.help && opts.server) {
+    validateServerTarget(opts.server);
+  }
+  if (opts.identity) {
+    // Expand leading ~/ or ~\ because Windows OpenSSH does not expand ~\ (v1.0.0 review C-8)
+    opts.identity = expandLocalHome(opts.identity);
+  }
   opts.localLibrary = path.resolve(expandLocalHome(opts.localLibrary));
   return opts;
 }
@@ -660,6 +768,29 @@ async function main() {
 
   let uploaded = false;
   let merged = false;
+  let activeChild = null;
+
+  // Clean up local temp directory on SIGINT/SIGTERM and warn if a remote archive may remain (v1.0.0 review C-4)
+  const onSignal = (sig) => {
+    if (activeChild && !activeChild.killed) {
+      try {
+        activeChild.kill(sig);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    if (uploaded && !merged) {
+      console.error(`warning: 同步已中断，如远端残留临时归档请手动删除: ${opts.server}:~/${remoteArchiveName}`);
+    }
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  };
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
 
   try {
     console.log(`正在打包本机 skill 库 (${opts.localLibrary})...`);
@@ -670,7 +801,12 @@ async function main() {
     createArchive(stageDir, archivePath, staged.hasMeta);
 
     console.log(`正在上传 ${staged.skillNames.length} 个 skill 到 ${opts.server}...`);
-    await uploadArchiveViaScp(opts.server, archivePath, remoteArchiveName, opts.identity);
+    await uploadArchiveViaScp(opts.server, archivePath, remoteArchiveName, opts.identity, {
+      onSpawn: (child) => {
+        activeChild = child;
+      },
+    });
+    activeChild = null;
     uploaded = true;
 
     console.log(`正在${opts.dryRun ? '预览' : '合并到'}服务器库 (${opts.remoteLibrary})...`);
@@ -684,8 +820,14 @@ async function main() {
         syncGlobal: opts.syncGlobal,
         dryRun: opts.dryRun,
       },
-      opts.identity
+      opts.identity,
+      {
+        onSpawn: (child) => {
+          activeChild = child;
+        },
+      }
     );
+    activeChild = null;
     merged = true;
 
     const prefix = opts.dryRun ? '[预览] ' : '';
@@ -697,12 +839,39 @@ async function main() {
         (opts.prune ? `，移入回收站 ${summary.pruned.length} 个` : '')
     );
     if (summary.added.length > 0) console.log(`  新增: ${summary.added.join(', ')}`);
-    if (summary.updated.length > 0) console.log(`  更新: ${summary.updated.join(', ')}（旧版本已备份至服务器回收站）`);
+    if (summary.updated.length > 0) {
+      console.log(`  更新: ${summary.updated.join(', ')}`);
+      if (!opts.dryRun && summary.replacedTrashPaths) {
+        for (const name of summary.updated) {
+          const trashPath = summary.replacedTrashPaths[name];
+          if (trashPath) {
+            // Explicitly show server recycle bin path for overwritten skills (v1.0.0 review C-1)
+            console.log(`  ${name}: 旧版本已移入回收站：${trashPath}`);
+          }
+        }
+      }
+    }
     if (summary.skipped.length > 0) console.log(`  跳过: ${summary.skipped.join(', ')}`);
     if (summary.pruned.length > 0) console.log(`  移入回收站: ${summary.pruned.join(', ')}`);
+    if (Array.isArray(summary.pruneFailed) && summary.pruneFailed.length > 0) {
+      for (const item of summary.pruneFailed) {
+        console.error(`  警告: 服务器清理 ${item.name} 失败（已保留未删除）: ${item.error}`);
+      }
+    }
+    if (summary.pruneCliMissing) {
+      console.error('  警告: 服务器未安装 bin/orca-skill，--prune 仅移除了库目录，未自动清理工作区/全局链接。');
+    }
     if (summary.metaUpdated) console.log(`  分类/标签 (meta.json): 已同步`);
     if (summary.globalSyncRan) console.log(`  服务器全局分类: 已自动执行 global sync`);
+    else if (summary.globalSyncError) {
+      // Surface remote global sync failure instead of silently ignoring it (v1.0.0 review C-8)
+      console.error(`  警告: 服务器全局分类同步 (global sync) 失败: ${summary.globalSyncError}`);
+    }
     if (summary.mirrorsResynced) console.log(`  镜像副本: 已自动刷新服务器工作区/全局镜像`);
+    else if (summary.resyncError) {
+      // Surface remote resync failure instead of silently ignoring it (v1.0.0 review C-8)
+      console.error(`  警告: 刷新服务器镜像副本 (resync) 失败: ${summary.resyncError}`);
+    }
     if (!opts.syncGlobal && summary.localGlobalCategories.length > 0) {
       console.log(
         `  提示: 本机设置了全局分类 (${summary.localGlobalCategories.join(', ')})，` +
@@ -713,6 +882,8 @@ async function main() {
       console.log('完成！在 Orca 的 Loadout 面板中点「刷新」即可看到最新列表。');
     }
   } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
     fs.rmSync(tempRoot, { recursive: true, force: true });
     if (uploaded && !merged) {
       cleanupRemoteArchiveBestEffort(opts.server, remoteArchiveName, opts.identity);
