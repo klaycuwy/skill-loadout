@@ -24,7 +24,8 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+# Use -LiteralPath so repo paths containing wildcard chars like [ or ] resolve safely (v1.0.0 review C-6)
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $cliSrc = Join-Path $repoRoot 'cli\orca-skill.mjs'
 
 $libRoot = if ($Library) {
@@ -46,6 +47,12 @@ $targetScript = Join-Path $binDir 'orca-skill.mjs'
 $targetCmd = Join-Path $binDir 'orca-skill.cmd'
 
 if ($Uninstall) {
+  if (Test-Path -LiteralPath $libRoot) {
+    $libRoot = (Resolve-Path -LiteralPath $libRoot).Path
+  }
+  $binDir = Join-Path $libRoot 'bin'
+  $targetScript = Join-Path $binDir 'orca-skill.mjs'
+  $targetCmd = Join-Path $binDir 'orca-skill.cmd'
   $removed = $false
   foreach ($f in @($targetScript, $targetCmd)) {
     if (Test-Path -LiteralPath $f -PathType Leaf) {
@@ -82,6 +89,13 @@ if ($major -lt 20) {
   Write-Error "Node.js 20 or newer is required, found $nodeVersion."
   exit 1
 }
+
+New-Item -ItemType Directory -Path $libRoot -Force | Out-Null
+# Resolve relative -Library against PowerShell $PWD before .NET File.WriteAllText uses process CWD (v1.0.0 review C-6)
+$libRoot = (Resolve-Path -LiteralPath $libRoot).Path
+$binDir = Join-Path $libRoot 'bin'
+$targetScript = Join-Path $binDir 'orca-skill.mjs'
+$targetCmd = Join-Path $binDir 'orca-skill.cmd'
 
 New-Item -ItemType Directory -Path $binDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $libRoot 'skills') -Force | Out-Null

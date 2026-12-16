@@ -19,6 +19,9 @@ param(
 
   [string]$LocalLibrary = '',
 
+  # Forward --add-only to match sync-to-server.ps1 (v1.0.0 review C-1)
+  [switch]$AddOnly,
+
   [switch]$Prune,
 
   [switch]$SyncGlobal,
@@ -46,6 +49,7 @@ if ($Server) { $argsList += @('--server', $Server) }
 if ($Identity) { $argsList += @('--identity', $Identity) }
 if ($RemoteLibrary) { $argsList += @('--remote-library', $RemoteLibrary) }
 if ($LocalLibrary) { $argsList += @('--local-library', $LocalLibrary) }
+if ($AddOnly) { $argsList += '--add-only' }
 if ($Prune) { $argsList += '--prune' }
 if ($SyncGlobal) { $argsList += '--sync-global' }
 if ($DryRun) { $argsList += '--dry-run' }
