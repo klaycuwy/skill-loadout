@@ -51,8 +51,13 @@ const CLOSE_TIMEOUT_MS = 15_000
 const CONNECT_RETRY_DELAYS_MS = [1_500, 3_000, 5_000]
 const CLOSE_RETRY_DELAYS_MS = [1_000, 2_500]
 const LIST_TIMEOUT_MS = 15_000
-/** At most one sweep for leftover `skill-sync` tabs per workspace in this window. */
-const SWEEP_INTERVAL_MS = 60_000
+/**
+ * At most one sweep for leftover `skill-sync` tabs per workspace in this window. Over a slow
+ * relayed link each `orca` call costs seconds, so this stays rare: in practice once per worker.
+ */
+const SWEEP_INTERVAL_MS = 30 * 60_000
+/** How long a closed handle stays ours, since `terminal list` can still show it for a moment. */
+const RECENTLY_CLOSED_MS = 60_000
 /** A leftover with no completion sentinel is closed only once it has been quiet this long. */
 const SWEEP_STALE_MS = 5 * 60_000
 const SWEEP_AFTER_CREATE_TIMEOUT_MS = 10_000
@@ -305,7 +310,7 @@ function closeTerminalInBackground(
   void closeTerminal(environmentArgs, handle, options).finally(() => {
     // `terminal list` can still show a tab for a moment after it closed: keep it ours a while
     // longer so a sweep does not close it a second time.
-    const timer = setTimeout(() => ownHandles.delete(handle), SWEEP_INTERVAL_MS)
+    const timer = setTimeout(() => ownHandles.delete(handle), RECENTLY_CLOSED_MS)
     ;(timer as { unref?: () => void }).unref?.()
   })
 }
