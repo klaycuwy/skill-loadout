@@ -95,6 +95,30 @@ function failure<T extends OrcaSkillResult>(err: unknown): SkillsResponse<T> {
 export const LIST_CACHE_STORAGE_KEY = 'skill-sync.listCache'
 const LIST_CACHE_MAX = 30
 
+/**
+ * Runs `fn` after `ms` and returns a function that cancels it. Injected so tests can drive the
+ * "no workspace focused" retries without real timers.
+ */
+export type Scheduler = (fn: () => void, ms: number) => () => void
+
+const defaultScheduler: Scheduler = (fn, ms) => {
+  const timer = setTimeout(fn, ms)
+  return () => clearTimeout(timer)
+}
+
+/**
+ * While the panel shows "未选中 Workspace", how often and how many times it asks Orca again.
+ *
+ * Why: a paired client answers "which workspace is focused" from its cached copy of the server's
+ * workspace list. A workspace created a moment ago is not in that copy yet, so Orca answers
+ * "none" even though one is open. When the copy catches up Orca sends no event, so without these
+ * retries the panel stayed on "未选中 Workspace" until the user pressed 刷新.
+ * Each retry is only the cheap `skills.target` id check (no process, no terminal). 10 × 3 s
+ * covers the catch-up; after that the user really has nothing focused and polling would be waste.
+ */
+export const NO_WORKSPACE_RETRY_MS = 3_000
+export const NO_WORKSPACE_RETRY_MAX = 10
+
 function withSkillAgents(
   list: ListResult | null,
   name: string,
@@ -131,14 +155,21 @@ export class PanelController {
   /** A background reload was dropped for a change; run it again once the panel is idle. */
   private queuedBackgroundRefresh = false
   private disposed = false
+  private readonly schedule: Scheduler
+  /** Cancels the pending "no workspace focused" retry; null when none is waiting. */
+  private noWorkspaceRetryCancel: (() => void) | null = null
+  /** Retries used in the current round; a load the user or Orca starts begins a new round. */
+  private noWorkspaceRetryCount = 0
 
   constructor(
     bridge: FrameBridge,
     initialState?: Partial<PanelState>,
-    now: () => number = () => Date.now()
+    now: () => number = () => Date.now(),
+    schedule: Scheduler = defaultScheduler
   ) {
     this.bridge = bridge
     this.now = now
+    this.schedule = schedule
     this.state = { ...createInitialState(), ...initialState }
   }
 
@@ -320,6 +351,8 @@ export class PanelController {
 
   /** Shows `target` at once, from the cache when it has been listed before, then reloads it. */
   private showWorkspace(target: TargetInfo): void {
+    // A workspace is known now: no more "no workspace focused" retries are needed.
+    this.stopNoWorkspaceRetry()
     this.listWorkspaceId = target.workspaceId
     // The quick focus check names the workspace but not its server; until the list arrives, keep
     // the server already known for a workspace in the same place, instead of showing "未指定".
@@ -349,6 +382,7 @@ export class PanelController {
 
   dispose(): void {
     this.disposed = true
+    this.stopNoWorkspaceRetry()
     this.abortController.abort()
     for (const d of this.disposables) {
       try {
@@ -390,6 +424,34 @@ export class PanelController {
         error: response.error ?? null
       })
     }
+
+    // Orca said nothing is focused: keep asking for a while (see NO_WORKSPACE_RETRY_MS). Each load
+    // reaching here was started by the user (刷新) or by Orca (focus change, panel shown), so it
+    // starts a fresh round; the retries themselves go through checkWorkspace and never land here
+    // unless they found a workspace.
+    if (response.error?.code === 'no_focused_workspace' && !nextTarget?.workspaceId) {
+      this.stopNoWorkspaceRetry()
+      this.scheduleNoWorkspaceRetry()
+    } else {
+      this.stopNoWorkspaceRetry()
+    }
+  }
+
+  /** Queues the next quiet focus check, unless this round has used up its retries. */
+  private scheduleNoWorkspaceRetry(): void {
+    if (this.disposed || this.noWorkspaceRetryCancel) return
+    if (this.noWorkspaceRetryCount >= NO_WORKSPACE_RETRY_MAX) return
+    this.noWorkspaceRetryCount += 1
+    this.noWorkspaceRetryCancel = this.schedule(() => {
+      this.noWorkspaceRetryCancel = null
+      void this.checkWorkspace({ force: true, retry: true })
+    }, NO_WORKSPACE_RETRY_MS)
+  }
+
+  private stopNoWorkspaceRetry(): void {
+    this.noWorkspaceRetryCancel?.()
+    this.noWorkspaceRetryCancel = null
+    this.noWorkspaceRetryCount = 0
   }
 
   /**
@@ -440,7 +502,7 @@ export class PanelController {
    * shown. Called when the panel becomes visible or the window regains focus, in case a
    * `workspace.changed` event never reached the panel.
    */
-  async checkWorkspace(options?: { force?: boolean }): Promise<void> {
+  async checkWorkspace(options?: { force?: boolean; retry?: boolean }): Promise<void> {
     if (this.disposed) return
     // A list load can be switched away from; any other change must finish on its own workspace.
     const changing = isPanelBusy(this.state) && this.state.pendingAction?.kind !== 'refresh'
@@ -480,6 +542,10 @@ export class PanelController {
     }
     if (target?.workspaceId) {
       if (target.workspaceId !== this.listWorkspaceId) this.showWorkspace(target)
+    } else if (options?.retry) {
+      // A "no workspace focused" retry that still found nothing: try again later, quietly. A full
+      // reload here would flash the loading state every few seconds for the same error.
+      if (this.listWorkspaceId === null) this.scheduleNoWorkspaceRetry()
     } else if (this.listWorkspaceId === null && !isPanelBusy(this.state)) {
       // No id to go on (nothing focused, or an older worker): a plain load shows why.
       void this.refreshList()

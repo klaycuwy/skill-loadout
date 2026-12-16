@@ -15,7 +15,13 @@ import {
   type ToggleResult
 } from '../protocol'
 import { AGENT_LOGOS } from './agentLogos'
-import { LIST_CACHE_STORAGE_KEY, PanelController, type FrameBridge } from './controller'
+import {
+  LIST_CACHE_STORAGE_KEY,
+  NO_WORKSPACE_RETRY_MAX,
+  NO_WORKSPACE_RETRY_MS,
+  PanelController,
+  type FrameBridge
+} from './controller'
 import {
   collectTagCounts,
   computeNextAgents,
@@ -1012,6 +1018,83 @@ test('workspace.changed reloads only when the focused workspace really changes',
   await flushMicrotasks()
   assert.equal(listCalls, 2)
   assert.equal(controller.getState().target?.workspaceId, other.workspaceId)
+  controller.dispose()
+})
+
+test('a freshly created workspace Orca does not know yet is picked up without pressing 刷新', async () => {
+  // A paired client learns about a new server workspace a few seconds late: until then Orca says
+  // nothing is focused, and no event follows when it catches up. The panel must keep asking.
+  let known = false
+  let listCalls = 0
+  let targetCalls = 0
+  const none = { ok: false, target: null, error: { code: 'no_focused_workspace', message: 'No workspace.' } }
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return known ? { ok: true, target: remoteTarget, result: makeList() } : none
+      },
+      'skills.target': () => {
+        targetCalls += 1
+        return known ? { ok: true, target: remoteTarget } : none
+      }
+    }
+  })
+  // Fake timers: hold the queued retry instead of waiting NO_WORKSPACE_RETRY_MS for real.
+  const queued: Array<() => void> = []
+  const controller = new PanelController(bridge, undefined, undefined, (fn, ms) => {
+    assert.equal(ms, NO_WORKSPACE_RETRY_MS)
+    queued.push(fn)
+    return () => {
+      const at = queued.indexOf(fn)
+      if (at !== -1) queued.splice(at, 1)
+    }
+  })
+  controller.start()
+  await flushMicrotasks()
+  assert.equal(controller.getState().error?.code, 'no_focused_workspace')
+  assert.equal(queued.length, 1, 'one retry is queued')
+
+  // A retry that still finds nothing only asks for the id again: no list reload, no flicker.
+  const listCallsBefore = listCalls
+  queued.shift()!()
+  await flushMicrotasks()
+  assert.equal(listCalls, listCallsBefore)
+  assert.equal(queued.length, 1, 'the next retry is queued')
+
+  // Orca catches up: the next retry finds the workspace and loads its list.
+  known = true
+  queued.shift()!()
+  await flushMicrotasks()
+  assert.equal(controller.getState().target?.workspaceId, remoteTarget.workspaceId)
+  assert.ok(controller.getState().list, 'the list is shown')
+  assert.equal(controller.getState().error, null)
+  assert.equal(queued.length, 0, 'no retry is left once a workspace is shown')
+  assert.ok(targetCalls >= 3)
+  controller.dispose()
+})
+
+test('the "no workspace focused" retries stop after NO_WORKSPACE_RETRY_MAX tries', async () => {
+  const none = { ok: false, target: null, error: { code: 'no_focused_workspace', message: 'No workspace.' } }
+  const bridge = createMockBridge({
+    requests: { 'skills.list': () => none, 'skills.target': () => none }
+  })
+  const queued: Array<() => void> = []
+  const controller = new PanelController(bridge, undefined, undefined, (fn) => {
+    queued.push(fn)
+    return () => undefined
+  })
+  controller.start()
+  await flushMicrotasks()
+  let ran = 0
+  while (queued.length > 0 && ran < NO_WORKSPACE_RETRY_MAX + 5) {
+    queued.shift()!()
+    ran += 1
+    await flushMicrotasks()
+  }
+  // Nothing is focused for real: polling forever would be waste.
+  assert.equal(ran, NO_WORKSPACE_RETRY_MAX)
+  assert.equal(queued.length, 0)
   controller.dispose()
 })
 
