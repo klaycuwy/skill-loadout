@@ -125,8 +125,8 @@ export type PanelState = {
   categoryOrder: string[]
   /** Right-click context menu for a category card. */
   categoryMenu: { tag: string; x: number; y: number } | null
-  /** Category picker opened by clicking a category badge on a skill card; `tag` is empty for 未分类. */
-  skillCategoryMenu: { skill: string; tag: string; x: number; y: number } | null
+  /** Inline category picker expanded under a skill card's category badge; `tag` is empty for 未分类. */
+  skillCategoryMenu: { skill: string; tag: string } | null
   /** Inline rename state for a category card. */
   renamingCategory: { tag: string; input: string; error: string | null } | null
   /** User-written one-line summaries per skill, overriding the auto-distilled SKILL.md line. */

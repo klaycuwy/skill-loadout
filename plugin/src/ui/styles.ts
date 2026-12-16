@@ -530,42 +530,11 @@ button:focus-visible, input:focus-visible {
   background: var(--ss-hover);
 }
 
-.skill-cat-menu {
-  min-width: 168px;
-  max-width: 240px;
-  max-height: 320px;
-  overflow-y: auto;
-}
-
-.cat-menu-item:disabled {
-  cursor: default;
-}
-
-.cat-menu-item--current {
-  color: var(--orca-primary);
-}
-
-.cat-menu-item--current:hover {
-  background: transparent;
-}
-
-.cat-menu-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cat-menu-hint {
-  font-size: 11px;
-  color: var(--orca-muted-foreground);
-}
-
-.cat-menu-sep {
-  height: 1px;
-  margin: 2px 4px;
-  background: var(--orca-border);
+.cat-context-menu--leaving {
+  opacity: 0;
+  transform: translateY(-3px);
+  pointer-events: none;
+  transition: opacity 120ms var(--ss-ease), transform 120ms var(--ss-ease);
 }
 
 .tag-badge--pick {
@@ -597,6 +566,109 @@ button:focus-visible, input:focus-visible {
 
 .tag-badge--uncategorized:hover:not(:disabled) {
   opacity: 1;
+}
+
+.tag-badge-caret {
+  display: inline-flex;
+  margin-left: -2px;
+  opacity: 0;
+  transform: rotate(90deg);
+  transition: opacity 120ms var(--ss-ease), transform 160ms var(--ss-ease);
+}
+
+.tag-badge--pick:hover:not(:disabled) .tag-badge-caret,
+.tag-badge--open .tag-badge-caret {
+  opacity: 0.8;
+}
+
+.tag-badge--open .tag-badge-caret {
+  transform: rotate(-90deg);
+}
+
+.tag-badge--open {
+  background: var(--ss-hover);
+}
+
+.skill-cat-picker {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--orca-background);
+  border: 1px solid var(--orca-border);
+  animation: ss-picker-in 140ms var(--ss-ease);
+}
+
+@keyframes ss-picker-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+
+.skill-cat-picker-title {
+  margin: 0 0 6px 2px;
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+}
+
+.skill-cat-picker-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--orca-border);
+  background: var(--orca-card);
+  color: var(--orca-foreground);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms var(--ss-ease), border-color 120ms var(--ss-ease);
+}
+
+.pick-chip:hover:not(:disabled) {
+  background: var(--ss-hover);
+  border-color: color-mix(in srgb, var(--cat, var(--orca-border)) 55%, var(--orca-border));
+}
+
+.pick-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pick-chip--current {
+  background: var(--ss-primary-soft);
+  border-color: var(--ss-primary-border);
+  color: var(--orca-primary);
+  cursor: default;
+}
+
+.pick-chip--has {
+  color: var(--orca-muted-foreground);
+}
+
+.pick-chip--new {
+  border-style: dashed;
+  color: var(--orca-muted-foreground);
+}
+
+.pick-chip:disabled:not(.pick-chip--current) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skill-cat-picker { animation: none; }
+  .tag-badge-caret, .cat-context-menu--leaving { transition: none; }
 }
 
 .tag-badge--pick:disabled {

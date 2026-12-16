@@ -518,10 +518,10 @@ export class PanelController {
     this.patchState({ categoryMenu: { tag, x, y }, skillCategoryMenu: null })
   }
 
-  /** Opens the category picker for one skill's category badge. */
-  openSkillCategoryMenu(skill: string, tag: string, x: number, y: number): void {
+  /** Expands the inline category picker under one skill's category badge. */
+  openSkillCategoryMenu(skill: string, tag: string): void {
     if (isPanelBusy(this.state)) return
-    this.patchState({ skillCategoryMenu: { skill, tag, x, y }, categoryMenu: null })
+    this.patchState({ skillCategoryMenu: { skill, tag }, categoryMenu: null, editingTags: null, pendingDelete: null })
   }
 
   closeSkillCategoryMenu(): void {
@@ -878,9 +878,10 @@ export class PanelController {
   openTagEditor(name: string): void {
     const skill = this.state.list?.skills.find((s) => s.name === name)
     if (!skill) return
-    this.setState(
-      openTagEditorState(this.state, name, skill.tags ?? [], this.state.skillSummaries[name] ?? '')
-    )
+    this.setState({
+      ...openTagEditorState(this.state, name, skill.tags ?? [], this.state.skillSummaries[name] ?? ''),
+      skillCategoryMenu: null
+    })
   }
 
   updateTagInput(value: string): void {

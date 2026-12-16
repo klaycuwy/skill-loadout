@@ -432,24 +432,25 @@ function renderCategoryContextMenu(state: PanelState): string {
   </div>`
 }
 
-function renderSkillCategoryMenu(state: PanelState): string {
-  const menu = state.skillCategoryMenu
-  if (!menu) return ''
-  const skill = state.list?.skills.find((s) => s.name === menu.skill)
-  if (!skill) return ''
+function renderSkillCategoryPicker(skill: SkillItem, state: PanelState, isBusy: boolean): string {
+  const picker = state.skillCategoryMenu
+  if (!picker || picker.skill !== skill.name) return ''
   const ownTags = skill.tags ?? []
-  const items = getOrderedTagCounts(state.list, state.categoryOrder)
+  const chips = getOrderedTagCounts(state.list, state.categoryOrder)
     .map((c) => c.tag)
     .map((tag) => {
-      const isCurrent = tag === menu.tag
+      const isCurrent = tag === picker.tag
       const alsoIn = !isCurrent && ownTags.includes(tag)
-      return `<button type="button" class="cat-menu-item${isCurrent ? ' cat-menu-item--current' : ''}" role="menuitemradio" aria-checked="${isCurrent ? 'true' : 'false'}" data-action="move-skill-category" data-skill="${escapeHtml(menu.skill)}" data-from="${escapeHtml(menu.tag)}" data-tag="${escapeHtml(tag)}"${isCurrent ? ' disabled' : ''}><span class="tag-dot cat-c${categoryColorIndex(tag)}" aria-hidden="true"></span><span class="cat-menu-label">${escapeHtml(tag)}</span>${isCurrent ? iconCheck(12) : alsoIn ? '<span class="cat-menu-hint">已在</span>' : ''}</button>`
+      const cls = `pick-chip cat-c${categoryColorIndex(tag)}${isCurrent ? ' pick-chip--current' : ''}${alsoIn ? ' pick-chip--has' : ''}`
+      const title = isCurrent ? '当前分类' : alsoIn ? `已在「${tag}」，选它会移出当前分类` : `移动到「${tag}」`
+      const mark = isCurrent ? iconCheck(11) : '<span class="tag-dot" aria-hidden="true"></span>'
+      return `<button type="button" class="${cls}" role="menuitemradio" aria-checked="${isCurrent ? 'true' : 'false'}" data-action="move-skill-category" data-skill="${escapeHtml(skill.name)}" data-from="${escapeHtml(picker.tag)}" data-tag="${escapeHtml(tag)}" title="${escapeHtml(title)}"${isCurrent || isBusy ? ' disabled' : ''}>${mark}<span class="pick-chip-label">${escapeHtml(tag)}</span></button>`
     })
     .join('')
-  return `<div class="cat-context-menu skill-cat-menu" role="menu" aria-label="移动到分类" style="left:${Math.round(menu.x)}px;top:${Math.round(menu.y)}px">
-    ${items}
-    <div class="cat-menu-sep" role="separator"></div>
-    <button type="button" class="cat-menu-item" role="menuitem" data-action="edit-tags" data-skill="${escapeHtml(menu.skill)}">${iconPlus(12)}<span class="cat-menu-label">新分类…</span></button>
+  const newChip = `<button type="button" class="pick-chip pick-chip--new" data-action="edit-tags" data-skill="${escapeHtml(skill.name)}" title="输入一个新分类"${isBusy ? ' disabled' : ''}>${iconPlus(11)}<span class="pick-chip-label">新分类</span></button>`
+  return `<div class="skill-cat-picker" role="menu" aria-label="移动到分类" data-role="skill-cat-picker">
+    <div class="skill-cat-picker-title">${picker.tag ? '移动到' : '选择分类'}</div>
+    <div class="skill-cat-picker-chips">${chips}${newChip}</div>
   </div>`
 }
 
@@ -549,15 +550,17 @@ function renderSkillCard(
       ? `<p class="skill-summary" title="${escapeHtml(desc || shortDesc)}">${escapeHtml(shortDesc)}</p>`
       : ''
 
+  const pickerTag =
+    state.skillCategoryMenu?.skill === skill.name ? state.skillCategoryMenu.tag : null
   const metaParts: string[] = []
   for (const tag of visibleTags) {
     metaParts.push(
-      `<button type="button" class="tag-badge tag-badge--colored tag-badge--pick cat-c${categoryColorIndex(tag)}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="${escapeHtml(tag)}" title="移动到其他分类" aria-haspopup="menu"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span>${escapeHtml(tag)}</button>`
+      `<button type="button" class="tag-badge tag-badge--colored tag-badge--pick${pickerTag === tag ? ' tag-badge--open' : ''} cat-c${categoryColorIndex(tag)}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="${escapeHtml(tag)}" title="移动到其他分类" aria-haspopup="menu" aria-expanded="${pickerTag === tag ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span>${escapeHtml(tag)}<span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
     )
   }
   if ((skill.tags ?? []).length === 0) {
     metaParts.push(
-      `<button type="button" class="tag-badge tag-badge--pick tag-badge--uncategorized" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="" title="选择分类" aria-haspopup="menu"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span>未分类</button>`
+      `<button type="button" class="tag-badge tag-badge--pick tag-badge--uncategorized${pickerTag === '' ? ' tag-badge--open' : ''}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="" title="选择分类" aria-haspopup="menu" aria-expanded="${pickerTag === '' ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span>未分类<span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
     )
   }
   if (status) {
@@ -607,7 +610,7 @@ function renderSkillCard(
     : ''
 
   return `<div class="skill-group">
-    <article class="skill-card${isEditing || isConfirmingDelete ? ' skill-card--open' : ''}" data-skill="${escapeHtml(skill.name)}">
+    <article class="skill-card${isEditing || isConfirmingDelete || pickerTag !== null ? ' skill-card--open' : ''}" data-skill="${escapeHtml(skill.name)}">
       <div class="skill-row-1">
         <div class="skill-title-wrap">
           ${titleHtml}
@@ -617,6 +620,7 @@ function renderSkillCard(
       </div>
       ${summaryHtml}
       ${row3Html}
+      ${renderSkillCategoryPicker(skill, state, isBusy)}
       ${tagEditorHtml}
       ${deleteConfirmHtml}
       ${noticeHtml}
@@ -660,7 +664,7 @@ function renderFooter(state: PanelState): string {
     if (checkResult.behind > 0) {
       const tip = formatUpdateTooltip()
       leftParts.push(
-        `<button type="button" class="update-btn" data-action="run-update" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"${updateBusy ? ' disabled' : ''}>${iconDownload(12)}</button>`
+        `<button type="button" class="update-btn" data-action="run-update" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"${updateBusy ? ' disabled' : ''}>${state.updateBusy ? iconSpinner(12) : iconDownload(12)}</button>`
       )
     } else {
       leftParts.push(
@@ -668,10 +672,6 @@ function renderFooter(state: PanelState): string {
       )
     }
   }
-
-  const spinnerHtml = updateBusy
-    ? `<span class="header-spinner" aria-label="${state.updateBusy ? '正在更新插件' : '正在检查更新'}">${iconSpinner(13)}</span>`
-    : ''
 
   let updateStatusHtml = ''
   if (state.updateState.kind === 'reloading') {
@@ -696,8 +696,7 @@ function renderFooter(state: PanelState): string {
     <div class="update-row">
       <div class="update-left">${leftParts.join('')}</div>
       <div class="update-right">
-        ${spinnerHtml}
-        <button type="button" class="icon-btn icon-btn--sm" data-action="check-update" title="检查更新" aria-label="检查更新"${updateBusy ? ' disabled' : ''}>${iconRefresh(13)}</button>
+        <button type="button" class="icon-btn icon-btn--sm" data-action="check-update" title="${state.updateChecking ? '正在检查更新' : '检查更新'}" aria-label="${state.updateChecking ? '正在检查更新' : '检查更新'}"${updateBusy ? ' disabled' : ''}>${state.updateChecking ? iconSpinner(13) : iconRefresh(13)}</button>
       </div>
     </div>
     ${updateStatusHtml}
@@ -792,7 +791,6 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
     ${bodyHtml}
     ${renderFooter(state)}
     ${renderCategoryContextMenu(state)}
-    ${renderSkillCategoryMenu(state)}
   </main>`
 }
 
@@ -874,9 +872,11 @@ export function mountPanelView(
   const onClick = (event: Event) => {
     const target = event.target as HTMLElement | null
     const openSkillMenu = controller.getState().skillCategoryMenu
-    if (!target?.closest('.cat-context-menu')) {
-      if (controller.getState().categoryMenu) controller.closeCategoryMenu()
-      if (openSkillMenu) controller.closeSkillCategoryMenu()
+    if (controller.getState().categoryMenu && !target?.closest('.cat-context-menu')) {
+      controller.closeCategoryMenu()
+    }
+    if (openSkillMenu && !target?.closest('.skill-cat-picker')) {
+      controller.closeSkillCategoryMenu()
     }
     const btn = target?.closest<HTMLElement>('[data-action]')
     if (!btn) return
@@ -888,18 +888,9 @@ export function mountPanelView(
         const skill = btn.dataset.skill
         const tag = btn.dataset.tag ?? ''
         if (!skill) break
-        // A second click on the same badge just closes the menu.
+        // A second click on the same badge just closes the picker.
         if (openSkillMenu && openSkillMenu.skill === skill && openSkillMenu.tag === tag) break
-        const rect = btn.getBoundingClientRect()
-        const win = root.ownerDocument?.defaultView
-        const viewW = win?.innerWidth ?? 360
-        const viewH = win?.innerHeight ?? 600
-        const tagCount = getOrderedTagCounts(controller.getState().list, controller.getState().categoryOrder).length
-        const menuH = Math.min(320, tagCount * 30 + 48)
-        const x = Math.min(Math.max(8, rect.left), Math.max(8, viewW - 188))
-        const below = rect.bottom + 4
-        const y = below + menuH <= viewH - 8 ? below : Math.max(8, rect.top - 4 - menuH)
-        controller.openSkillCategoryMenu(skill, tag, x, y)
+        controller.openSkillCategoryMenu(skill, tag)
         break
       }
       case 'move-skill-category': {
@@ -1224,6 +1215,26 @@ export function mountPanelView(
     }
   }
 
+  // The right-click category menu is fixed-position: once the list scrolls or the panel
+  // resizes it no longer sits next to its chip, so fade it out and close it.
+  let menuFadeTimer: ReturnType<typeof setTimeout> | null = null
+  const fadeOutCategoryMenu = (event: Event) => {
+    if (!controller.getState().categoryMenu || menuFadeTimer !== null) return
+    const target = event.target
+    if (target instanceof Element && target.closest('.cat-context-menu')) return
+    const menuEl = root.querySelector<HTMLElement>('.cat-context-menu')
+    if (!menuEl) {
+      controller.closeCategoryMenu()
+      return
+    }
+    menuEl.classList.add('cat-context-menu--leaving')
+    menuFadeTimer = setTimeout(() => {
+      menuFadeTimer = null
+      controller.closeCategoryMenu()
+    }, 120)
+  }
+  const win = doc.defaultView
+
   root.addEventListener('click', onClick)
   root.addEventListener('input', onInput)
   root.addEventListener('keydown', onKeyDown)
@@ -1233,6 +1244,8 @@ export function mountPanelView(
   root.addEventListener('drop', onDrop)
   root.addEventListener('dragend', onDragEnd)
   doc.addEventListener('click', onDocClick)
+  doc.addEventListener('scroll', fadeOutCategoryMenu, true)
+  win?.addEventListener('resize', fadeOutCategoryMenu)
 
   const unsub = controller.subscribe(paint)
   paint(controller.getState())
@@ -1248,5 +1261,8 @@ export function mountPanelView(
     root.removeEventListener('drop', onDrop)
     root.removeEventListener('dragend', onDragEnd)
     doc.removeEventListener('click', onDocClick)
+    doc.removeEventListener('scroll', fadeOutCategoryMenu, true)
+    win?.removeEventListener('resize', fadeOutCategoryMenu)
+    if (menuFadeTimer !== null) clearTimeout(menuFadeTimer)
   }
 }

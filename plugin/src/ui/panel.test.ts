@@ -2257,15 +2257,27 @@ test('clicking a skill category badge opens a picker; choosing a category moves 
 
   const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(html.includes('data-action="open-skill-category" data-skill="beta" data-tag="05 图解与架构"'))
-  assert.ok(!html.includes('skill-cat-menu'))
+  assert.ok(!html.includes('skill-cat-picker'))
 
-  controller.openSkillCategoryMenu('beta', '05 图解与架构', 20, 40)
+  controller.openSkillCategoryMenu('beta', '05 图解与架构')
   const menuHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
-  assert.ok(menuHtml.includes('skill-cat-menu'))
+  // The picker is rendered inline, inside beta's own card, so it scrolls with the card.
+  const betaCard = menuHtml.slice(
+    menuHtml.indexOf('<article class="skill-card skill-card--open" data-skill="beta"'),
+    menuHtml.indexOf('</article>', menuHtml.indexOf('data-skill="beta"'))
+  )
+  assert.ok(betaCard.includes('skill-cat-picker'))
+  assert.equal(menuHtml.split('class="skill-cat-picker"').length - 1, 1)
+  assert.ok(menuHtml.includes('aria-expanded="true"'))
   // Every known category is offered; the current one is checked and disabled.
   assert.ok(menuHtml.includes('data-action="move-skill-category" data-skill="beta" data-from="05 图解与架构" data-tag="04 网页与界面"'))
   assert.ok(menuHtml.includes('data-action="move-skill-category" data-skill="beta" data-from="05 图解与架构" data-tag="00 通用辅助"'))
-  assert.ok(/aria-checked="true"[^>]*data-tag="05 图解与架构" disabled/.test(menuHtml))
+  assert.ok(/aria-checked="true"[^>]*data-tag="05 图解与架构" title="当前分类" disabled/.test(menuHtml))
+
+  // Opening the tag editor (the 新分类 chip) folds the picker away.
+  controller.openTagEditor('beta')
+  assert.equal(controller.getState().skillCategoryMenu, null)
+  controller.cancelTagEditor()
 
   await controller.moveSkillToCategory('beta', '05 图解与架构', '04 网页与界面')
   assert.deepEqual(setTagsCalls, [{ name: 'beta', tags: ['04 网页与界面'] }])
@@ -2286,13 +2298,38 @@ test('clicking a skill category badge opens a picker; choosing a category moves 
   // A skill without categories shows a 未分类 badge; picking a category adds it.
   const uncatHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(uncatHtml.includes('data-action="open-skill-category" data-skill="gamma" data-tag=""'))
-  assert.ok(uncatHtml.includes('未分类</button>'))
+  assert.ok(uncatHtml.includes('></span>未分类<span class="tag-badge-caret"'))
   assert.ok(!uncatHtml.includes('data-skill="beta" data-tag="" '))
-  controller.openSkillCategoryMenu('gamma', '', 20, 40)
+  controller.openSkillCategoryMenu('gamma', '')
   const uncatMenu = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(!uncatMenu.includes('aria-checked="true"'))
   await controller.moveSkillToCategory('gamma', '', '04 网页与界面')
   assert.deepEqual(setTagsCalls[2], { name: 'gamma', tags: ['04 网页与界面'] })
   assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('data-skill="gamma" data-tag=""'))
   controller.dispose()
+})
+
+test('footer update buttons turn into their own spinner while busy, with no spinner beside them', () => {
+  const base = createInitialState()
+  const withCheck = {
+    ...base,
+    updateCheck: {
+      checkedAt: 0,
+      result: { root: '/r', branch: 'main', head: 'abc1234', upstream: 'origin/main', behind: 2, ahead: 0, dirty: false }
+    }
+  } as typeof base
+  const footerOf = (html: string) => html.slice(html.indexOf('<footer'))
+
+  const idle = footerOf(renderPanelHtml(withCheck, TEST_ASSETS))
+  assert.ok(!idle.includes('header-spinner'))
+  assert.ok(!idle.includes('class="spinner"'))
+
+  const checking = footerOf(renderPanelHtml({ ...withCheck, updateChecking: true }, TEST_ASSETS))
+  assert.ok(!checking.includes('header-spinner'))
+  assert.ok(/data-action="check-update"[^>]*disabled><span class="spinner"/.test(checking))
+  assert.ok(!/data-action="run-update"[^>]*disabled><span class="spinner"/.test(checking))
+
+  const updating = footerOf(renderPanelHtml({ ...withCheck, updateBusy: true }, TEST_ASSETS))
+  assert.ok(/data-action="run-update"[^>]*disabled><span class="spinner"/.test(updating))
+  assert.ok(!/data-action="check-update"[^>]*disabled><span class="spinner"/.test(updating))
 })
