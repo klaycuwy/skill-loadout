@@ -245,11 +245,12 @@ export function resolveLocalCliScript(options: ResolveLocalCliOptions = {}): str
   }
 
   // 2. Bundled CLI inside the local Loadout plugin repository checkout
+  // (findPluginRepoRoot only checks explicit pluginRepoPath, moduleDir, and USERPROFILE/HOME;
+  // it never walks process.cwd(), so an untrusted workspace cannot supply the CLI: v1.0.0 review D4)
   try {
     const repoRoot = findPluginRepoRoot({
       pluginRepoPath: options.pluginRepoPath,
       moduleDir: options.moduleDir,
-      cwd: options.cwd,
       env,
       platform,
       exists: options.exists ?? existsSync,
