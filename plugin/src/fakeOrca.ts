@@ -29,6 +29,10 @@ export type FakeOrcaOptions = {
   /** `orca worktree show` answers, by --worktree selector; any other selector is refused. */
   worktreePaths?: Record<string, string>
   onRead?: (count: number) => void | Promise<void>
+  /** What `terminal list --include-visual-layouts` answers; defaults to no terminals. */
+  terminalList?: () => unknown
+  /** Handles of terminals a past run left open: `terminal close` accepts them. */
+  leftovers?: string[]
 }
 
 export type FakeOrca = {
@@ -224,6 +228,9 @@ export function createFakeOrca(options: FakeOrcaOptions = {}): FakeOrca {
       const path = options.worktreePaths?.[flag(args, '--worktree') ?? '']
       return path ? reply({ worktree: { path } }) : refuse('selector_not_found')
     }
+    if (verb === 'terminal list') {
+      return reply(options.terminalList?.() ?? { terminals: [], visualLayouts: [] })
+    }
     if (verb === 'terminal create') {
       const code = options.rejectCreate?.(flag(args, '--worktree') ?? '')
       if (code) return refuse(code)
@@ -236,11 +243,16 @@ export function createFakeOrca(options: FakeOrcaOptions = {}): FakeOrca {
     }
     const handle = flag(args, '--terminal') ?? ''
     const terminal = terminals.get(handle)
-    if (!terminal) return refuse('terminal_handle_stale')
-    if (verb === 'terminal close') {
+    if (verb === 'terminal close' && options.leftovers?.includes(handle)) {
       closed.push(handle)
       return reply({ close: { handle, ptyKilled: true } })
     }
+    if (verb === 'terminal close') {
+      if (!terminal) return refuse('terminal_handle_stale')
+      closed.push(handle)
+      return reply({ close: { handle, ptyKilled: true } })
+    }
+    if (!terminal) return refuse('terminal_handle_stale')
     const step = terminal.steps[terminal.reads] ?? { tail: [] }
     terminal.reads += 1
     await options.onRead?.(terminal.reads)

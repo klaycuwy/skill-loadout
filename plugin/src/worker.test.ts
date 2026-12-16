@@ -11,6 +11,7 @@ import {
 } from './fakeOrca'
 import { createActivate, type WorkerDeps } from './worker'
 import { pathFromWorkspaceId } from './target'
+import { resetTerminalSweepForTests } from './remote'
 
 const PATH = "/home/klaycuwy/orca/projects/bob's orca skill"
 const REPO = '429bc7e6-4094-491c-b608-ec89900df349'
@@ -28,6 +29,7 @@ async function start(
     deps?: WorkerDeps
   } = {}
 ) {
+  resetTerminalSweepForTests()
   const fake = createFakeOrca({ environments: [{ id: 'env-1', name: 'server' }], ...fakeOptions })
   const focused = setup.focused === undefined ? ID : setup.focused
   const host = mockHost({
@@ -87,7 +89,9 @@ test('skills.list sends the documented argument arrays and returns the decoded J
     ['environment', 'list', '--json'],
     ['terminal', 'create', ...env, '--worktree', `id:${ID}`, '--title', 'skill-sync', '--command', command, '--json'],
     ['terminal', 'read', ...env, '--terminal', 'term_1', '--cursor', '0', '--limit', '2000', '--json'],
-    ['terminal', 'close', ...env, '--terminal', 'term_1', '--tab', '--json']
+    ['terminal', 'close', ...env, '--terminal', 'term_1', '--tab', '--json'],
+    // The first run in a workspace also looks for `skill-sync` tabs a past run left open.
+    ['terminal', 'list', ...env, '--worktree', `id:${ID}`, '--include-visual-layouts', '--json']
   ])
   assert.deepEqual(worker.refusals, [])
 })
@@ -398,7 +402,8 @@ test('concurrent requests run one terminal at a time', async () => {
     worker.request('skills.list')
   ])
   assert.ok(responses.every((r) => r.ok))
-  const terminalVerbs = fake.verbs().filter((v) => v.startsWith('terminal'))
+  // The background sweep for leftover tabs is not part of a run.
+  const terminalVerbs = fake.verbs().filter((v) => v.startsWith('terminal') && v !== 'terminal list')
   const one = ['terminal create', 'terminal read', 'terminal read', 'terminal close']
   assert.deepEqual(terminalVerbs, [...one, ...one, ...one])
 })

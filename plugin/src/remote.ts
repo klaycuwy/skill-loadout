@@ -24,6 +24,10 @@ export type RunOptions = {
   log?: (message: string) => void
   /** Waits before each retry of a call that could not reach the server; tests pass short ones. */
   connectRetryDelaysMs?: readonly number[]
+  /** Waits before each retry of closing the terminal; tests pass short ones. */
+  closeRetryDelaysMs?: readonly number[]
+  /** Delay before sweeping after `terminal create` timed out; tests pass a short one. */
+  sweepAfterCreateTimeoutMs?: number
 }
 
 export type RemoteOutput = {
@@ -46,6 +50,16 @@ const CLOSE_TIMEOUT_MS = 15_000
 /** A slow relayed link (hundreds of ms per round trip) sometimes fails the CLI's connect. */
 const CONNECT_RETRY_DELAYS_MS = [1_500, 3_000, 5_000]
 const CLOSE_RETRY_DELAYS_MS = [1_000, 2_500]
+const LIST_TIMEOUT_MS = 15_000
+/** At most one sweep for leftover `skill-sync` tabs per workspace in this window. */
+const SWEEP_INTERVAL_MS = 60_000
+/** A leftover with no completion sentinel is closed only once it has been quiet this long. */
+const SWEEP_STALE_MS = 5 * 60_000
+const SWEEP_AFTER_CREATE_TIMEOUT_MS = 10_000
+
+/** Handles this worker created and has not finished closing: a sweep never touches them. */
+const ownHandles = new Set<string>()
+const lastSweepAt = new Map<string, number>()
 
 function isConnectFailure(err: unknown): boolean {
   return err instanceof SkillSyncError && err.code === 'remote_runtime_unavailable'
@@ -169,11 +183,21 @@ async function createTerminal(
   }
 
   try {
-    return await create(worktreeSelector(target.workspaceId))
+    try {
+      return await create(worktreeSelector(target.workspaceId))
+    } catch (err) {
+      // Only an explicit refusal is retried: after a timeout a terminal may already exist.
+      if (!(err instanceof SkillSyncError) || !err.rejected || options.signal?.aborted) throw err
+      return await create(`path:${target.path}`)
+    }
   } catch (err) {
-    // Only an explicit refusal is retried: after a timeout a terminal may already exist.
-    if (!(err instanceof SkillSyncError) || !err.rejected || options.signal?.aborted) throw err
-    return create(`path:${target.path}`)
+    // A timed-out create may still have opened a terminal whose handle never reached us,
+    // so nothing would close it. Look for it once its command has had time to finish.
+    if (err instanceof SkillSyncError && err.code === 'orca_cli_timeout') {
+      const delay = options.sweepAfterCreateTimeoutMs ?? SWEEP_AFTER_CREATE_TIMEOUT_MS
+      setTimeout(() => sweepLeftoverTerminals(target, environmentArgs, options, true), delay)
+    }
+    throw err
   }
 }
 
@@ -197,6 +221,7 @@ async function runNow(
     withSentinel(shellCommand, nonce),
     { ...options, cli }
   )
+  ownHandles.add(handle)
 
   let lines: string[] = []
   try {
@@ -268,6 +293,7 @@ async function runNow(
     // Never pass the caller's AbortSignal: switching workspaces aborts the request, and cleanup
     // must still retry through transient relay/timeout failures so no `skill-sync` tab is left open.
     closeTerminalInBackground(environmentArgs, handle, options)
+    sweepLeftoverTerminals(target, environmentArgs, options, false)
   }
 }
 
@@ -276,25 +302,136 @@ function closeTerminalInBackground(
   handle: string,
   options: RunOptions
 ): void {
+  void closeTerminal(environmentArgs, handle, options).finally(() => {
+    // `terminal list` can still show a tab for a moment after it closed: keep it ours a while
+    // longer so a sweep does not close it a second time.
+    const timer = setTimeout(() => ownHandles.delete(handle), SWEEP_INTERVAL_MS)
+    ;(timer as { unref?: () => void }).unref?.()
+  })
+}
+
+async function closeTerminal(
+  environmentArgs: readonly string[],
+  handle: string,
+  options: RunOptions
+): Promise<void> {
   const closeCli = withConnectRetry(options.cli, undefined, options.connectRetryDelaysMs, options.log)
-  const retryDelays = options.connectRetryDelaysMs ?? CLOSE_RETRY_DELAYS_MS
-  void (async () => {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await closeCli.call(['terminal', 'close', ...environmentArgs, '--terminal', handle, '--tab'], {
-          timeoutMs: CLOSE_TIMEOUT_MS
-        })
+  const retryDelays = options.closeRetryDelaysMs ?? CLOSE_RETRY_DELAYS_MS
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await closeCli.call(['terminal', 'close', ...environmentArgs, '--terminal', handle, '--tab'], {
+        timeoutMs: CLOSE_TIMEOUT_MS
+      })
+      return
+    } catch (err: unknown) {
+      const rejected = err instanceof SkillSyncError && err.rejected
+      if (rejected || attempt >= retryDelays.length) {
+        options.log?.(`skill-sync: could not close terminal ${handle}: ${errorMessageOf(err)}`)
         return
-      } catch (err: unknown) {
-        const rejected = err instanceof SkillSyncError && err.rejected
-        if (rejected || attempt >= retryDelays.length) {
-          options.log?.(`skill-sync: could not close terminal ${handle}: ${errorMessageOf(err)}`)
-          return
-        }
-        await sleep(retryDelays[attempt])
+      }
+      await sleep(retryDelays[attempt])
+    }
+  }
+}
+
+type ListedTerminal = { handle?: unknown; preview?: unknown; lastOutputAt?: unknown }
+type LayoutNode = { type?: unknown; handle?: unknown; [key: string]: unknown }
+type ListResult = {
+  terminals?: ListedTerminal[]
+  visualLayouts?: { root?: LayoutNode }[]
+} | null
+
+const FINISHED = new RegExp(`${SENTINEL_PREFIX}_[0-9a-f]+:\\d+`)
+
+function terminalHandlesIn(node: unknown, out: string[]): void {
+  if (Array.isArray(node)) {
+    for (const child of node) terminalHandlesIn(child, out)
+    return
+  }
+  if (!node || typeof node !== 'object') return
+  const n = node as LayoutNode
+  if (n.type === 'terminal' && typeof n.handle === 'string') out.push(n.handle)
+  for (const value of Object.values(n)) {
+    if (value && typeof value === 'object') terminalHandlesIn(value, out)
+  }
+}
+
+/** Handles of every terminal pane inside a tab titled `skill-sync`. */
+export function skillSyncTabHandles(layouts: unknown): string[] {
+  const handles: string[] = []
+  const visitTabs = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) visitTabs(child)
+      return
+    }
+    if (!node || typeof node !== 'object') return
+    const n = node as Record<string, unknown>
+    if (Array.isArray(n.tabs)) {
+      for (const tab of n.tabs as Record<string, unknown>[]) {
+        if (tab && tab.title === TERMINAL_TITLE) terminalHandlesIn(tab.panes, handles)
       }
     }
-  })()
+    for (const [key, value] of Object.entries(n)) {
+      if (key !== 'tabs' && value && typeof value === 'object') visitTabs(value)
+    }
+  }
+  visitTabs(layouts)
+  return [...new Set(handles)]
+}
+
+/**
+ * Closes `skill-sync` tabs a past run left behind (a create that timed out after the server
+ * had opened the terminal, a close that never got through, a worker that was restarted).
+ * Only tabs whose command has finished, or that have been quiet for minutes, are closed, so a
+ * run from another client of the same server is never cut short. Never throws.
+ */
+function sweepLeftoverTerminals(
+  target: RemoteTarget,
+  environmentArgs: readonly string[],
+  options: RunOptions,
+  force: boolean
+): void {
+  const key = `${target.environment ?? ''}\u0000${target.workspaceId}`
+  const now = Date.now()
+  if (!force && now - (lastSweepAt.get(key) ?? 0) < SWEEP_INTERVAL_MS) return
+  lastSweepAt.set(key, now)
+
+  void (async () => {
+    const cli = withConnectRetry(options.cli, undefined, options.connectRetryDelaysMs, options.log)
+    const result = (await cli.call(
+      [
+        'terminal',
+        'list',
+        ...environmentArgs,
+        '--worktree',
+        worktreeSelector(target.workspaceId),
+        '--include-visual-layouts'
+      ],
+      { timeoutMs: LIST_TIMEOUT_MS }
+    )) as ListResult
+    const byHandle = new Map<string, ListedTerminal>()
+    for (const t of result?.terminals ?? []) {
+      if (typeof t.handle === 'string') byHandle.set(t.handle, t)
+    }
+    for (const handle of skillSyncTabHandles(result?.visualLayouts ?? [])) {
+      if (ownHandles.has(handle)) continue
+      const info = byHandle.get(handle)
+      const finished = typeof info?.preview === 'string' && FINISHED.test(info.preview)
+      const quietSince = typeof info?.lastOutputAt === 'number' ? info.lastOutputAt : null
+      const stale = quietSince !== null && Date.now() - quietSince > SWEEP_STALE_MS
+      if (!finished && !stale) continue
+      options.log?.(`skill-sync: closing leftover terminal ${handle}`)
+      await closeTerminal(environmentArgs, handle, options)
+    }
+  })().catch((err: unknown) => {
+    options.log?.(`skill-sync: could not sweep leftover terminals: ${errorMessageOf(err)}`)
+  })
+}
+
+/** Tests only: forget sweep throttling and handles from earlier tests. */
+export function resetTerminalSweepForTests(): void {
+  ownHandles.clear()
+  lastSweepAt.clear()
 }
 
 export function runInWorkspace(

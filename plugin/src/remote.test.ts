@@ -3,12 +3,27 @@ import { gzipSync } from 'node:zlib'
 import { assert, test } from 'orca/testing'
 import { createFakeOrca, sentinel } from './fakeOrca'
 import { createOrcaCli } from './orcaCli'
-import { createSerialQueue, runInWorkspace, withSentinel } from './remote'
+import {
+  createSerialQueue,
+  resetTerminalSweepForTests,
+  runInWorkspace,
+  skillSyncTabHandles,
+  withSentinel
+} from './remote'
+import { SkillSyncError } from './errors'
 import { buildSkillCommand, parseFrame } from './skills'
 import { cleanTerminalLines } from './shell'
 import { frameLines } from './fakeOrca'
 
 const TARGET = { workspaceId: 'r::/srv/w', path: '/srv/w', environment: 'e' }
+
+async function waitFor(check: () => boolean, ms = 1000): Promise<void> {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error('condition not met in time')
+    await new Promise((r) => setTimeout(r, 2))
+  }
+}
 
 async function codeOf(promise: Promise<unknown>): Promise<string> {
   try {
@@ -100,39 +115,132 @@ test('control characters and oversized commands are refused', () => {
   assert.throws(build('/a', Array.from({ length: 30 }, (_, i) => `${'n'.repeat(200)}${i}`)), /Too many/)
 })
 
-test('abort while polling closes the terminal and retries close even after abort', async () => {
+test('abort while polling closes the terminal, retrying a close that failed in transit', async () => {
+  resetTerminalSweepForTests()
   const controller = new AbortController()
   let closeAttempts = 0
   const fake = createFakeOrca({ onRead: (count) => void (count === 2 && controller.abort()) })
   const code = await codeOf(
     runInWorkspace(TARGET, 'true', {
       cli: createOrcaCli(async (args, options) => {
-        if (args[1] === 'close') {
-          closeAttempts += 1
-          if (closeAttempts === 1) {
-            return {
-              stdout: JSON.stringify({
-                ok: false,
-                error: { code: 'remote_runtime_unavailable', message: 'relay hiccup' }
-              }),
-              stderr: '',
-              exitCode: 1
-            }
-          }
+        if (args[1] === 'close' && ++closeAttempts === 1) {
+          // No JSON envelope: the request may never have arrived, so it is worth another try.
+          return { stdout: '', stderr: 'connection reset', exitCode: 1 }
         }
         return fake.runner(args, options)
       }),
       timeoutMs: 5000,
       pollIntervalMs: 5,
-      connectRetryDelaysMs: [1, 1],
+      connectRetryDelaysMs: [],
+      closeRetryDelaysMs: [1],
       signal: controller.signal
     })
   )
   assert.equal(code, 'cancelled')
-  // Wait briefly for the detached retry to finish closing the tab.
-  await new Promise((r) => setTimeout(r, 30))
+  await waitFor(() => fake.closed.length === 1)
   assert.equal(closeAttempts, 2)
   assert.deepEqual(fake.closed, ['term_1'])
+})
+
+/** One `skill-sync` tab per handle, plus an unrelated shell tab, as `terminal list` shows them. */
+function listing(rows: { handle: string; title?: string; preview?: string; lastOutputAt?: number }[]) {
+  return {
+    terminals: rows.map((r) => ({
+      handle: r.handle,
+      title: 'user@server: ~',
+      preview: r.preview ?? '',
+      lastOutputAt: r.lastOutputAt ?? Date.now()
+    })),
+    visualLayouts: [
+      {
+        worktreeId: TARGET.workspaceId,
+        root: {
+          type: 'group',
+          tabs: rows.map((r) => ({
+            tabId: `tab_${r.handle}`,
+            title: r.title ?? 'skill-sync',
+            panes: { type: 'terminal', handle: r.handle, title: 'user@server: ~' }
+          }))
+        }
+      }
+    ]
+  }
+}
+
+test('leftover skill-sync tabs are closed once finished or long quiet; running ones and other tabs stay', async () => {
+  resetTerminalSweepForTests()
+  const old = Date.now() - 10 * 60_000
+  const fake = createFakeOrca({
+    script: ({ nonce }) => [{ tail: [sentinel(nonce)] }],
+    leftovers: ['done', 'quiet', 'busy', 'shell'],
+    terminalList: () =>
+      listing([
+        { handle: 'done', preview: `$ x\nOSK_DONE_abc123:0\nuser@server:~$` },
+        { handle: 'quiet', preview: 'stuck', lastOutputAt: old },
+        { handle: 'busy', preview: 'still working' },
+        { handle: 'shell', title: 'bash', preview: 'OSK_DONE_abc123:0', lastOutputAt: old }
+      ])
+  })
+  const run = () =>
+    runInWorkspace(TARGET, 'true', { cli: createOrcaCli(fake.runner), timeoutMs: 5000, pollIntervalMs: 5 })
+
+  await run()
+  await waitFor(() => fake.closed.length === 3)
+  assert.deepEqual([...fake.closed].sort(), ['done', 'quiet', 'term_1'])
+  const list = fake.calls.find((a) => a[1] === 'list')
+  assert.deepEqual(list, [
+    'terminal', 'list', '--environment', 'e', '--worktree', `id:${TARGET.workspaceId}`,
+    '--include-visual-layouts', '--json'
+  ])
+
+  // A second run soon after does not list again.
+  await run()
+  await waitFor(() => fake.closed.includes('term_2'))
+  assert.equal(fake.calls.filter((a) => a[1] === 'list').length, 1)
+})
+
+test('a terminal whose create timed out is found by title and closed later', async () => {
+  resetTerminalSweepForTests()
+  let leaked = ''
+  const fake = createFakeOrca({
+    terminalList: () => (leaked ? listing([{ handle: leaked, preview: 'OSK_DONE_ffff:0' }]) : listing([]))
+  })
+  const code = await codeOf(
+    runInWorkspace(TARGET, 'true', {
+      cli: createOrcaCli(async (args, options) => {
+        if (args[1] === 'create') {
+          // The server opened the terminal, but its answer came too late.
+          await fake.runner(args, options)
+          leaked = 'term_1'
+          throw new SkillSyncError('orca_cli_timeout', '`orca` did not answer within 30000 ms.')
+        }
+        return fake.runner(args, options)
+      }),
+      timeoutMs: 5000,
+      pollIntervalMs: 5,
+      sweepAfterCreateTimeoutMs: 1
+    })
+  )
+  assert.equal(code, 'orca_cli_timeout')
+  await waitFor(() => fake.closed.length === 1)
+  assert.deepEqual(fake.closed, ['term_1'])
+})
+
+test('skill-sync tabs are found inside split panes', () => {
+  const handles = skillSyncTabHandles([
+    {
+      root: {
+        type: 'split',
+        children: [
+          { type: 'group', tabs: [{ title: 'skill-sync', panes: { type: 'split', children: [
+            { type: 'terminal', handle: 'a' }, { type: 'terminal', handle: 'b' }
+          ] } }] },
+          { type: 'group', tabs: [{ title: 'bash', panes: { type: 'terminal', handle: 'c' } }] }
+        ]
+      }
+    }
+  ])
+  assert.deepEqual(handles, ['a', 'b'])
 })
 
 test('abort during terminal create still learns the handle and closes it', async () => {
