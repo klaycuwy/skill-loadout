@@ -3,6 +3,7 @@
 //   node plugin/scripts/preview.mjs && node plugin/scripts/preview.mjs --theme light
 //   node plugin/scripts/preview.mjs --lang en && node plugin/scripts/preview.mjs --lang en --theme light
 //   node scripts/promo-video.mjs [--lang en|zh-CN] [--fps 30]
+//   node scripts/promo-video.mjs --remux     # only rebuild the soundtrack of the existing videos
 //
 // Writes docs/media/promo.<lang>.mp4 (1920×1080, H.264). The video is an HTML stage whose every
 // element is placed by a pure function of time, `renderAt(t)`, so each frame is deterministic.
@@ -14,6 +15,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { writeSoundtrack } from './promo-audio.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const PREVIEW = path.join(ROOT, 'plugin', '.preview')
@@ -95,6 +97,27 @@ const S = {
   outro: [28.2, 32.5]
 }
 const DURATION = 32.5
+/** Loudness target for the soundtrack: -16 LUFS is the usual level for web video. */
+const LOUDNORM = 'loudnorm=I=-16:TP=-1.5:LRA=11'
+// Cursor clicks: [t, x, y] in stage pixels (the + button, then the globe of a category).
+const CLICKS = [[17.5, 1527, 103], [22.1, 1632, 280]]
+
+/** Sound effect times, taken from the same timeline as the animation so sound and picture agree. */
+function soundEvents() {
+  const starts = Object.entries(S).filter(([id]) => id !== 'intro').map(([, [tin]]) => tin)
+  return {
+    impact: [0.05],
+    whoosh: starts,
+    // The four agent logos pop in on the intro and on the solution scene (delays match data-d).
+    pop: [0, 1, 2, 3].map((i) => S.intro[0] + 1.0 + i * 0.15).concat([0, 1, 2, 3].map((i) => S.solution[0] + 1.0 + i * 0.12)),
+    hover: [11.0],
+    click: CLICKS.map(([t]) => t),
+    shimmer: [11.2, 17.8, 22.1], // the highlight rings
+    chime: [S.outro[0] + 0.25],
+    beatFrom: S.toggle[0],
+    beatTo: S.where[1]
+  }
+}
 
 const BLOCKS_SVG = (size) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="14" y="3" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/></svg>`
@@ -282,7 +305,7 @@ const CURSOR = [
   [16.3, 1650, 700, 0], [16.6, 1650, 600, 1], [17.2, 1527, 103, 1], [17.8, 1527, 103, 1], [18.4, 1350, 320, 1], [19.0, 1350, 320, 0],
   [20.9, 1650, 800, 0], [21.2, 1650, 700, 1], [21.9, 1632, 280, 1], [22.4, 1632, 280, 1], [22.8, 1500, 420, 1], [23.2, 1500, 420, 0]
 ];
-const CLICKS = [[17.5, 1527, 103], [22.1, 1632, 280]];
+const CLICKS = ${JSON.stringify(CLICKS)};
 
 const animated = [...document.querySelectorAll('.a')].map((el) => ({
   el, kind: el.dataset.a, delay: Number(el.dataset.d || 0), scene: el.closest('.scene').id
@@ -413,9 +436,12 @@ async function render(lang) {
       if (result.value) break
       await new Promise((r) => setTimeout(r, 100))
     }
+    const wav = path.join(tmp, 'soundtrack.wav')
+    writeSoundtrack(wav, { duration: DURATION, events: soundEvents() })
     const ffmpeg = spawn('ffmpeg', [
-      '-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'png', '-i', '-',
-      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '20', '-preset', 'slow', '-movflags', '+faststart', out
+      '-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'png', '-i', '-', '-i', wav,
+      '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '20', '-preset', 'slow',
+      '-af', LOUDNORM, '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', out
     ], { stdio: ['pipe', 'inherit', 'inherit'] })
     const done = new Promise((r, j) => ffmpeg.on('close', (code) => (code === 0 ? r() : j(new Error(`ffmpeg exited ${code}`)))))
     const frames = Math.round(DURATION * FPS)
@@ -452,6 +478,23 @@ if (process.argv.includes('--frame')) {
     console.log(file)
   }
   await close()
+} else if (process.argv.includes('--remux')) {
+  // Keep the picture, replace the soundtrack: seconds instead of minutes when only the audio changed.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'promo-'))
+  const wav = path.join(tmp, 'soundtrack.wav')
+  writeSoundtrack(wav, { duration: DURATION, events: soundEvents() })
+  for (const lang of LANGS) {
+    const out = path.join(OUT_DIR, `promo.${lang}.mp4`)
+    const next = path.join(tmp, `promo.${lang}.mp4`)
+    await new Promise((resolve, reject) => {
+      spawn('ffmpeg', ['-y', '-loglevel', 'error', '-i', out, '-i', wav, '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
+        '-af', LOUDNORM, '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', next], { stdio: 'inherit' })
+        .on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}`))))
+    })
+    fs.copyFileSync(next, out)
+    console.log(`remuxed ${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1048576).toFixed(1)} MB)`)
+  }
+  fs.rmSync(tmp, { recursive: true, force: true })
 } else {
   for (const lang of LANGS) await render(lang)
 }
