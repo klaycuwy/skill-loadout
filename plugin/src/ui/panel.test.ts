@@ -32,6 +32,8 @@ import {
   formatRemoveConfirm,
   formatTargetLine,
   formatUpdateTooltip,
+  formatSkillError,
+  gitFailureHint,
   parseTagInput
 } from './messages'
 import { renderPanelHtml } from './render'
@@ -2550,4 +2552,24 @@ test('catalog install shows the version only and skips the git update check', as
   assert.ok(!html.includes('data-action="check-update"'))
   assert.ok(!html.includes('data-action="run-update"'))
   controller.dispose()
+})
+
+// A git failure names its likely cause from git's output instead of one vague sentence.
+test('gitFailureHint tells a network failure from a sign-in failure', () => {
+  const tls =
+    "fatal: unable to access 'https://github.com/klaycuwy/skill-loadout.git/': schannel: failed to receive handshake, SSL/TLS connection failed"
+  assert.equal(gitFailureHint(tls), '连接 GitHub 失败，请检查网络或代理后重试。')
+  assert.equal(
+    gitFailureHint("fatal: unable to access 'https://github.com/x/y.git/': Could not resolve host: github.com"),
+    '连接 GitHub 失败，请检查网络或代理后重试。'
+  )
+  assert.match(
+    gitFailureHint("fatal: could not read Username for 'https://github.com': terminal prompts disabled"),
+    /登录凭据/
+  )
+  assert.match(gitFailureHint('remote: Repository not found.'), /登录凭据/)
+  assert.equal(gitFailureHint('error: something else'), '拉取更新时发生错误，请查看详细信息。')
+  const formatted = formatSkillError({ code: 'git_failed', message: 'git fetch failed (exit 128).', output: tls })
+  assert.equal(formatted.message, '连接 GitHub 失败，请检查网络或代理后重试。')
+  assert.equal(formatted.detailsText, tls)
 })

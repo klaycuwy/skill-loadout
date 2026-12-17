@@ -330,6 +330,24 @@ function extractParenNames(message: string): string | null {
   return match?.[1]?.trim() || null
 }
 
+/** Git output that means GitHub could not be reached: TLS, DNS, proxy, timeout, refused or reset connections. */
+const GIT_NETWORK_PATTERN =
+  /SSL|TLS|schannel|handshake|Could not resolve host|Failed to connect|Connection (?:timed out|refused|reset|was reset)|timed out|proxy|Recv failure|unable to access .*: (?:Empty reply|OpenSSL)|early EOF|RPC failed|Couldn't connect/i
+/** Git output that means the repository refused us: missing sign-in, wrong account or no access. */
+const GIT_AUTH_PATTERN =
+  /Authentication failed|could not read Username|terminal prompts disabled|Repository not found|Permission denied|\b40[13]\b/i
+
+/** One sentence for a failed git step, chosen from what git printed. */
+export function gitFailureHint(output: string): string {
+  if (GIT_AUTH_PATTERN.test(output)) {
+    return '无法访问插件仓库：GitHub 登录凭据缺失或没有权限，请在终端里运行一次 git fetch 完成登录后重试。'
+  }
+  if (GIT_NETWORK_PATTERN.test(output)) {
+    return '连接 GitHub 失败，请检查网络或代理后重试。'
+  }
+  return '拉取更新时发生错误，请查看详细信息。'
+}
+
 export function formatSkillError(error: SkillError): FormattedError {
   switch (error.code) {
     case 'UNKNOWN_COMMAND':
@@ -569,7 +587,8 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'git_failed':
       return {
         title: 'Git 操作失败',
-        message: '拉取更新时发生错误，请检查网络或仓库权限。',
+        // Name the likely cause from git's own output, so a flaky network is not read as a permission problem.
+        message: gitFailureHint(error.output || error.message),
         showDetails: Boolean(error.output),
         detailsText: error.output || error.message
       }
