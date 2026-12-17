@@ -34,8 +34,10 @@ import {
   formatUpdateTooltip,
   formatSkillError,
   gitFailureHint,
-  parseTagInput
+  parseTagInput,
+  summarizeSkillStatus
 } from './messages'
+import { getLang, langFromLocale, setLang } from './i18n'
 import { renderPanelHtml } from './render'
 import { PANEL_STYLES } from './styles'
 import {
@@ -2572,4 +2574,89 @@ test('gitFailureHint tells a network failure from a sign-in failure', () => {
   const formatted = formatSkillError({ code: 'git_failed', message: 'git fetch failed (exit 128).', output: tls })
   assert.equal(formatted.message, '连接 GitHub 失败，请检查网络或代理后重试。')
   assert.equal(formatted.detailsText, tls)
+})
+
+// ---- Language: the panel follows Orca's locale (window.orca.locale) ----
+
+test('langFromLocale: every Chinese variant is Chinese, everything else English, unknown stays Chinese', () => {
+  for (const locale of ['zh', 'zh-CN', 'zh-Hans', 'zh-TW', 'zh_HK', 'ZH-cn']) {
+    assert.equal(langFromLocale(locale), 'zh', locale)
+  }
+  for (const locale of ['en', 'en-US', 'ja-JP', 'de', 'fr-FR', 'zhx']) {
+    assert.equal(langFromLocale(locale), 'en', locale)
+  }
+  // No window.orca (tests, scripts): keep the original Chinese UI.
+  assert.equal(langFromLocale(undefined), 'zh')
+  assert.equal(langFromLocale(''), 'zh')
+})
+
+/** Runs `fn` in English and always switches back, so other tests keep seeing Chinese. */
+async function inEnglish(fn: () => void | Promise<void>): Promise<void> {
+  const before = getLang()
+  setLang('en')
+  try {
+    await fn()
+  } finally {
+    setLang(before)
+  }
+}
+
+const CJK = /[\u4e00-\u9fff]/
+
+test('English: messages and errors have no Chinese left', async () => {
+  await inEnglish(() => {
+    assert.equal(formatTargetLine(localTarget), 'This computer')
+    assert.equal(formatTargetLine(remoteTarget), 'Server my-server')
+    assert.equal(formatAgentTooltip('Claude', true), 'Claude: on, click to remove')
+    assert.equal(formatUpdateTooltip(), 'Update to the latest version')
+    assert.ok(formatGlobalEnableConfirm('01 Dev', 3).includes('"01 Dev"'))
+    assert.ok(!CJK.test(formatGlobalToggleTooltip('Web', false)))
+    assert.ok(!CJK.test(formatAllAgentsTooltip(true)))
+    assert.ok(!CJK.test(parseTagInput('x'.repeat(40)).error ?? ''))
+    assert.ok(!CJK.test(gitFailureHint('fatal: unable to access: Could not resolve host: github.com')))
+    for (const code of [
+      'UNKNOWN_COMMAND', 'INVALID_URL', 'REPO_NOT_FOUND', 'REF_NOT_FOUND', 'PATH_NOT_FOUND', 'DOWNLOAD_FAILED',
+      'DOWNLOAD_EXPIRED', 'GIT_NOT_FOUND', 'no_focused_workspace', 'workspace_path_unknown',
+      'server_cli_not_installed', 'local_cli_not_installed', 'node_not_found', 'local_command_failed',
+      'environment_ambiguous', 'environment_not_found', 'orca_cli_not_found', 'unsupported_workspace', 'timeout',
+      'output_truncated', 'REMOVE_BLOCKED', 'remote_runtime_unavailable', 'WORKSPACE_CHANGED', 'SKILL_IS_GLOBAL',
+      'TRASH_NOT_FOUND', 'SKILL_EXISTS', 'invalid_agent', 'INVALID_TAG', 'INVALID_NAME', 'plugin_repo_dirty',
+      'plugin_repo_diverged', 'plugin_managed_by_orca', 'plugin_repo_not_found', 'plugin_repo_mismatch',
+      'git_not_found', 'git_failed', 'something_else'
+    ]) {
+      const f = formatSkillError({ code, message: 'detail (a, b)' })
+      assert.ok(!CJK.test(f.title) && !CJK.test(f.message), `${code}: ${f.title} / ${f.message}`)
+    }
+    const skill = makeList().skills.find((s) => s.name === 'gamma')!
+    const summary = summarizeSkillStatus(skill.agents, skill.links, makeList().targets)
+    assert.ok(summary && !CJK.test(summary.text) && summary.text.includes('; '), summary?.text)
+  })
+})
+
+test('English: the whole panel renders without Chinese UI text', async () => {
+  await inEnglish(async () => {
+    const list = makeList()
+    // Fixture skills carry Chinese names and descriptions (user data, shown as is); use English ones here.
+    for (const skill of list.skills) {
+      skill.displayName = skill.name
+      skill.description = `${skill.name} description`
+    }
+    const bridge = createMockBridge({
+      requests: {
+        'skills.list': () => ({ ok: true, target: remoteTarget, result: list }),
+        'plugin.checkUpdate': () => ({
+          ok: true,
+          result: { root: '/repo', branch: 'main', head: 'fc2d419', upstream: 'origin/main', behind: 0, ahead: 0, dirty: false }
+        })
+      }
+    })
+    const controller = new PanelController(bridge)
+    controller.start()
+    await flushMicrotasks()
+    const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+    const text = html.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<svg[\s\S]*?<\/svg>/g, '')
+    assert.ok(!CJK.test(text), `Chinese left: ${text.match(/.{0,40}[\u4e00-\u9fff]+.{0,40}/)?.[0]}`)
+    assert.ok(html.includes('This workspace · on'))
+    assert.ok(html.includes('Server my-server'))
+  })
 })

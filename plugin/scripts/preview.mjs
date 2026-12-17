@@ -1,7 +1,10 @@
 // Builds/serves the HTML panel and renders dark-theme 480px PNG previews in headless Chrome
 // with a mocked `window.orca` backed by fixtures from src/fakeOrca.ts.
 //
-//   node plugin/scripts/preview.mjs [--theme dark|light] [--width 480]
+//   node plugin/scripts/preview.mjs [--theme dark|light] [--width 480] [--lang zh|en]
+//
+// --lang en renders the panel in English (the mocked Orca locale is en-US) with English demo skills
+// and writes to .preview/en/; the default is Chinese into .preview/.
 
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
@@ -29,7 +32,6 @@ const {
 } = await import('../src/fakeOrca.ts')
 
 const PLUGIN_DIR = path.resolve(import.meta.dirname, '..')
-const OUT_DIR = path.join(PLUGIN_DIR, '.preview')
 const CHROME_BIN = process.env.CHROME_BIN || '/usr/bin/google-chrome'
 
 function parseArg(flag, fallback) {
@@ -39,6 +41,17 @@ function parseArg(flag, fallback) {
 
 const THEME = parseArg('--theme', 'dark') === 'light' ? 'light' : 'dark'
 const WIDTH = Number(parseArg('--width', '480')) || 480
+const LANG = parseArg('--lang', 'zh') === 'en' ? 'en' : 'zh'
+const OUT_DIR = path.join(PLUGIN_DIR, '.preview', ...(LANG === 'en' ? ['en'] : []))
+/** Demo data in the preview language: T('中文', 'English'). */
+const T = (zh, en) => (LANG === 'en' ? en : zh)
+// Category names used by the fixtures and by the scenario scripts that click them.
+const CAT = {
+  general: T('00 通用辅助', '00 General'),
+  dev: T('01 开发协作', '01 Dev'),
+  docs: T('02 文档与写作', '02 Docs'),
+  web: T('04 网页与界面', '04 Web & UI')
+}
 
 const TARGET = {
   workspaceId: 'r::/home/alice/projects/demo',
@@ -57,27 +70,27 @@ function buildFixtureList() {
     LIB,
     [
       makeSkillFixture(TARGET.path, LIB, 'code-review', {
-        displayName: '代码审查助手',
-        description: '在提交前自动检查代码质量、边界条件与潜在安全问题。',
-        tags: ['01 开发协作', '04 网页与界面'],
+        displayName: T('代码审查助手', 'Code reviewer'),
+        description: T('在提交前自动检查代码质量、边界条件与潜在安全问题。', 'Checks code quality, edge cases and security issues before you commit.'),
+        tags: [CAT.dev, CAT.web],
         agents: ['claude', 'antigravity', 'codebuddy', 'codex']
       }),
       makeSkillFixture(TARGET.path, LIB, 'api-docs', {
-        displayName: 'API 文档生成',
-        description: '根据路由和类型定义生成简洁的接口文档，自动同步参数与返回值示例。',
-        tags: ['02 文档与写作'],
+        displayName: T('API 文档生成', 'API docs'),
+        description: T('根据路由和类型定义生成简洁的接口文档，自动同步参数与返回值示例。', 'Writes concise API docs from routes and types, with parameter and response examples.'),
+        tags: [CAT.docs],
         agents: ['claude', 'antigravity']
       }),
       makeSkillFixture(TARGET.path, LIB, 'ui-polish', {
-        displayName: '界面视觉打磨',
-        description: '优化组件间距、配色对比度与窄侧边栏布局平衡。',
-        tags: ['04 网页与界面'],
+        displayName: T('界面视觉打磨', 'UI polish'),
+        description: T('优化组件间距、配色对比度与窄侧边栏布局平衡。', 'Tunes spacing, color contrast and narrow sidebar layouts.'),
+        tags: [CAT.web],
         agents: ['claude']
       }),
       makeSkillFixture(TARGET.path, LIB, 'orca-sync', {
-        displayName: '同步冲突示例',
-        description: '演示目录存在同名文件夹或失效链接时的警告提示。',
-        tags: ['01 开发协作'],
+        displayName: T('同步冲突示例', 'Sync conflict demo'),
+        description: T('演示目录存在同名文件夹或失效链接时的警告提示。', 'Shows the warning when a folder has a same-name copy or a broken link.'),
+        tags: [CAT.dev],
         agents: ['antigravity', 'codex'],
         links: makeProjectLinks(TARGET.path, 'orca-sync', ['antigravity', 'codex'], {
           '.agents/skills': { status: 'broken' },
@@ -85,38 +98,38 @@ function buildFixtureList() {
         })
       }),
       makeSkillFixture(TARGET.path, LIB, 'draft-helper', {
-        displayName: '周报与纪要整理',
-        description: '从零散记录中快速提炼要点、结论与待办清单。',
-        tags: ['02 文档与写作'],
+        displayName: T('周报与纪要整理', 'Meeting notes'),
+        description: T('从零散记录中快速提炼要点、结论与待办清单。', 'Turns scattered notes into key points, decisions and to-dos.'),
+        tags: [CAT.docs],
         agents: []
       }),
       makeSkillFixture(TARGET.path, LIB, 'architecture-diagram', {
         description: 'Create validated architecture, workflow, and sequence diagrams for complex systems.',
-        tags: ['04 网页与界面'],
+        tags: [CAT.web],
         agents: []
       }),
       makeSkillFixture(TARGET.path, LIB, 'agent-reach', {
-        description: '只读读取各平台内容：搜索、读帖、看评论、取字幕、查行情和职位。',
-        tags: ['01 开发协作'],
+        description: T('只读读取各平台内容：搜索、读帖、看评论、取字幕、查行情和职位。', 'Read-only access to many platforms: search, posts, comments, subtitles, quotes and jobs.'),
+        tags: [CAT.dev],
         agents: []
       }),
       makeSkillFixture(TARGET.path, LIB, 'writing-helper', {
-        displayName: '写作润色助手',
-        description: '全局分类中的通用辅助技能，自动安装到服务器上所有项目。',
-        tags: ['00 通用辅助'],
+        displayName: T('写作润色助手', 'Writing helper'),
+        description: T('全局分类中的通用辅助技能，自动安装到服务器上所有项目。', 'A general helper in a global category, installed in every project on the server.'),
+        tags: [CAT.general],
         global: true
       }),
       makeSkillFixture(TARGET.path, LIB, 'prompt-craft', {
-        displayName: '提示词优化',
-        description: '演示全局安装遇到同名目录冲突时的提示。',
-        tags: ['00 通用辅助'],
+        displayName: T('提示词优化', 'Prompt craft'),
+        description: T('演示全局安装遇到同名目录冲突时的提示。', 'Shows the warning when a global install meets a same-name folder.'),
+        tags: [CAT.general],
         global: true,
         globalLinks: makeGlobalLinks('prompt-craft', true, {
           '~/.claude/skills': { status: 'conflict', detail: 'existing directory' }
         })
       })
     ],
-    { globalCategories: ['00 通用辅助'] }
+    { globalCategories: [CAT.general] }
   )
 }
 
@@ -134,7 +147,7 @@ const SCENARIOS = [
     height: 520,
     behind: 0,
     afterLoadScript: `
-      const chip = document.querySelector('button[data-action="select-tag"][data-tag="00 通用辅助"]');
+      const chip = document.querySelector('button[data-action="select-tag"][data-tag="${CAT.general}"]');
       if (chip) chip.click();
     `
   },
@@ -144,7 +157,7 @@ const SCENARIOS = [
     height: 1020,
     behind: 0,
     afterLoadScript: `
-      const globe = document.querySelector('button[data-action="toggle-global"][data-tag="04 网页与界面"]');
+      const globe = document.querySelector('button[data-action="toggle-global"][data-tag="${CAT.web}"]');
       if (globe) globe.click();
     `
   },
@@ -312,7 +325,7 @@ function buildScenarioHtml(scenario) {
   const scenarioTheme = scenario.theme || THEME
 
   return `<!doctype html>
-<html class="${scenarioTheme}" lang="zh-CN">
+<html class="${scenarioTheme}" lang="${T('zh-CN', 'en')}">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -324,7 +337,7 @@ function buildScenarioHtml(scenario) {
       const listeners = new Map();
       window.orca = {
         api: { major: 1, minor: 10 },
-        locale: 'zh-CN',
+        locale: ${JSON.stringify(T('zh-CN', 'en-US'))},
         host: {
           has: () => true,
           call: async () => null
@@ -363,7 +376,7 @@ function buildScenarioHtml(scenario) {
                 source: { owner: 'anthropics', repo: 'skills', ref: 'main', path: 'skills', url: 'https://github.com/anthropics/skills/tree/main/skills', commit: 'c82f95bc9d46711013adb11f692bcd915f559ce0' },
                 candidates: [
                   c('pdf', 'Comprehensive PDF manipulation toolkit for extracting text and tables, creating new PDFs, merging and splitting documents.'),
-                  c('code-review', '在提交前自动检查代码质量、边界条件与潜在安全问题。', { exists: true }),
+                  c('code-review', ${JSON.stringify(T('在提交前自动检查代码质量、边界条件与潜在安全问题。', 'Checks code quality, edge cases and security issues before you commit.'))}, { exists: true }),
                   c('frontend-design', 'Create distinctive, production-grade frontend interfaces with high design quality.'),
                   c('canvas-design', 'Create beautiful visual art in .png and .pdf documents using design philosophy.', { problem: { code: 'IMPORT_TOO_LARGE', message: 'too large' } })
                 ]

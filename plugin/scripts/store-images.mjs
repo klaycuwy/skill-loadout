@@ -3,6 +3,7 @@
 //
 //   node plugin/scripts/preview.mjs            # dark previews (normal, install, confirm …)
 //   node plugin/scripts/preview.mjs --theme light   # adds preview-light.png
+//   node plugin/scripts/preview.mjs --lang en (and --lang en --theme light)   # English previews
 //   node plugin/scripts/store-images.mjs       # writes plugin/assets/store/*.png and docs/images/en/*.png
 //
 // Catalog limits (docs/reference/plugin-manifest.md in stablyai/orca): cover ≥800×500 and ≤1 MB,
@@ -24,10 +25,14 @@ const AGENTS_DIR = path.join(PLUGIN_DIR, 'assets', 'agents')
 const CHROME_BIN = process.env.CHROME_BIN || '/usr/bin/google-chrome'
 
 const url = (file) => pathToFileURL(file).href
+// The English images use the English panel previews (preview.mjs --lang en writes them to .preview/en).
+let previewLang = 'zh-CN'
 const preview = (name) => {
-  const file = path.join(PREVIEW_DIR, `${name}.png`)
+  const dir = previewLang === 'en' ? path.join(PREVIEW_DIR, 'en') : PREVIEW_DIR
+  const file = path.join(dir, `${name}.png`)
   if (!fs.existsSync(file)) {
-    throw new Error(`${file} is missing: run plugin/scripts/preview.mjs (and --theme light) first`)
+    const flag = previewLang === 'en' ? ' --lang en' : ''
+    throw new Error(`${file} is missing: run plugin/scripts/preview.mjs${flag} (and --theme light) first`)
   }
   return url(file)
 }
@@ -119,7 +124,7 @@ const TEXT = {
     installTitle: 'Paste a GitHub link, install skills',
     installPoints: ['Finds every skill in the repo', 'Same name? The old copy goes to the bin', 'Skips skills over the size limit'],
     globalTitle: 'Categories,<br>global in one click',
-    globalPoints: ['Tag skills and filter by category', 'Global: every project, every agent', 'Conflicts and broken links flagged on the card']
+    globalPoints: ['Tag skills and filter by category', 'Global: every project, every agent', 'Problems flagged right on the card']
   }
 }
 
@@ -200,7 +205,8 @@ const imagesFor = (T) => [
 const EN_OUT_DIR = path.join(PLUGIN_DIR, '..', 'docs', 'images', 'en')
 const JOBS = [
   ...imagesFor(TEXT['zh-CN']).map((image) => ({ ...image, outDir: OUT_DIR, key: image.name })),
-  ...imagesFor(TEXT.en)
+  // imagesFor reads previewLang while building the pages, so switch it before the English set.
+  ...((previewLang = 'en'), imagesFor(TEXT.en))
     .filter((image) => image.name !== 'icon')
     .map((image) => ({ ...image, outDir: EN_OUT_DIR, key: `${image.name}.en` }))
 ]

@@ -10,6 +10,7 @@ import {
   type TargetInfo,
   type ToggleResult
 } from '../protocol'
+import { joinClauses, joinNames, L, q } from './i18n'
 
 export type TargetDef = ListResult['targets'][number]
 
@@ -20,19 +21,27 @@ export const DEFAULT_AGENTS: readonly AgentDef[] = [
   { id: 'codex', label: 'Codex', dirs: ['.agents/skills'] }
 ]
 
-export const COUPLED_CODEX_ANTIGRAVITY_HINT =
-  'Codex 和 Antigravity 共用一个目录，所以会一起开关。'
+// Fixed UI strings are functions, not constants, so they follow the language at render time
+// (see ./i18n: the language comes from Orca's locale; tests can switch it with setLang).
+export const COUPLED_CODEX_ANTIGRAVITY_HINT = (): string =>
+  L('Codex 和 Antigravity 共用一个目录，所以会一起开关。', 'Codex and Antigravity share one folder, so they turn on and off together.')
 
-export const FOOTER_HINT = '开关后，当前对话即可生效。'
-export const CODEBUDDY_CURRENT_SESSION_HINT =
-  'CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话。'
+export const FOOTER_HINT = (): string => L('开关后，当前对话即可生效。', 'Changes apply to the current conversation.')
+export const CODEBUDDY_CURRENT_SESSION_HINT = (): string =>
+  L(
+    'CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话。',
+    'Except CodeBuddy: name a newly enabled skill in the conversation, or start a new one.'
+  )
 
-export const INSTALL_URL_PLACEHOLDER = 'GitHub 链接：仓库或其中的文件夹'
-export const INSTALL_TOOLTIP = '从 GitHub 安装'
-export const TRASH_TOOLTIP = '回收站'
+export const INSTALL_URL_PLACEHOLDER = (): string =>
+  L('GitHub 链接：仓库或其中的文件夹', 'GitHub link: a repository or a folder in it')
+export const INSTALL_TOOLTIP = (): string => L('从 GitHub 安装', 'Install from GitHub')
+export const TRASH_TOOLTIP = (): string => L('回收站', 'Recycle bin')
 
 export function formatTrashButtonTooltip(count: number): string {
-  return count > 0 ? `回收站（${count} 个已删除）` : '回收站（空）'
+  return count > 0
+    ? L(`回收站（${count} 个已删除）`, `Recycle bin (${count} deleted)`)
+    : L('回收站（空）', 'Recycle bin (empty)')
 }
 
 export function formatTrashedAt(iso: string): string {
@@ -44,33 +53,39 @@ export function formatTrashedAt(iso: string): string {
 
 export function formatTrashRestoredNotice(name: string, replaced: boolean): string {
   return replaced
-    ? `已从回收站覆盖还原「${name}」（原库中版本已移入回收站）。`
-    : `已从回收站还原「${name}」。`
+    ? L(
+        `已从回收站覆盖还原${q(name)}（原库中版本已移入回收站）。`,
+        `Restored ${q(name)} from the recycle bin, replacing the library copy (which went to the recycle bin).`
+      )
+    : L(`已从回收站还原${q(name)}。`, `Restored ${q(name)} from the recycle bin.`)
 }
 
 export function formatTrashDeletedNotice(name: string): string {
-  return `已永久删除「${name}」。`
+  return L(`已永久删除${q(name)}。`, `Deleted ${q(name)} permanently.`)
 }
 
 export function formatTrashEmptiedNotice(count: number): string {
-  return `已清空回收站，永久删除 ${count} 个 Skill。`
+  return L(
+    `已清空回收站，永久删除 ${count} 个 Skill。`,
+    `Emptied the recycle bin: ${count} ${count === 1 ? 'skill' : 'skills'} deleted permanently.`
+  )
 }
 
 /** Why a skill found in a repository cannot be installed. */
 export function formatInstallProblem(code: string): string {
   switch (code) {
     case 'INVALID_NAME':
-      return '名称不合法'
+      return L('名称不合法', 'Invalid name')
     case 'DUPLICATE_NAME':
-      return '与仓库里另一个 skill 重名'
+      return L('与仓库里另一个 skill 重名', 'Same name as another skill in the repo')
     case 'IMPORT_TOO_MANY_FILES':
-      return '文件超过 2000 个'
+      return L('文件超过 2000 个', 'Over 2000 files')
     case 'IMPORT_TOO_LARGE':
-      return '超过 50 MiB'
+      return L('超过 50 MiB', 'Over 50 MiB')
     case 'SYMLINK_ESCAPE':
-      return '含指向文件夹外的链接'
+      return L('含指向文件夹外的链接', 'Has a link pointing outside the folder')
     case 'UNSUPPORTED_FILE_TYPE':
-      return '含不支持的特殊文件'
+      return L('含不支持的特殊文件', 'Has an unsupported special file')
     default:
       return code
   }
@@ -82,76 +97,103 @@ export function formatInstallSourceLine(scan: {
 }): string {
   const { owner, repo, ref, commit } = scan.source
   const at = ref ?? (commit ? commit.slice(0, 7) : '')
-  return `${owner}/${repo}${at ? ` · ${at}` : ''} · 找到 ${scan.candidates.length} 个`
+  return L(
+    `${owner}/${repo}${at ? ` · ${at}` : ''} · 找到 ${scan.candidates.length} 个`,
+    `${owner}/${repo}${at ? ` · ${at}` : ''} · ${scan.candidates.length} found`
+  )
 }
 
 export function formatInstallOverwrite(names: readonly string[]): string {
-  return `将覆盖库里已有的 ${names.join('、')}，旧版本移到服务器回收目录。`
+  return L(
+    `将覆盖库里已有的 ${joinNames(names)}，旧版本移到服务器回收目录。`,
+    `Replaces ${joinNames(names)} already in the library; the old copies go to the recycle bin.`
+  )
 }
 
 export function formatInstallButton(count: number, overwrite: boolean): string {
-  return `${overwrite ? '覆盖并安装' : '安装'}${count > 0 ? ` ${count} 个` : ''}`
+  return L(
+    `${overwrite ? '覆盖并安装' : '安装'}${count > 0 ? ` ${count} 个` : ''}`,
+    `${overwrite ? 'Replace and install' : 'Install'}${count > 0 ? ` ${count}` : ''}`
+  )
 }
 
 export function formatInstallDone(names: readonly string[]): string {
-  return `已安装 ${names.join('、')}，在下方列表里按 Agent 开启。`
+  return L(
+    `已安装 ${joinNames(names)}，在下方列表里按 Agent 开启。`,
+    `Installed ${joinNames(names)}. Turn them on per agent in the list below.`
+  )
 }
 
-export const GLOBAL_SWITCH_LABEL = '设为全局（服务器上所有项目都安装）'
-export const GLOBAL_INSTALLED_TEXT = '已安装到服务器所有项目、所有 Agent'
+export const GLOBAL_SWITCH_LABEL = (): string =>
+  L('设为全局（服务器上所有项目都安装）', 'Make global (installed in every project on the server)')
+export const GLOBAL_INSTALLED_TEXT = (): string =>
+  L('已安装到服务器所有项目、所有 Agent', 'Installed in every project, for every agent')
 export const PANEL_TITLE = 'Skill Loadout'
-export const SECTION_GLOBAL = '全局 · 所有项目'
-export const SECTION_ENABLED = '本 Workspace · 已启用'
-export const SECTION_DISABLED = '本 Workspace · 未启用'
-export const ENABLED_SECTION_TIP = '当前 Workspace 里至少有一个 Agent 已打开'
-export const DISABLED_SECTION_TIP = '当前 Workspace 里还没有 Agent 打开；点亮 logo 即可启用'
-export const GLOBAL_DISABLE_CONFIRM =
-  '取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。'
+export const SECTION_GLOBAL = (): string => L('全局 · 所有项目', 'Global · all projects')
+export const SECTION_ENABLED = (): string => L('本 Workspace · 已启用', 'This workspace · on')
+export const SECTION_DISABLED = (): string => L('本 Workspace · 未启用', 'This workspace · off')
+export const ENABLED_SECTION_TIP = (): string =>
+  L('当前 Workspace 里至少有一个 Agent 已打开', 'On for at least one agent in this workspace')
+export const DISABLED_SECTION_TIP = (): string =>
+  L('当前 Workspace 里还没有 Agent 打开；点亮 logo 即可启用', 'Off for every agent here; tap a logo to turn it on')
+export const GLOBAL_DISABLE_CONFIRM = (): string =>
+  L(
+    '取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。',
+    'These skills will be removed from every project. Turn them on per project when you need them.'
+  )
 
 export function formatGlobalEnableConfirm(category: string, count: number): string {
-  return `「${category}」里的 ${count} 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。`
+  return L(
+    `${q(category)}里的 ${count} 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。`,
+    `The ${count} ${count === 1 ? 'skill' : 'skills'} in ${q(category)} will be installed in every project on the server, for every agent, replacing their per-project settings.`
+  )
 }
 
 export function formatAgentTooltip(label: string, on: boolean): string {
-  return on ? `${label}：已安装，点击移除` : `${label}：点击安装`
+  return on ? L(`${label}：已安装，点击移除`, `${label}: on, click to remove`) : L(`${label}：点击安装`, `${label}: click to install`)
 }
 
 export function formatAllAgentsTooltip(allOn: boolean): string {
-  return allOn ? '从所有 Agent 移除' : '给所有 Agent 安装'
+  return allOn ? L('从所有 Agent 移除', 'Remove from all agents') : L('给所有 Agent 安装', 'Install for all agents')
 }
 
 export function formatGlobalToggleTooltip(category: string, isGlobal: boolean): string {
   return isGlobal
-    ? `「${category}」已设为全局，点击取消全局`
-    : `将「${category}」设为全局（所有项目、所有 Agent）`
+    ? L(`${q(category)}已设为全局，点击取消全局`, `${q(category)} is global, click to undo`)
+    : L(`将${q(category)}设为全局（所有项目、所有 Agent）`, `Make ${q(category)} global (every project, every agent)`)
 }
 
 /** However many commits behind, an update always goes straight to the latest one. */
 export function formatUpdateTooltip(): string {
-  return '更新到最新版'
+  return L('更新到最新版', 'Update to the latest version')
 }
 
 const TARGET_LABELS: Record<string, string> = {
   '.claude/skills': 'Claude',
   '.agents/skills': 'Codex/Antigravity',
   '.agent/skills': 'Antigravity',
-  '.codebuddy/skills': 'CodeBuddy',
-  '~/.claude/skills': 'Claude 全局',
-  '~/.agents/skills': 'Codex/Antigravity 全局',
-  '~/.codebuddy/skills': 'CodeBuddy 全局'
+  '.codebuddy/skills': 'CodeBuddy'
+}
+/** Agent names of the user-level folders; "global" is added in the current language. */
+const GLOBAL_TARGET_LABELS: Record<string, string> = {
+  '~/.claude/skills': 'Claude',
+  '~/.agents/skills': 'Codex/Antigravity',
+  '~/.codebuddy/skills': 'CodeBuddy'
 }
 
 export function targetLabel(dir: string, targets?: TargetDef[]): string {
   const mapped = TARGET_LABELS[dir]
   if (mapped) return mapped
+  const globalAgents = GLOBAL_TARGET_LABELS[dir]
+  if (globalAgents) return L(`${globalAgents} 全局`, `${globalAgents} global`)
   const found = targets?.find((t) => t.dir === dir)
   if (found && found.agents.length > 0) return found.agents.join('/')
   return dir
 }
 
 export function formatTargetLine(target: TargetInfo): string {
-  if (target.location === 'local') return '本机'
-  return `服务器 ${target.environmentName || '未指定'}`
+  if (target.location === 'local') return L('本机', 'This computer')
+  return L(`服务器 ${target.environmentName || '未指定'}`, `Server ${target.environmentName || '(not set)'}`)
 }
 
 export function truncateDescription(text: string, maxLen = 90): string {
@@ -230,19 +272,23 @@ export function summarizeSkillStatus(
     .map((e) => e.label)
 
   const parts: string[] = []
-  if (conflicts.length > 0) parts.push(`${conflicts.join('、')} 有同名文件冲突（已保留原样）`)
+  if (conflicts.length > 0) {
+    parts.push(L(`${joinNames(conflicts)} 有同名文件冲突（已保留原样）`, `${joinNames(conflicts)}: name conflict (left as is)`))
+  }
   if (broken.length > 0) {
     parts.push(
-      agents.length > 0 ? `${broken.join('、')} 链接已失效` : `${broken.join('、')} 存在失效链接`
+      agents.length > 0
+        ? L(`${joinNames(broken)} 链接已失效`, `${joinNames(broken)}: link broken`)
+        : L(`${joinNames(broken)} 存在失效链接`, `${joinNames(broken)}: broken link left`)
     )
   }
-  if (missing.length > 0) parts.push(`${missing.join('、')} 缺少链接`)
-  if (leftover.length > 0) parts.push(`${leftover.join('、')} 仍有残留链接`)
+  if (missing.length > 0) parts.push(L(`${joinNames(missing)} 缺少链接`, `${joinNames(missing)}: link missing`))
+  if (leftover.length > 0) parts.push(L(`${joinNames(leftover)} 仍有残留链接`, `${joinNames(leftover)}: leftover link`))
 
   if (parts.length === 0) return null
   return {
     tone: conflicts.length > 0 || broken.length > 0 || leftover.length > 0 ? 'warning' : 'neutral',
-    text: parts.join('；')
+    text: joinClauses(parts)
   }
 }
 
@@ -254,15 +300,15 @@ export function summarizeGlobalLinks(
   for (const [dir, info] of Object.entries(globalLinks)) {
     if (info.status === 'linked') continue
     if (info.status === 'conflict') {
-      parts.push(`${dir} 里已有同名 skill，未覆盖`)
+      parts.push(L(`${dir} 里已有同名 skill，未覆盖`, `${dir} already has a skill with this name; not replaced`))
     } else if (info.status === 'broken') {
-      parts.push(`${dir} 链接已失效`)
+      parts.push(L(`${dir} 链接已失效`, `${dir}: link broken`))
     } else if (info.status === 'missing') {
-      parts.push(`${dir} 缺少全局链接`)
+      parts.push(L(`${dir} 缺少全局链接`, `${dir}: global link missing`))
     }
   }
   if (parts.length === 0) return null
-  return { tone: 'warning', text: parts.join('；') }
+  return { tone: 'warning', text: joinClauses(parts) }
 }
 
 export function summarizeMissingEntry(
@@ -275,10 +321,12 @@ export function summarizeMissingEntry(
   const conflicts = dirs.filter((d) => links[d]?.status === 'conflict').map((d) => targetLabel(d, targets))
 
   const parts: string[] = []
-  if (broken.length > 0) parts.push(`${broken.join('、')} 存在失效链接`)
-  if (linked.length > 0) parts.push(`${linked.join('、')} 仍有链接`)
-  if (conflicts.length > 0) parts.push(`${conflicts.join('、')} 有同名文件冲突（不会删除）`)
-  return parts.join('；') || '仅 Workspace 记录中残留'
+  if (broken.length > 0) parts.push(L(`${joinNames(broken)} 存在失效链接`, `${joinNames(broken)}: broken link`))
+  if (linked.length > 0) parts.push(L(`${joinNames(linked)} 仍有链接`, `${joinNames(linked)}: still linked`))
+  if (conflicts.length > 0) {
+    parts.push(L(`${joinNames(conflicts)} 有同名文件冲突（不会删除）`, `${joinNames(conflicts)}: name conflict (will not be deleted)`))
+  }
+  return joinClauses(parts) || L('仅 Workspace 记录中残留', 'Only left in the workspace record')
 }
 
 export function formatToggleConflict(
@@ -288,34 +336,38 @@ export function formatToggleConflict(
 ): string | null {
   const conflictDirs = Object.entries(entry.links)
     .filter(([, info]) => info.status === 'conflict' || info.action === 'conflict' || info.action === 'skipped_conflict')
-    .map(([dir]) => `${targetLabel(dir, targets)}（${dir}）`)
+    .map(([dir]) => L(`${targetLabel(dir, targets)}（${dir}）`, `${targetLabel(dir, targets)} (${dir})`))
 
   if (conflictDirs.length > 0) {
-    return `${conflictDirs.join('、')} 已存在同名文件或文件夹，已保留原样未覆盖。`
+    return L(
+      `${joinNames(conflictDirs)} 已存在同名文件或文件夹，已保留原样未覆盖。`,
+      `${joinNames(conflictDirs)} already has a file or folder with this name; left as is.`
+    )
   }
 
   const relatedErrors = errors.filter((e) => !e.name || e.name === entry.name)
   if (relatedErrors.length > 0) {
-    return relatedErrors.map((e) => e.message).join('；')
+    return joinClauses(relatedErrors.map((e) => e.message))
   }
   return null
 }
 
-const ISSUE_TYPE_LABELS: Record<string, string> = {
-  missing_link: '缺少链接',
-  broken_link: '链接失效',
-  conflict: '同名冲突（需手动处理）',
-  unrecorded_link: '未记录的残留链接',
-  missing_from_library: '仓库中已不存在'
+const ISSUE_TYPE_LABELS: Record<string, [zh: string, en: string]> = {
+  missing_link: ['缺少链接', 'Missing link'],
+  broken_link: ['链接失效', 'Broken link'],
+  conflict: ['同名冲突（需手动处理）', 'Name conflict (fix by hand)'],
+  unrecorded_link: ['未记录的残留链接', 'Leftover unrecorded link'],
+  missing_from_library: ['仓库中已不存在', 'No longer in the library']
 }
 
 export function formatDoctorIssue(
   issue: DoctorResult['issues'][number],
   targets: TargetDef[]
 ): string {
-  const kind = ISSUE_TYPE_LABELS[issue.type] ?? issue.type
+  const label = ISSUE_TYPE_LABELS[issue.type]
+  const kind = label ? L(label[0], label[1]) : issue.type
   const where = issue.target ? ` [${targetLabel(issue.target, targets)}]` : ''
-  return `${kind}：${issue.name}${where}`
+  return L(`${kind}：${issue.name}${where}`, `${kind}: ${issue.name}${where}`)
 }
 
 export type FormattedError = {
@@ -340,253 +392,256 @@ const GIT_AUTH_PATTERN =
 /** One sentence for a failed git step, chosen from what git printed. */
 export function gitFailureHint(output: string): string {
   if (GIT_AUTH_PATTERN.test(output)) {
-    return '无法访问插件仓库：GitHub 登录凭据缺失或没有权限，请在终端里运行一次 git fetch 完成登录后重试。'
+    return L(
+      '无法访问插件仓库：GitHub 登录凭据缺失或没有权限，请在终端里运行一次 git fetch 完成登录后重试。',
+      'Cannot reach the plugin repository: GitHub sign-in is missing or not allowed. Run git fetch once in a terminal to sign in, then try again.'
+    )
   }
   if (GIT_NETWORK_PATTERN.test(output)) {
-    return '连接 GitHub 失败，请检查网络或代理后重试。'
+    return L('连接 GitHub 失败，请检查网络或代理后重试。', 'Could not connect to GitHub. Check your network or proxy and try again.')
   }
-  return '拉取更新时发生错误，请查看详细信息。'
+  return L('拉取更新时发生错误，请查看详细信息。', 'Pulling the update failed. See the details.')
 }
 
 export function formatSkillError(error: SkillError): FormattedError {
   switch (error.code) {
     case 'UNKNOWN_COMMAND':
       return {
-        title: '服务器上的同步工具版本太旧',
-        message: '服务器上的 orca-skill 不支持这个操作，请按 docs/INSTALL.md 更新服务器端后再试。',
+        title: L('服务器上的同步工具版本太旧', 'The server’s sync tool is too old'),
+        message: L('服务器上的 orca-skill 不支持这个操作，请按 docs/INSTALL.md 更新服务器端后再试。', 'orca-skill on the server does not support this. Update it as described in docs/INSTALL.md, then try again.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'INVALID_URL':
       return {
-        title: '链接无法识别',
-        message: '请粘贴 GitHub 仓库链接，例如 https://github.com/owner/repo，或仓库里某个文件夹的链接（…/tree/main/路径）。',
+        title: L('链接无法识别', 'Link not recognized'),
+        message: L('请粘贴 GitHub 仓库链接，例如 https://github.com/owner/repo，或仓库里某个文件夹的链接（…/tree/main/路径）。', 'Paste a GitHub repository link such as https://github.com/owner/repo, or the link of a folder in it (…/tree/main/path).'),
         showDetails: false
       }
     case 'REPO_NOT_FOUND':
       return {
-        title: '找不到这个仓库',
-        message: '仓库不存在，或者是私有仓库（目前只支持公开仓库）。',
+        title: L('找不到这个仓库', 'Repository not found'),
+        message: L('仓库不存在，或者是私有仓库（目前只支持公开仓库）。', 'The repository does not exist or is private (only public repositories are supported).'),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'REF_NOT_FOUND':
       return {
-        title: '找不到这个分支或版本',
-        message: '链接里的分支、标签或提交在仓库中不存在。提交号需要完整的 40 位。',
+        title: L('找不到这个分支或版本', 'Branch or version not found'),
+        message: L('链接里的分支、标签或提交在仓库中不存在。提交号需要完整的 40 位。', 'The branch, tag or commit in the link does not exist. A commit id needs all 40 characters.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'PATH_NOT_FOUND':
       return {
-        title: '找不到这个文件夹',
-        message: '链接里的路径在仓库中不存在。',
+        title: L('找不到这个文件夹', 'Folder not found'),
+        message: L('链接里的路径在仓库中不存在。', 'The path in the link does not exist in the repository.'),
         showDetails: false
       }
     case 'DOWNLOAD_FAILED':
       return {
-        title: '下载失败',
-        message: '服务器没能从 GitHub 下载这个仓库，请检查服务器网络后重试。',
+        title: L('下载失败', 'Download failed'),
+        message: L('服务器没能从 GitHub 下载这个仓库，请检查服务器网络后重试。', 'The repository could not be downloaded from GitHub. Check the network and try again.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'DOWNLOAD_EXPIRED':
       return {
-        title: '下载已过期',
-        message: '检测结果只保留一小时，请重新检测这个链接。',
+        title: L('下载已过期', 'Download expired'),
+        message: L('检测结果只保留一小时，请重新检测这个链接。', 'Scan results are kept for one hour. Scan the link again.'),
         showDetails: false
       }
     case 'GIT_NOT_FOUND':
       return {
-        title: '未安装 git',
-        message: '从 GitHub 安装需要当前环境有 git 命令。',
+        title: L('未安装 git', 'git is not installed'),
+        message: L('从 GitHub 安装需要当前环境有 git 命令。', 'Installing from GitHub needs the git command here.'),
         showDetails: false
       }
     case 'no_focused_workspace':
       return {
-        title: '未选中 Workspace',
-        message: '请先在 Orca 中打开或选中一个 Workspace，然后再点「刷新」。',
+        title: L('未选中 Workspace', 'No workspace selected'),
+        message: L('请先在 Orca 中打开或选中一个 Workspace，然后再点「刷新」。', 'Open or select a workspace in Orca, then click Refresh.'),
         showDetails: false
       }
     case 'workspace_path_unknown':
       return {
-        title: '找不到 Workspace 的文件夹',
-        message: '服务器没有告诉我这个 Workspace 在哪个文件夹。如果是刚建好的 Workspace，稍等几秒再点「刷新」。',
+        title: L('找不到 Workspace 的文件夹', 'Workspace folder not found'),
+        message: L('服务器没有告诉我这个 Workspace 在哪个文件夹。如果是刚建好的 Workspace，稍等几秒再点「刷新」。', 'The server did not say which folder this workspace is in. If it was just created, wait a few seconds and click Refresh.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'server_cli_not_installed':
       return {
-        title: '服务器未安装同步工具',
+        title: L('服务器未安装同步工具', 'Sync tool not installed on the server'),
         // Catalog users never cloned the repo, so point at the public page, not "the project".
         message:
-          '服务器上尚未安装 orca-skill 工具。请按 github.com/klaycuwy/skill-loadout 中 docs/INSTALL.md 第一节在服务器上安装后再试。',
+          L('服务器上尚未安装 orca-skill 工具。请按 github.com/klaycuwy/skill-loadout 中 docs/INSTALL.md 第一节在服务器上安装后再试。', 'orca-skill is not installed on the server. Install it as described in section 1 of docs/INSTALL.md at github.com/klaycuwy/skill-loadout, then try again.'),
         showDetails: Boolean(error.output),
         detailsText: error.output
       }
     case 'local_cli_not_installed':
       return {
-        title: '本机未找到 orca-skill 脚本',
+        title: L('本机未找到 orca-skill 脚本', 'orca-skill script not found on this computer'),
         message:
           // The plugin ships its own copy since v1.1.0, so a miss means a damaged install.
-          '插件自带的 orca-skill 脚本不见了。请在 Orca 里重新安装 Skill Loadout，或在插件设置中填写「Plugin repo path」指向本机仓库目录。',
+          L('插件自带的 orca-skill 脚本不见了。请在 Orca 里重新安装 Skill Loadout，或在插件设置中填写「Plugin repo path」指向本机仓库目录。', 'The orca-skill script bundled with the plugin is missing. Reinstall Skill Loadout in Orca, or set "Plugin repo path" in the plugin settings to your local clone.'),
         showDetails: Boolean(error.output || error.message),
         detailsText: error.output || error.message
       }
     case 'node_not_found':
       return {
-        title: '本机未找到 Node.js',
-        message: '本机 Windows 工作区需要 Node.js 20+ 运行 orca-skill。请安装 Node.js 并重启 Orca 后重试。',
+        title: L('本机未找到 Node.js', 'Node.js not found on this computer'),
+        message: L('本机 Windows 工作区需要 Node.js 20+ 运行 orca-skill。请安装 Node.js 并重启 Orca 后重试。', 'Local Windows workspaces need Node.js 20+ to run orca-skill. Install Node.js, restart Orca and try again.'),
         showDetails: Boolean(error.output || error.message),
         detailsText: error.output || error.message
       }
     case 'local_command_failed':
       return {
-        title: `本机同步工具执行失败 (${error.code})`,
-        message: `本机 orca-skill 执行出错，请展开详细信息查看日志。${error.message}`,
+        title: L(`本机同步工具执行失败 (${error.code})`, `Local sync tool failed (${error.code})`),
+        message: L(`本机 orca-skill 执行出错，请展开详细信息查看日志。${error.message}`, `orca-skill failed on this computer; open the details for the log. ${error.message}`),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'environment_ambiguous': {
       const names = extractParenNames(error.message)
-      const listHint = names ? `（${names}）` : ''
+      const listHint = names ? L(`（${names}）`, ` (${names})`) : ''
       return {
-        title: '检测到多个服务器环境',
-        message: `本机保存了多个服务器环境${listHint}，请在插件设置中填写「Server environment」指定其中一个。`,
+        title: L('检测到多个服务器环境', 'Several server environments found'),
+        message: L(`本机保存了多个服务器环境${listHint}，请在插件设置中填写「Server environment」指定其中一个。`, `Several server environments are saved${listHint}. Pick one with "Server environment" in the plugin settings.`),
         showDetails: false
       }
     }
     case 'environment_not_found':
       return {
-        title: '未找到服务器环境',
-        message: '未找到可用的服务器环境。请在插件设置中填写「Server environment」（可在终端运行 orca environment list 查看名称）。',
+        title: L('未找到服务器环境', 'Server environment not found'),
+        message: L('未找到可用的服务器环境。请在插件设置中填写「Server environment」（可在终端运行 orca environment list 查看名称）。', 'No usable server environment. Set "Server environment" in the plugin settings (run orca environment list in a terminal to see the names).'),
         showDetails: false
       }
     case 'orca_cli_not_found':
       return {
-        title: '未找到本地 Orca CLI',
-        message: '无法找到本地 orca 命令。请在插件设置中填写「Orca CLI path」为本地 orca 可执行文件的完整路径。',
+        title: L('未找到本地 Orca CLI', 'Local Orca CLI not found'),
+        message: L('无法找到本地 orca 命令。请在插件设置中填写「Orca CLI path」为本地 orca 可执行文件的完整路径。', 'The local orca command was not found. Set "Orca CLI path" in the plugin settings to the full path of the orca executable.'),
         showDetails: false
       }
     case 'unsupported_workspace':
       return {
-        title: `不支持的 Workspace (${error.code})`,
-        message: `Skill Loadout 支持本机工作区以及 Linux / macOS 远程服务器工作区，暂不支持远程 Windows 服务器。${error.message}`,
+        title: L(`不支持的 Workspace (${error.code})`, `Unsupported workspace (${error.code})`),
+        message: L(`Skill Loadout 支持本机工作区以及 Linux / macOS 远程服务器工作区，暂不支持远程 Windows 服务器。${error.message}`, `Skill Loadout supports local workspaces and remote Linux/macOS server workspaces, not remote Windows servers. ${error.message}`),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'timeout':
       return {
-        title: `操作超时 (${error.code})`,
-        message: `请求服务器超时，请稍后重试。${error.message}`,
+        title: L(`操作超时 (${error.code})`, `Timed out (${error.code})`),
+        message: L(`请求服务器超时，请稍后重试。${error.message}`, `The server took too long to answer. Try again later. ${error.message}`),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'output_truncated':
       return {
-        title: `输出被截断 (${error.code})`,
-        message: `终端返回内容过长被截断，请点「刷新」重试。${error.message}`,
+        title: L(`输出被截断 (${error.code})`, `Output cut off (${error.code})`),
+        message: L(`终端返回内容过长被截断，请点「刷新」重试。${error.message}`, `The terminal output was too long and got cut off. Click Refresh to try again. ${error.message}`),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'REMOVE_BLOCKED':
       return {
-        title: '无法删除 Skill (REMOVE_BLOCKED)',
-        message: `删除被阻止，服务器仓库中的文件未做改动。${error.message}`,
+        title: L('无法删除 Skill (REMOVE_BLOCKED)', 'Cannot delete skill (REMOVE_BLOCKED)'),
+        message: L(`删除被阻止，服务器仓库中的文件未做改动。${error.message}`, `Delete was blocked; nothing in the library was changed. ${error.message}`),
         showDetails: true,
         detailsText: error.output || `${error.code}: ${error.message}`
       }
     case 'remote_runtime_unavailable':
       return {
-        title: '暂时连不上服务器',
-        message: '本机的 orca 命令连不上服务器，已自动重试 3 次。通常是网络走了中转、太慢，稍后点「刷新」再试。',
+        title: L('暂时连不上服务器', 'Cannot reach the server right now'),
+        message: L('本机的 orca 命令连不上服务器，已自动重试 3 次。通常是网络走了中转、太慢，稍后点「刷新」再试。', 'The local orca command could not reach the server after 3 tries. The connection is usually just slow; click Refresh in a moment.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
     case 'WORKSPACE_CHANGED':
       return {
-        title: 'Workspace 已切换',
-        message: '列表已刷新为当前 Workspace，刚才的操作没有执行，请再点一次。',
+        title: L('Workspace 已切换', 'Workspace changed'),
+        message: L('列表已刷新为当前 Workspace，刚才的操作没有执行，请再点一次。', 'The list now shows the current workspace. Your last action did not run; click it again.'),
         showDetails: false
       }
     case 'SKILL_IS_GLOBAL':
       return {
-        title: '该 Skill 属于全局分类',
-        message: '全局分类里的 Skill 已自动安装到所有项目和所有 Agent，不能在单个项目里单独开关。',
+        title: L('该 Skill 属于全局分类', 'This skill is in a global category'),
+        message: L('全局分类里的 Skill 已自动安装到所有项目和所有 Agent，不能在单个项目里单独开关。', 'Skills in a global category are installed in every project for every agent and cannot be switched per project.'),
         showDetails: false
       }
     case 'TRASH_NOT_FOUND':
       return {
-        title: '回收站中已找不到该记录',
-        message: '该 Skill 可能已被还原或永久删除，请刷新回收站列表。',
+        title: L('回收站中已找不到该记录', 'No longer in the recycle bin'),
+        message: L('该 Skill 可能已被还原或永久删除，请刷新回收站列表。', 'It may have been restored or deleted already. Refresh the recycle bin.'),
         showDetails: false
       }
     case 'SKILL_EXISTS':
       return {
-        title: '库中已存在同名 Skill',
-        message: '目标名称已在 Skill 库中存在，请选择「覆盖还原」或先处理库中的同名 Skill。',
+        title: L('库中已存在同名 Skill', 'A skill with this name is already in the library'),
+        message: L('目标名称已在 Skill 库中存在，请选择「覆盖还原」或先处理库中的同名 Skill。', 'The library already has a skill with this name. Choose "Restore and replace", or deal with the library copy first.'),
         showDetails: false
       }
     case 'invalid_agent':
       return {
-        title: `Agent 参数无效 (${error.code})`,
+        title: L(`Agent 参数无效 (${error.code})`, `Invalid agent (${error.code})`),
         message: error.message,
         showDetails: false
       }
     case 'invalid_tag':
     case 'INVALID_TAG':
       return {
-        title: `分类格式无效 (${error.code})`,
-        message: '分类规则：每个分类 1–32 个字符，不能包含逗号或换行；多个分类用逗号分隔。',
+        title: L(`分类格式无效 (${error.code})`, `Invalid category (${error.code})`),
+        message: L('分类规则：每个分类 1–32 个字符，不能包含逗号或换行；多个分类用逗号分隔。', 'Each category is 1–32 characters with no commas or line breaks; separate several with commas.'),
         showDetails: false
       }
     case 'invalid_name':
     case 'INVALID_NAME':
       return {
-        title: `Skill 名称无效 (${error.code})`,
+        title: L(`Skill 名称无效 (${error.code})`, `Invalid skill name (${error.code})`),
         message: error.message,
         showDetails: false
       }
     case 'plugin_repo_dirty':
       return {
-        title: '本地插件仓库有未提交的改动',
-        message: '为避免覆盖您的本地修改，已取消更新。请先在仓库中清理或提交以下改动：',
+        title: L('本地插件仓库有未提交的改动', 'The local plugin repo has uncommitted changes'),
+        message: L('为避免覆盖您的本地修改，已取消更新。请先在仓库中清理或提交以下改动：', 'The update was cancelled so your local changes are not overwritten. Clean up or commit these changes first:'),
         showDetails: Boolean(error.output),
         detailsText: error.output
       }
     case 'plugin_repo_diverged':
       return {
-        title: '本地插件仓库与远程分叉',
-        message: '本地分支包含未推送的提交，无法自动快进更新，请手动处理。',
+        title: L('本地插件仓库与远程分叉', 'The local plugin repo has diverged'),
+        message: L('本地分支包含未推送的提交，无法自动快进更新，请手动处理。', 'The local branch has unpushed commits, so it cannot fast-forward. Sort it out by hand.'),
         showDetails: false
       }
     case 'plugin_managed_by_orca':
       return {
-        title: '由 Orca 自动更新',
-        message: '这份 Skill Loadout 是从 Orca 插件市场安装的，Orca 会自动更新它，无需在面板里更新。',
+        title: L('由 Orca 自动更新', 'Updated by Orca'),
+        message: L('这份 Skill Loadout 是从 Orca 插件市场安装的，Orca 会自动更新它，无需在面板里更新。', 'This Skill Loadout was installed from the Orca plugin catalog, and Orca keeps it up to date.'),
         showDetails: false
       }
     case 'plugin_repo_not_found':
       return {
-        title: '未找到插件仓库目录',
-        message: '请去插件设置中填写「Plugin repo path」为本机 skill-loadout 仓库目录。',
+        title: L('未找到插件仓库目录', 'Plugin repo folder not found'),
+        message: L('请去插件设置中填写「Plugin repo path」为本机 skill-loadout 仓库目录。', 'Set "Plugin repo path" in the plugin settings to your local skill-loadout clone.'),
         showDetails: false
       }
     case 'plugin_repo_mismatch':
       return {
-        title: '插件仓库地址不匹配',
-        message: '该目录的 origin 远程仓库不是 skill-loadout，请检查「Plugin repo path」设置。',
+        title: L('插件仓库地址不匹配', 'Plugin repo address does not match'),
+        message: L('该目录的 origin 远程仓库不是 skill-loadout，请检查「Plugin repo path」设置。', 'The origin remote of that folder is not skill-loadout. Check the "Plugin repo path" setting.'),
         showDetails: false
       }
     case 'git_not_found':
       return {
-        title: '未找到本地 Git',
-        message: '未在 PATH 或默认安装目录找到 git，请先安装 Git 后再试。',
+        title: L('未找到本地 Git', 'Git not found'),
+        message: L('未在 PATH 或默认安装目录找到 git，请先安装 Git 后再试。', 'git was not found on PATH or in the default install folder. Install Git and try again.'),
         showDetails: false
       }
     case 'git_failed':
       return {
-        title: 'Git 操作失败',
+        title: L('Git 操作失败', 'Git failed'),
         // Name the likely cause from git's own output, so a flaky network is not read as a permission problem.
         message: gitFailureHint(error.output || error.message),
         showDetails: Boolean(error.output),
@@ -594,7 +649,7 @@ export function formatSkillError(error: SkillError): FormattedError {
       }
     default:
       return {
-        title: `操作失败 (${error.code})`,
+        title: L(`操作失败 (${error.code})`, `Something went wrong (${error.code})`),
         message: error.message,
         showDetails: true,
         detailsText: error.output || `${error.code}: ${error.message}`
@@ -642,8 +697,13 @@ export function collectTagCounts(
     .sort((a, b) => a.tag.localeCompare(b.tag, 'zh-Hans-CN', { numeric: true }))
 }
 
-export const TAG_RULES_HINT = '分类规则：每个分类 1–32 个字符，不能包含逗号或换行；多个分类用逗号分隔。'
-export const SINGLE_TAG_RULES_HINT = '分类名需为 1–32 个字符，不能包含逗号或换行。'
+export const TAG_RULES_HINT = (): string =>
+  L(
+    '分类规则：每个分类 1–32 个字符，不能包含逗号或换行；多个分类用逗号分隔。',
+    'Each category is 1–32 characters with no commas or line breaks; separate several with commas.'
+  )
+export const SINGLE_TAG_RULES_HINT = (): string =>
+  L('分类名需为 1–32 个字符，不能包含逗号或换行。', 'A category name is 1–32 characters with no commas or line breaks.')
 
 /** Distills a verbose SKILL.md description into a clean one-line summary for the card. */
 export function formatShortDescription(raw: string | undefined): string {
@@ -693,7 +753,7 @@ export function parseSingleCategoryName(raw: string): { name: string | null; err
     /[\r\n,，]/.test(trimmed) ||
     /[\u0000-\u001f\u007f]/.test(trimmed)
   ) {
-    return { name: null, error: SINGLE_TAG_RULES_HINT }
+    return { name: null, error: SINGLE_TAG_RULES_HINT() }
   }
   return { name: trimmed, error: null }
 }
@@ -706,12 +766,12 @@ export function parseTagInput(raw: string): { tags: string[]; error: string | nu
   const tags: string[] = []
   for (const part of parts) {
     if (part.length < 1 || part.length > 32 || /[\r\n,，]/.test(part)) {
-      return { tags: [], error: TAG_RULES_HINT }
+      return { tags: [], error: TAG_RULES_HINT() }
     }
     if (!tags.includes(part)) tags.push(part)
   }
   if (tags.length > 20) {
-    return { tags: [], error: TAG_RULES_HINT }
+    return { tags: [], error: TAG_RULES_HINT() }
   }
   return { tags, error: null }
 }
@@ -726,8 +786,14 @@ export function formatRemoveConfirm(name: string, result: RemoveResult): string 
     (w) => w.action === 'would_disable' || w.action === 'disabled' || w.present
   )
   if (affected.length === 0) {
-    return `删除 ${name}？当前没有 Workspace 启用它，将移到服务器的回收目录 ~/.orca-skill-library/.trash/。`
+    return L(
+      `删除 ${name}？当前没有 Workspace 启用它，将移到服务器的回收目录 ~/.orca-skill-library/.trash/。`,
+      `Delete ${name}? No workspace has it on. It moves to the recycle bin ~/.orca-skill-library/.trash/.`
+    )
   }
   const names = affected.map((w) => folderNameOf(w.path))
-  return `删除 ${name}？它会从 ${affected.length} 个 Workspace 中移除（${names.join('、')}），并移到服务器的回收目录 ~/.orca-skill-library/.trash/。`
+  return L(
+    `删除 ${name}？它会从 ${affected.length} 个 Workspace 中移除（${joinNames(names)}），并移到服务器的回收目录 ~/.orca-skill-library/.trash/。`,
+    `Delete ${name}? It is removed from ${affected.length} ${affected.length === 1 ? 'workspace' : 'workspaces'} (${joinNames(names)}) and moves to the recycle bin ~/.orca-skill-library/.trash/.`
+  )
 }

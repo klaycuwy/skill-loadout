@@ -40,7 +40,7 @@ own machine's global setup.
 - Or tap a single agent logo to enable it only there
 - Only the focused workspace changes
 - Remote Linux/macOS servers and local Windows workspaces
-- Dark and light themes
+- Dark and light themes; English or Chinese, following Orca
 
 </td>
 <td width="50%"><img src="docs/images/en/screenshot-toggle.png" alt="Toggle skills per workspace"></td>
@@ -76,7 +76,7 @@ own machine's global setup.
 Also included: a **recycle bin** (deleted or replaced skills can be restored with their categories), and
 **two-way sync** of the library between a server and a Windows machine over SSH.
 
-> The panel itself is in Chinese only; the screenshots show the real UI.
+> The panel follows Orca's language: Chinese when Orca is in Chinese, English otherwise.
 
 ## How it works
 

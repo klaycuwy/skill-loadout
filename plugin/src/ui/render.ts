@@ -1,5 +1,6 @@
 import { AGENT_IDS, type AgentDef, type AgentId, type DoctorResult, type SkillError, type SkillItem } from '../protocol'
 import type { PanelController } from './controller'
+import { L } from './i18n'
 import {
   iconAlertTriangle,
   iconBrand,
@@ -93,7 +94,7 @@ function renderErrorCallout(error: SkillError): string {
   const formatted = formatSkillError(error)
   const details =
     formatted.showDetails && formatted.detailsText
-      ? `<details class="details-box"><summary>详细信息</summary><pre class="details-pre">${escapeHtml(formatted.detailsText)}</pre></details>`
+      ? `<details class="details-box"><summary>${L('详细信息', 'Details')}</summary><pre class="details-pre">${escapeHtml(formatted.detailsText)}</pre></details>`
       : ''
   return `<section class="callout callout--danger" role="alert">
     <div class="callout-title">${escapeHtml(formatted.title)}</div>
@@ -107,15 +108,15 @@ function renderDoctorBanner(
   targets: NonNullable<PanelState['list']>['targets'],
   isBusy: boolean
 ): string {
-  const dismissBtn = `<button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-doctor" title="关闭体检结果" aria-label="关闭体检结果">${iconClose(13)}</button>`
+  const dismissBtn = `<button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-doctor" title="${L('关闭体检结果', 'Close check results')}" aria-label="${L('关闭体检结果', 'Close check results')}">${iconClose(13)}</button>`
   if (doctor.healthy && doctor.issues.length === 0) {
     const body =
       doctor.fixed.length > 0
-        ? `已自动修复 ${doctor.fixed.length} 项问题，当前 Workspace 状态正常。`
-        : '当前 Workspace 的 Skill 链接状态正常，没有发现问题。'
+        ? L(`已自动修复 ${doctor.fixed.length} 项问题，当前 Workspace 状态正常。`, `Fixed ${doctor.fixed.length} ${doctor.fixed.length === 1 ? 'problem' : 'problems'}. This workspace is in good shape.`)
+        : L('当前 Workspace 的 Skill 链接状态正常，没有发现问题。', 'All skill links in this workspace are fine.')
     return `<section class="callout callout--success" role="status">
       <div class="callout-header">
-        <div class="callout-title">体检通过</div>
+        <div class="callout-title">${L('体检通过', 'Check passed')}</div>
         ${dismissBtn}
       </div>
       <p class="callout-body">${escapeHtml(body)}</p>
@@ -125,18 +126,18 @@ function renderDoctorBanner(
   const hasFixable = doctor.issues.some((i) => i.fixable)
   const fixedNote =
     doctor.fixed.length > 0
-      ? `<p class="callout-body" style="color:var(--ss-success)">本次已修复 ${doctor.fixed.length} 项问题，以下问题仍需留意：</p>`
+      ? `<p class="callout-body" style="color:var(--ss-success)">${L(`本次已修复 ${doctor.fixed.length} 项问题，以下问题仍需留意：`, `Fixed ${doctor.fixed.length}. These still need attention:`)}</p>`
       : ''
   const items = doctor.issues
     .map((issue) => `<li>${escapeHtml(formatDoctorIssue(issue, targets))}</li>`)
     .join('')
   const fixBtn = hasFixable
-    ? `<button type="button" class="icon-btn icon-btn--sm icon-btn--accent" data-action="doctor-fix" title="自动修复可修复的问题" aria-label="修复"${isBusy ? ' disabled' : ''}>${iconWrench(13)}</button>`
+    ? `<button type="button" class="icon-btn icon-btn--sm icon-btn--accent" data-action="doctor-fix" title="${L('自动修复可修复的问题', 'Fix what can be fixed')}" aria-label="${L('修复', 'Fix')}"${isBusy ? ' disabled' : ''}>${iconWrench(13)}</button>`
     : ''
 
   return `<section class="callout callout--warning" role="status">
     <div class="callout-header">
-      <div class="callout-title">体检发现 ${doctor.issues.length} 个问题</div>
+      <div class="callout-title">${L(`体检发现 ${doctor.issues.length} 个问题`, `Found ${doctor.issues.length} ${doctor.issues.length === 1 ? 'problem' : 'problems'}`)}</div>
       <div class="header-actions">${fixBtn}${dismissBtn}</div>
     </div>
     ${fixedNote}
@@ -152,9 +153,9 @@ function renderInstallBox(state: PanelState): string {
   const busy = isPanelBusy(state)
 
   const inputRow = `<div class="install-row">
-    <input type="text" class="install-input" data-action="install-url" placeholder="${escapeHtml(INSTALL_URL_PLACEHOLDER)}" value="${escapeHtml(install.url)}" spellcheck="false" autocomplete="off"${busy ? ' disabled' : ''} />
-    <button type="button" class="icon-btn icon-btn--sm icon-btn--accent" data-action="install-scan" title="检测" aria-label="检测"${busy ? ' disabled' : ''}>${scanning ? iconSpinner(13) : iconSearch(13)}</button>
-    <button type="button" class="icon-btn icon-btn--sm" data-action="close-install" title="关闭" aria-label="关闭"${scanning || installing ? ' disabled' : ''}>${iconClose(13)}</button>
+    <input type="text" class="install-input" data-action="install-url" placeholder="${escapeHtml(INSTALL_URL_PLACEHOLDER())}" value="${escapeHtml(install.url)}" spellcheck="false" autocomplete="off"${busy ? ' disabled' : ''} />
+    <button type="button" class="icon-btn icon-btn--sm icon-btn--accent" data-action="install-scan" title="${L('检测', 'Scan')}" aria-label="${L('检测', 'Scan')}"${busy ? ' disabled' : ''}>${scanning ? iconSpinner(13) : iconSearch(13)}</button>
+    <button type="button" class="icon-btn icon-btn--sm" data-action="close-install" title="${L('关闭', 'Close')}" aria-label="${L('关闭', 'Close')}"${scanning || installing ? ' disabled' : ''}>${iconClose(13)}</button>
   </div>`
 
   const errorHtml = install.error ? renderErrorCallout(install.error) : ''
@@ -164,7 +165,7 @@ function renderInstallBox(state: PanelState): string {
   if (scan) {
     const sourceLine = `<div class="install-source" title="${escapeHtml(scan.source.url)}">${escapeHtml(formatInstallSourceLine(scan))}</div>`
     if (scan.candidates.length === 0) {
-      resultHtml = `${sourceLine}<p class="install-empty">这个位置没有找到 SKILL.md。</p>`
+      resultHtml = `${sourceLine}<p class="install-empty">${L('这个位置没有找到 SKILL.md。', 'No SKILL.md found here.')}</p>`
     } else {
       const items = scan.candidates
         .map((c) => {
@@ -173,7 +174,7 @@ function renderInstallBox(state: PanelState): string {
           const badge = !ok
             ? `<span class="install-badge install-badge--danger">${escapeHtml(formatInstallProblem(c.problem?.code ?? ''))}</span>`
             : c.exists
-              ? '<span class="install-badge install-badge--warning">已存在</span>'
+              ? `<span class="install-badge install-badge--warning">${L('已存在', 'Exists')}</span>`
               : ''
           const desc = c.description
             ? `<span class="install-desc" title="${escapeHtml(c.description)}">${escapeHtml(truncateDescription(c.description, 80))}</span>`
@@ -194,7 +195,7 @@ function renderInstallBox(state: PanelState): string {
         overwrites.length > 0 ? `<p class="install-warning">${escapeHtml(formatInstallOverwrite(overwrites))}</p>` : ''
       const count = install.selected.length
       const btnTone = overwrites.length > 0 ? 'dialog-btn--warning' : 'dialog-btn--primary'
-      const truncatedHtml = scan.truncated ? '<p class="install-empty">只列出了前 200 个。</p>' : ''
+      const truncatedHtml = scan.truncated ? `<p class="install-empty">${L('只列出了前 200 个。', 'Only the first 200 are listed.')}</p>` : ''
       resultHtml = `${sourceLine}
         <ul class="install-list">${items}</ul>
         ${truncatedHtml}
@@ -205,7 +206,7 @@ function renderInstallBox(state: PanelState): string {
     }
   }
 
-  return `<section class="install-box" aria-label="${escapeHtml(INSTALL_TOOLTIP)}">
+  return `<section class="install-box" aria-label="${escapeHtml(INSTALL_TOOLTIP())}">
     ${inputRow}
     ${errorHtml}
     ${resultHtml}
@@ -217,7 +218,7 @@ function renderInstallNotice(state: PanelState): string {
   return `<section class="callout callout--success" role="status">
     <div class="callout-header">
       <p class="callout-body">${escapeHtml(state.installNotice)}</p>
-      <button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-install-notice" title="关闭" aria-label="关闭">${iconClose(13)}</button>
+      <button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-install-notice" title="${L('关闭', 'Close')}" aria-label="${L('关闭', 'Close')}">${iconClose(13)}</button>
     </div>
   </section>`
 }
@@ -227,7 +228,7 @@ function renderTrashNotice(state: PanelState): string {
   return `<section class="callout callout--success" role="status">
     <div class="callout-header">
       <p class="callout-body">${escapeHtml(state.trashNotice)}</p>
-      <button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-trash-notice" title="关闭" aria-label="关闭">${iconClose(13)}</button>
+      <button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-trash-notice" title="${L('关闭', 'Close')}" aria-label="${L('关闭', 'Close')}">${iconClose(13)}</button>
     </div>
   </section>`
 }
@@ -242,18 +243,18 @@ function renderTrashBox(state: PanelState): string {
 
   const emptyBtn =
     count > 0
-      ? `<button type="button" class="trash-empty-btn" data-action="trash-empty" title="清空回收站"${busy ? ' disabled' : ''}>清空</button>`
+      ? `<button type="button" class="trash-empty-btn" data-action="trash-empty" title="${L('清空回收站', 'Empty the recycle bin')}"${busy ? ' disabled' : ''}>${L('清空', 'Empty')}</button>`
       : ''
 
   const headerHtml = `<div class="trash-header">
     <div class="trash-title-group">
       ${iconTrash(13)}
-      <span class="trash-title">${TRASH_TOOLTIP}</span>
+      <span class="trash-title">${TRASH_TOOLTIP()}</span>
       ${items !== null ? `<span class="trash-count">${count}</span>` : ''}
     </div>
     <div class="header-actions">
       ${emptyBtn}
-      <button type="button" class="icon-btn icon-btn--sm" data-action="close-trash" title="关闭" aria-label="关闭"${busy ? ' disabled' : ''}>${iconClose(13)}</button>
+      <button type="button" class="icon-btn icon-btn--sm" data-action="close-trash" title="${L('关闭', 'Close')}" aria-label="${L('关闭', 'Close')}"${busy ? ' disabled' : ''}>${iconClose(13)}</button>
     </div>
   </div>`
 
@@ -263,19 +264,19 @@ function renderTrashBox(state: PanelState): string {
   if (trash.confirm?.kind === 'empty') {
     const emptying = state.pendingAction?.kind === 'trashEmpty'
     confirmHtml = `<section class="callout callout--danger trash-confirm" data-role="trash-empty-confirm">
-      <p class="callout-body">确定永久清空回收站中的全部 ${count} 个 Skill？此操作不可撤销。</p>
+      <p class="callout-body">${L(`确定永久清空回收站中的全部 ${count} 个 Skill？此操作不可撤销。`, `Permanently delete all ${count} ${count === 1 ? 'skill' : 'skills'} in the recycle bin? This cannot be undone.`)}</p>
       <div class="callout-actions">
-        <button type="button" class="dialog-btn dialog-btn--danger" data-action="trash-empty-confirm"${busy ? ' disabled' : ''}>${emptying ? iconSpinner(12) : ''}确认清空</button>
-        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="trash-cancel-confirm"${busy ? ' disabled' : ''}>取消</button>
+        <button type="button" class="dialog-btn dialog-btn--danger" data-action="trash-empty-confirm"${busy ? ' disabled' : ''}>${emptying ? iconSpinner(12) : ''}${L('确认清空', 'Empty it')}</button>
+        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="trash-cancel-confirm"${busy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
       </div>
     </section>`
   }
 
   let bodyHtml = ''
   if (loading && items === null) {
-    bodyHtml = `<div class="trash-loading">${iconSpinner(13)}<span>正在读取回收站…</span></div>`
+    bodyHtml = `<div class="trash-loading">${iconSpinner(13)}<span>${L('正在读取回收站…', 'Loading the recycle bin…')}</span></div>`
   } else if (items !== null && items.length === 0) {
-    bodyHtml = `<p class="trash-empty-hint">回收站为空。删除或覆盖替换的 Skill 会先暂存在这里，随时可以还原。</p>`
+    bodyHtml = `<p class="trash-empty-hint">${L('回收站为空。删除或覆盖替换的 Skill 会先暂存在这里，随时可以还原。', 'The recycle bin is empty. Deleted or replaced skills wait here and can be restored any time.')}</p>`
   } else if (items !== null) {
     const rows = items
       .map((item) => {
@@ -283,10 +284,10 @@ function renderTrashBox(state: PanelState): string {
         const deletingThis = state.pendingAction?.kind === 'trashDelete' && state.pendingAction.id === item.id
         const badges: string[] = []
         if (item.reason === 'replace') {
-          badges.push('<span class="install-badge">覆盖备份</span>')
+          badges.push(`<span class="install-badge">${L('覆盖备份', 'Replaced copy')}</span>`)
         }
         if (item.existsInLibrary) {
-          badges.push('<span class="install-badge install-badge--warning">库中已有同名</span>')
+          badges.push(`<span class="install-badge install-badge--warning">${L('库中已有同名', 'Name taken in library')}</span>`)
         }
         const tagsHtml =
           item.tags && item.tags.length > 0
@@ -299,7 +300,7 @@ function renderTrashBox(state: PanelState): string {
             : ''
         const metaParts = [formatTrashedAt(item.trashedAt)]
         if (typeof item.fileCount === 'number' && item.fileCount > 0) {
-          metaParts.push(`${item.fileCount} 个文件`)
+          metaParts.push(L(`${item.fileCount} 个文件`, `${item.fileCount} ${item.fileCount === 1 ? 'file' : 'files'}`))
         }
         const descHtml = item.description
           ? `<div class="trash-desc" title="${escapeHtml(item.description)}">${escapeHtml(truncateDescription(item.description, 72))}</div>`
@@ -308,18 +309,18 @@ function renderTrashBox(state: PanelState): string {
         let rowConfirmHtml = ''
         if (trash.confirm?.kind === 'restoreReplace' && trash.confirm.id === item.id) {
           rowConfirmHtml = `<div class="trash-inline-confirm callout callout--warning" data-role="trash-restore-confirm">
-            <p class="callout-body">库中已存在同名「${escapeHtml(item.name)}」，是否覆盖还原？（当前库中版本会移入回收站）</p>
+            <p class="callout-body">${L(`库中已存在同名「${escapeHtml(item.name)}」，是否覆盖还原？（当前库中版本会移入回收站）`, `The library already has "${escapeHtml(item.name)}". Restore and replace it? (The library copy goes to the recycle bin.)`)}</p>
             <div class="callout-actions">
-              <button type="button" class="dialog-btn dialog-btn--warning" data-action="trash-restore-confirm" data-id="${escapeHtml(item.id)}"${busy ? ' disabled' : ''}>${restoringThis ? iconSpinner(12) : ''}覆盖还原</button>
-              <button type="button" class="dialog-btn dialog-btn--ghost" data-action="trash-cancel-confirm"${busy ? ' disabled' : ''}>取消</button>
+              <button type="button" class="dialog-btn dialog-btn--warning" data-action="trash-restore-confirm" data-id="${escapeHtml(item.id)}"${busy ? ' disabled' : ''}>${restoringThis ? iconSpinner(12) : ''}${L('覆盖还原', 'Restore and replace')}</button>
+              <button type="button" class="dialog-btn dialog-btn--ghost" data-action="trash-cancel-confirm"${busy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
             </div>
           </div>`
         } else if (trash.confirm?.kind === 'delete' && trash.confirm.id === item.id) {
           rowConfirmHtml = `<div class="trash-inline-confirm callout callout--danger" data-role="trash-delete-confirm">
-            <p class="callout-body">永久删除「${escapeHtml(item.name)}」？此操作不可撤销。</p>
+            <p class="callout-body">${L(`永久删除「${escapeHtml(item.name)}」？此操作不可撤销。`, `Permanently delete "${escapeHtml(item.name)}"? This cannot be undone.`)}</p>
             <div class="callout-actions">
-              <button type="button" class="dialog-btn dialog-btn--danger" data-action="trash-delete-confirm" data-id="${escapeHtml(item.id)}"${busy ? ' disabled' : ''}>${deletingThis ? iconSpinner(12) : ''}永久删除</button>
-              <button type="button" class="dialog-btn dialog-btn--ghost" data-action="trash-cancel-confirm"${busy ? ' disabled' : ''}>取消</button>
+              <button type="button" class="dialog-btn dialog-btn--danger" data-action="trash-delete-confirm" data-id="${escapeHtml(item.id)}"${busy ? ' disabled' : ''}>${deletingThis ? iconSpinner(12) : ''}${L('永久删除', 'Delete permanently')}</button>
+              <button type="button" class="dialog-btn dialog-btn--ghost" data-action="trash-cancel-confirm"${busy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
             </div>
           </div>`
         }
@@ -335,8 +336,8 @@ function renderTrashBox(state: PanelState): string {
               ${descHtml}
             </div>
             <div class="trash-item-actions">
-              <button type="button" class="icon-btn icon-btn--sm" data-action="trash-restore" data-id="${escapeHtml(item.id)}" title="${item.existsInLibrary ? '覆盖还原' : '还原到 Skill 库'}" aria-label="还原"${busy ? ' disabled' : ''}>${restoringThis ? iconSpinner(13) : iconRotateCcw(13)}</button>
-              <button type="button" class="icon-btn icon-btn--sm icon-btn--danger" data-action="trash-delete" data-id="${escapeHtml(item.id)}" title="永久删除" aria-label="永久删除"${busy ? ' disabled' : ''}>${deletingThis ? iconSpinner(13) : iconTrash(13)}</button>
+              <button type="button" class="icon-btn icon-btn--sm" data-action="trash-restore" data-id="${escapeHtml(item.id)}" title="${item.existsInLibrary ? L('覆盖还原', 'Restore and replace') : L('还原到 Skill 库', 'Restore to the library')}" aria-label="${L('还原', 'Restore')}"${busy ? ' disabled' : ''}>${restoringThis ? iconSpinner(13) : iconRotateCcw(13)}</button>
+              <button type="button" class="icon-btn icon-btn--sm icon-btn--danger" data-action="trash-delete" data-id="${escapeHtml(item.id)}" title="${L('永久删除', 'Delete permanently')}" aria-label="${L('永久删除', 'Delete permanently')}"${busy ? ' disabled' : ''}>${deletingThis ? iconSpinner(13) : iconTrash(13)}</button>
             </div>
           </div>
           ${rowConfirmHtml}
@@ -346,7 +347,7 @@ function renderTrashBox(state: PanelState): string {
     bodyHtml = `<ul class="trash-list">${rows}</ul>`
   }
 
-  return `<section class="trash-box" aria-label="${TRASH_TOOLTIP}">
+  return `<section class="trash-box" aria-label="${TRASH_TOOLTIP()}">
     ${headerHtml}
     ${errorHtml}
     ${confirmHtml}
@@ -365,8 +366,8 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
   const isSavingRename = state.pendingAction?.kind === 'renameCategory'
 
   const headerHtml = `<div class="category-header">
-    <span class="category-heading">分类</span>
-    <button type="button" class="cat-all-btn${allActive ? ' cat-all-btn--active' : ''}" data-action="select-tag" data-tag="" aria-pressed="${allActive ? 'true' : 'false'}">${allActive ? `<span class="cat-check">${iconCheck(11)}</span>` : ''}<span>全部</span><span class="cat-all-count">${totalCount}</span></button>
+    <span class="category-heading">${L('分类', 'Categories')}</span>
+    <button type="button" class="cat-all-btn${allActive ? ' cat-all-btn--active' : ''}" data-action="select-tag" data-tag="" aria-pressed="${allActive ? 'true' : 'false'}">${allActive ? `<span class="cat-check">${iconCheck(11)}</span>` : ''}<span>${L('全部', 'All')}</span><span class="cat-all-count">${totalCount}</span></button>
   </div>`
 
   const tagChips = tagCounts
@@ -375,16 +376,16 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
       if (renaming && renaming.tag === tag) {
         return `<div class="cat-chip cat-chip--renaming ${colorClass}" data-category-chip="${escapeHtml(tag)}" draggable="false">
           <span class="cat-dot" aria-hidden="true"></span>
-          <input type="text" class="cat-rename-input" data-action="rename-category-input" value="${escapeHtml(renaming.input)}" maxlength="32" aria-label="重命名分类"${isBusy ? ' disabled' : ''} />
-          <button type="button" class="icon-btn icon-btn--xs" data-action="save-rename-category" title="保存" aria-label="保存"${isBusy ? ' disabled' : ''}>${isSavingRename ? iconSpinner(11) : iconCheck(11)}</button>
-          <button type="button" class="icon-btn icon-btn--xs" data-action="cancel-rename-category" title="取消" aria-label="取消"${isBusy ? ' disabled' : ''}>${iconClose(11)}</button>
+          <input type="text" class="cat-rename-input" data-action="rename-category-input" value="${escapeHtml(renaming.input)}" maxlength="32" aria-label="${L('重命名分类', 'Rename category')}"${isBusy ? ' disabled' : ''} />
+          <button type="button" class="icon-btn icon-btn--xs" data-action="save-rename-category" title="${L('保存', 'Save')}" aria-label="${L('保存', 'Save')}"${isBusy ? ' disabled' : ''}>${isSavingRename ? iconSpinner(11) : iconCheck(11)}</button>
+          <button type="button" class="icon-btn icon-btn--xs" data-action="cancel-rename-category" title="${L('取消', 'Cancel')}" aria-label="${L('取消', 'Cancel')}"${isBusy ? ' disabled' : ''}>${iconClose(11)}</button>
         </div>`
       }
       const active = state.selectedTag === tag
       const isGlobal = globalSet.has(tag)
       const globeTip = formatGlobalToggleTooltip(tag, isGlobal)
       return `<div class="cat-chip cat-chip--has-globe ${colorClass}${active ? ' cat-chip--active' : ''}${isGlobal ? ' cat-chip--global' : ''}" data-category-chip="${escapeHtml(tag)}" draggable="${isBusy ? 'false' : 'true'}">
-        <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="${escapeHtml(tag)}" aria-pressed="${active ? 'true' : 'false'}" title="${escapeHtml(tag)}（右键重命名，拖动排序）">
+        <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="${escapeHtml(tag)}" aria-pressed="${active ? 'true' : 'false'}" title="${escapeHtml(tag)}${L('（右键重命名，拖动排序）', ' (right-click to rename, drag to reorder)')}">
           ${active ? `<span class="cat-check">${iconCheck(11)}</span>` : '<span class="cat-dot" aria-hidden="true"></span>'}<span class="cat-chip-name">${escapeHtml(tag)}</span><span class="cat-chip-count">${count}</span>
         </button>
         <button type="button" class="cat-globe-btn${isGlobal ? ' cat-globe-btn--global' : ''}" data-action="toggle-global" data-tag="${escapeHtml(tag)}" title="${escapeHtml(globeTip)}" aria-label="${escapeHtml(globeTip)}" aria-pressed="${isGlobal ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}>${iconGlobe(12, isGlobal)}</button>
@@ -402,19 +403,19 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
     const count = getCategorySkillCount(state.list, category)
     const msg = targetGlobal
       ? formatGlobalEnableConfirm(category, count)
-      : GLOBAL_DISABLE_CONFIRM
-    const confirmLabel = targetGlobal ? '确认设为全局' : '确认取消全局'
+      : GLOBAL_DISABLE_CONFIRM()
+    const confirmLabel = targetGlobal ? L('确认设为全局', 'Make global') : L('确认取消全局', 'Undo global')
     const btnTone = targetGlobal ? 'dialog-btn--primary' : 'dialog-btn--warning'
     confirmHtml = `<section class="callout callout--warning" data-role="global-confirm">
       <p class="callout-body">${escapeHtml(msg)}</p>
       <div class="callout-actions">
         <button type="button" class="dialog-btn ${btnTone}" data-action="confirm-global" data-tag="${escapeHtml(category)}" data-target-global="${targetGlobal ? '1' : '0'}"${isBusy ? ' disabled' : ''}>${confirmLabel}</button>
-        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-global"${isBusy ? ' disabled' : ''}>取消</button>
+        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-global"${isBusy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
       </div>
     </section>`
   }
 
-  return `<section class="category-section" aria-label="分类筛选">
+  return `<section class="category-section" aria-label="${L('分类筛选', 'Category filter')}">
     ${headerHtml}
     <div class="category-grid">${tagChips}</div>
     ${renameErrorHtml}
@@ -427,8 +428,8 @@ function renderCategoryContextMenu(state: PanelState): string {
   if (!menu) return ''
   const isGlobal = isCategoryGlobal(state.list, menu.tag)
   return `<div class="cat-context-menu" role="menu" style="left:${Math.round(menu.x)}px;top:${Math.round(menu.y)}px">
-    <button type="button" class="cat-menu-item" role="menuitem" data-action="start-rename-category" data-tag="${escapeHtml(menu.tag)}">${iconPencil(12)}<span>重命名</span></button>
-    <button type="button" class="cat-menu-item" role="menuitem" data-action="menu-toggle-global" data-tag="${escapeHtml(menu.tag)}">${iconGlobe(12, isGlobal)}<span>${isGlobal ? '取消全局' : '设为全局'}</span></button>
+    <button type="button" class="cat-menu-item" role="menuitem" data-action="start-rename-category" data-tag="${escapeHtml(menu.tag)}">${iconPencil(12)}<span>${L('重命名', 'Rename')}</span></button>
+    <button type="button" class="cat-menu-item" role="menuitem" data-action="menu-toggle-global" data-tag="${escapeHtml(menu.tag)}">${iconGlobe(12, isGlobal)}<span>${isGlobal ? L('取消全局', 'Undo global') : L('设为全局', 'Make global')}</span></button>
   </div>`
 }
 
@@ -442,22 +443,26 @@ function renderSkillCategoryPicker(skill: SkillItem, state: PanelState, isBusy: 
       const isCurrent = tag === picker.tag
       const alsoIn = !isCurrent && ownTags.includes(tag)
       const cls = `pick-chip cat-c${categoryColorIndex(tag)}${isCurrent ? ' pick-chip--current' : ''}${alsoIn ? ' pick-chip--has' : ''}`
-      const title = isCurrent ? '当前分类' : alsoIn ? `已在「${tag}」，选它会移出当前分类` : `移动到「${tag}」`
+      const title = isCurrent
+        ? L('当前分类', 'Current category')
+        : alsoIn
+          ? L(`已在「${tag}」，选它会移出当前分类`, `Already in "${tag}"; picking it removes the current category`)
+          : L(`移动到「${tag}」`, `Move to "${tag}"`)
       const mark = isCurrent ? iconCheck(11) : '<span class="tag-dot" aria-hidden="true"></span>'
       return `<button type="button" class="${cls}" role="menuitemradio" aria-checked="${isCurrent ? 'true' : 'false'}" data-action="move-skill-category" data-skill="${escapeHtml(skill.name)}" data-from="${escapeHtml(picker.tag)}" data-tag="${escapeHtml(tag)}" title="${escapeHtml(title)}"${isCurrent || isBusy ? ' disabled' : ''}>${mark}<span class="pick-chip-label">${escapeHtml(tag)}</span></button>`
     })
     .join('')
-  const newChip = `<button type="button" class="pick-chip pick-chip--new" data-action="edit-tags" data-skill="${escapeHtml(skill.name)}" title="输入一个新分类"${isBusy ? ' disabled' : ''}>${iconPlus(11)}<span class="pick-chip-label">新分类</span></button>`
-  return `<div class="skill-cat-picker" role="menu" aria-label="移动到分类" data-role="skill-cat-picker">
-    <div class="skill-cat-picker-title">${picker.tag ? '移动到' : '选择分类'}</div>
+  const newChip = `<button type="button" class="pick-chip pick-chip--new" data-action="edit-tags" data-skill="${escapeHtml(skill.name)}" title="${L('输入一个新分类', 'Type a new category')}"${isBusy ? ' disabled' : ''}>${iconPlus(11)}<span class="pick-chip-label">${L('新分类', 'New category')}</span></button>`
+  return `<div class="skill-cat-picker" role="menu" aria-label="${L('移动到分类', 'Move to category')}" data-role="skill-cat-picker">
+    <div class="skill-cat-picker-title">${picker.tag ? L('移动到', 'Move to') : L('选择分类', 'Pick a category')}</div>
     <div class="skill-cat-picker-chips">${chips}${newChip}</div>
   </div>`
 }
 
 function renderCardActions(skillName: string, disabled: boolean): string {
   return `<div class="card-actions">
-    <button type="button" class="icon-btn icon-btn--sm" data-action="edit-tags" data-skill="${escapeHtml(skillName)}" title="改分类" aria-label="改分类"${disabled ? ' disabled' : ''}>${iconPencil(13)}</button>
-    <button type="button" class="icon-btn icon-btn--sm icon-btn--danger" data-action="start-delete" data-skill="${escapeHtml(skillName)}" title="删除" aria-label="删除"${disabled ? ' disabled' : ''}>${iconTrash(13)}</button>
+    <button type="button" class="icon-btn icon-btn--sm" data-action="edit-tags" data-skill="${escapeHtml(skillName)}" title="${L('改分类', 'Edit category')}" aria-label="${L('改分类', 'Edit category')}"${disabled ? ' disabled' : ''}>${iconPencil(13)}</button>
+    <button type="button" class="icon-btn icon-btn--sm icon-btn--danger" data-action="start-delete" data-skill="${escapeHtml(skillName)}" title="${L('删除', 'Delete')}" aria-label="${L('删除', 'Delete')}"${disabled ? ' disabled' : ''}>${iconTrash(13)}</button>
   </div>`
 }
 
@@ -479,7 +484,7 @@ function renderAgentButton(
         : 'agent-logo'
   const tileClass = fullBleed ? 'agent-tile agent-tile--full' : 'agent-tile'
   const overlay = isPendingThisLogo
-    ? `<span class="agent-spinner-overlay" aria-label="正在同步">${iconSpinner(12)}</span>`
+    ? `<span class="agent-spinner-overlay" aria-label="${L('正在同步', 'Syncing')}">${iconSpinner(12)}</span>`
     : ''
   return `<button type="button" class="agent-btn ${on ? 'agent-btn--on' : 'agent-btn--off'}${isPendingThisLogo ? ' agent-btn--pending' : ''}" data-action="toggle-agent" data-skill="${escapeHtml(skillName)}" data-agent="${agent.id}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}" aria-pressed="${on ? 'true' : 'false'}"${disabled ? ' disabled' : ''}>
     <span class="${tileClass}"><img class="${logoClass}" src="${escapeHtml(logoUrl)}" alt="" draggable="false" /></span>
@@ -556,12 +561,12 @@ function renderSkillCard(
   const tagParts: string[] = []
   for (const tag of visibleTags) {
     tagParts.push(
-      `<button type="button" class="tag-badge tag-badge--colored tag-badge--pick${pickerTag === tag ? ' tag-badge--open' : ''} cat-c${categoryColorIndex(tag)}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="${escapeHtml(tag)}" title="移动到其他分类" aria-haspopup="menu" aria-expanded="${pickerTag === tag ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span><span class="tag-badge-text">${escapeHtml(tag)}</span><span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
+      `<button type="button" class="tag-badge tag-badge--colored tag-badge--pick${pickerTag === tag ? ' tag-badge--open' : ''} cat-c${categoryColorIndex(tag)}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="${escapeHtml(tag)}" title="${L('移动到其他分类', 'Move to another category')}" aria-haspopup="menu" aria-expanded="${pickerTag === tag ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span><span class="tag-badge-text">${escapeHtml(tag)}</span><span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
     )
   }
   if ((skill.tags ?? []).length === 0) {
     tagParts.push(
-      `<button type="button" class="tag-badge tag-badge--pick tag-badge--uncategorized${pickerTag === '' ? ' tag-badge--open' : ''}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="" title="选择分类" aria-haspopup="menu" aria-expanded="${pickerTag === '' ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span><span class="tag-badge-text">未分类</span><span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
+      `<button type="button" class="tag-badge tag-badge--pick tag-badge--uncategorized${pickerTag === '' ? ' tag-badge--open' : ''}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="" title="${L('选择分类', 'Pick a category')}" aria-haspopup="menu" aria-expanded="${pickerTag === '' ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span><span class="tag-badge-text">${L('未分类', 'Uncategorized')}</span><span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
     )
   }
 
@@ -580,12 +585,12 @@ function renderSkillCard(
       ? `<div class="tag-error">${escapeHtml(state.editingTags.error)}</div>`
       : ''
     tagEditorHtml = `<div class="tag-editor" data-role="tag-editor" data-skill="${escapeHtml(skill.name)}">
-      <input type="text" class="tag-input" data-action="tag-input" data-skill="${escapeHtml(skill.name)}" value="${escapeHtml(state.editingTags.input)}" placeholder="分类名，例如：网页与界面（多个用逗号分隔）" aria-label="修改 ${escapeHtml(title)} 的分类"${isBusy ? ' disabled' : ''} />
-      <input type="text" class="tag-input" data-action="summary-input" data-skill="${escapeHtml(skill.name)}" value="${escapeHtml(state.editingTags.summary)}" placeholder="一句话简短介绍（留空自动提炼）" maxlength="80" aria-label="修改 ${escapeHtml(title)} 的简短介绍"${isBusy ? ' disabled' : ''} />
+      <input type="text" class="tag-input" data-action="tag-input" data-skill="${escapeHtml(skill.name)}" value="${escapeHtml(state.editingTags.input)}" placeholder="${L('分类名，例如：网页与界面（多个用逗号分隔）', 'Category, e.g. Web & UI (separate several with commas)')}" aria-label="${L(`修改 ${escapeHtml(title)} 的分类`, `Categories of ${escapeHtml(title)}`)}"${isBusy ? ' disabled' : ''} />
+      <input type="text" class="tag-input" data-action="summary-input" data-skill="${escapeHtml(skill.name)}" value="${escapeHtml(state.editingTags.summary)}" placeholder="${L('一句话简短介绍（留空自动提炼）', 'One-line summary (leave empty to generate)')}" maxlength="80" aria-label="${L(`修改 ${escapeHtml(title)} 的简短介绍`, `Summary of ${escapeHtml(title)}`)}"${isBusy ? ' disabled' : ''} />
       ${errHtml}
       <div class="callout-actions">
-        <button type="button" class="dialog-btn dialog-btn--primary" data-action="save-tags" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>保存</button>
-        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-tags"${isBusy ? ' disabled' : ''}>取消</button>
+        <button type="button" class="dialog-btn dialog-btn--primary" data-action="save-tags" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${L('保存', 'Save')}</button>
+        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-tags"${isBusy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
       </div>
     </div>`
   }
@@ -594,18 +599,18 @@ function renderSkillCard(
   if (isConfirmingDelete && state.pendingDelete) {
     const confirmText = formatRemoveConfirm(skill.name, state.pendingDelete.preview)
     deleteConfirmHtml = `<section class="callout callout--warning" data-role="delete-confirm">
-      <div class="callout-title">确认删除</div>
+      <div class="callout-title">${L('确认删除', 'Delete?')}</div>
       <p class="callout-body">${escapeHtml(confirmText)}</p>
       <div class="callout-actions">
-        <button type="button" class="dialog-btn dialog-btn--danger" data-action="confirm-delete" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>确认删除</button>
-        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-delete"${isBusy ? ' disabled' : ''}>取消</button>
+        <button type="button" class="dialog-btn dialog-btn--danger" data-action="confirm-delete" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${L('确认删除', 'Delete')}</button>
+        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-delete"${isBusy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
       </div>
     </section>`
   }
 
   const noticeHtml = notice ? `<div class="skill-notice">${escapeHtml(notice)}</div>` : ''
   const coupledHtml = showCoupledHint
-    ? `<div class="coupled-hint">${COUPLED_CODEX_ANTIGRAVITY_HINT}</div>`
+    ? `<div class="coupled-hint">${COUPLED_CODEX_ANTIGRAVITY_HINT()}</div>`
     : ''
 
   const cardClasses = [
@@ -651,14 +656,14 @@ function renderMissingSection(state: PanelState, isBusy: boolean): string {
           <span class="missing-name">${escapeHtml(entry.name)}</span>
           <span class="status-line status-line--warning">${escapeHtml(summary)}</span>
         </div>
-        <button type="button" class="icon-btn icon-btn--danger" data-action="disable-missing" data-skill="${escapeHtml(entry.name)}" title="停用并清理残留链接" aria-label="停用"${isBusy ? ' disabled' : ''}>${pendingThis ? iconSpinner(13) : iconUnlink(14)}</button>
+        <button type="button" class="icon-btn icon-btn--danger" data-action="disable-missing" data-skill="${escapeHtml(entry.name)}" title="${L('停用并清理残留链接', 'Turn off and clean up leftover links')}" aria-label="${L('停用', 'Turn off')}"${isBusy ? ' disabled' : ''}>${pendingThis ? iconSpinner(13) : iconUnlink(14)}</button>
       </div>`
     })
     .join('')
 
-  return `<section class="missing-section" aria-label="仓库里已不存在">
-    <h2 class="section-heading">仓库里已不存在</h2>
-    <p class="section-sub">以下 Skill 已不在服务器仓库中，可点击停用以清理残留链接与记录。</p>
+  return `<section class="missing-section" aria-label="${L('仓库里已不存在', 'No longer in the library')}">
+    <h2 class="section-heading">${L('仓库里已不存在', 'No longer in the library')}</h2>
+    <p class="section-sub">${L('以下 Skill 已不在服务器仓库中，可点击停用以清理残留链接与记录。', 'These skills are gone from the library. Turn them off to clean up leftover links and records.')}</p>
     ${cards}
   </section>`
 }
@@ -668,14 +673,14 @@ function renderFooter(state: PanelState): string {
   if (state.pluginInfo?.selfUpdate === false) {
     const version = state.pluginInfo.version ? `v${state.pluginInfo.version}` : ''
     const versionHtml = version
-      ? `<code class="version-hash" title="由 Orca 插件市场自动更新">${escapeHtml(version)}</code>`
+      ? `<code class="version-hash" title="${L('由 Orca 插件市场自动更新', 'Kept up to date by the Orca plugin catalog')}">${escapeHtml(version)}</code>`
       : ''
     return `<footer class="panel-footer">
     <div class="update-row">
       <div class="update-left">${versionHtml}</div>
     </div>
-    <p class="footer-hint">${FOOTER_HINT}</p>
-    <p class="footer-hint footer-hint--small">${CODEBUDDY_CURRENT_SESSION_HINT}</p>
+    <p class="footer-hint">${FOOTER_HINT()}</p>
+    <p class="footer-hint footer-hint--small">${CODEBUDDY_CURRENT_SESSION_HINT()}</p>
   </footer>`
   }
 
@@ -684,7 +689,7 @@ function renderFooter(state: PanelState): string {
 
   const leftParts: string[] = []
   if (checkResult) {
-    leftParts.push(`<code class="version-hash" title="当前版本 ${escapeHtml(checkResult.head)}">${escapeHtml(checkResult.head)}</code>`)
+    leftParts.push(`<code class="version-hash" title="${L('当前版本', 'Current version')} ${escapeHtml(checkResult.head)}">${escapeHtml(checkResult.head)}</code>`)
     if (checkResult.behind > 0) {
       const tip = formatUpdateTooltip()
       leftParts.push(
@@ -692,7 +697,7 @@ function renderFooter(state: PanelState): string {
       )
     } else {
       leftParts.push(
-        `<span class="up-to-date-icon" title="已是最新" aria-label="已是最新">${iconCheck(12)}</span>`
+        `<span class="up-to-date-icon" title="${L('已是最新', 'Up to date')}" aria-label="${L('已是最新', 'Up to date')}">${iconCheck(12)}</span>`
       )
     }
   }
@@ -700,17 +705,17 @@ function renderFooter(state: PanelState): string {
   let updateStatusHtml = ''
   if (state.updateState.kind === 'reloading') {
     updateStatusHtml = `<section class="callout callout--accent" role="status">
-      <div class="callout-title">插件正在重新加载</div>
-      <p class="callout-body">插件正在重新加载，请稍候再打开面板查看</p>
+      <div class="callout-title">${L('插件正在重新加载', 'Reloading the plugin')}</div>
+      <p class="callout-body">${L('插件正在重新加载，请稍候再打开面板查看', 'The plugin is reloading. Open the panel again in a moment.')}</p>
     </section>`
   } else if (state.updateState.kind === 'updated') {
     const commits = state.updateState.commits
       .map((c) => `<li><code>${escapeHtml(c.hash)}</code> ${escapeHtml(c.subject)}</li>`)
       .join('')
     updateStatusHtml = `<section class="callout callout--success" role="status">
-      <div class="callout-title">已更新：${escapeHtml(state.updateState.from)} → ${escapeHtml(state.updateState.to)}</div>
+      <div class="callout-title">${L('已更新：', 'Updated: ')}${escapeHtml(state.updateState.from)} → ${escapeHtml(state.updateState.to)}</div>
       ${commits ? `<ul class="commit-list">${commits}</ul>` : ''}
-      <p class="callout-body" style="color:var(--orca-muted-foreground)">插件会自动重新加载；如果几秒后界面没有变化，请关闭再打开这个面板。</p>
+      <p class="callout-body" style="color:var(--orca-muted-foreground)">${L('插件会自动重新加载；如果几秒后界面没有变化，请关闭再打开这个面板。', 'The plugin reloads by itself. If nothing changes in a few seconds, close and reopen this panel.')}</p>
     </section>`
   } else if (state.updateState.kind === 'error') {
     updateStatusHtml = renderErrorCallout(state.updateState.error)
@@ -720,12 +725,12 @@ function renderFooter(state: PanelState): string {
     <div class="update-row">
       <div class="update-left">${leftParts.join('')}</div>
       <div class="update-right">
-        <button type="button" class="icon-btn icon-btn--sm" data-action="check-update" title="${state.updateChecking ? '正在检查更新' : '检查更新'}" aria-label="${state.updateChecking ? '正在检查更新' : '检查更新'}"${updateBusy ? ' disabled' : ''}>${state.updateChecking ? iconSpinner(13) : iconRefresh(13)}</button>
+        <button type="button" class="icon-btn icon-btn--sm" data-action="check-update" title="${state.updateChecking ? L('正在检查更新', 'Checking for updates') : L('检查更新', 'Check for updates')}" aria-label="${state.updateChecking ? L('正在检查更新', 'Checking for updates') : L('检查更新', 'Check for updates')}"${updateBusy ? ' disabled' : ''}>${state.updateChecking ? iconSpinner(13) : iconRefresh(13)}</button>
       </div>
     </div>
     ${updateStatusHtml}
-    <p class="footer-hint">${FOOTER_HINT}</p>
-    <p class="footer-hint footer-hint--small">${CODEBUDDY_CURRENT_SESSION_HINT}</p>
+    <p class="footer-hint">${FOOTER_HINT()}</p>
+    <p class="footer-hint footer-hint--small">${CODEBUDDY_CURRENT_SESSION_HINT()}</p>
   </footer>`
 }
 
@@ -735,12 +740,12 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   const sections = getSkillSections(state)
 
   const headerSpinner = isBusy || state.revalidating
-    ? `<span class="header-spinner" aria-label="正在同步">${iconSpinner(14)}</span>`
+    ? `<span class="header-spinner" aria-label="${L('正在同步', 'Syncing')}">${iconSpinner(14)}</span>`
     : ''
 
   const targetRow = state.target
     ? `<div class="target-row">
-        <span class="target-label">Workspace：</span><span class="target-name" title="${escapeHtml(state.target.name || '未命名 Workspace')}">${escapeHtml(state.target.name || '未命名 Workspace')}</span>
+        <span class="target-label">${L('Workspace：', 'Workspace:\u00a0')}</span><span class="target-name" title="${escapeHtml(state.target.name || L('未命名 Workspace', 'Untitled workspace'))}">${escapeHtml(state.target.name || L('未命名 Workspace', 'Untitled workspace'))}</span>
         <span class="location-chip location-chip--${state.target.location === 'local' ? 'local' : 'remote'}" title="${escapeHtml(formatTargetLine(state.target))}"><span class="status-dot" aria-hidden="true"></span><span class="location-text">${escapeHtml(formatTargetLine(state.target))}</span></span>
       </div>`
     : ''
@@ -755,13 +760,13 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
     if (state.list.skills.length === 0 && state.list.missingFromLibrary.length === 0) {
       const emptyDesc =
         state.target?.location === 'local'
-          ? '点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到本机的 ~/.orca-skill-library/skills/ 目录（或运行同步脚本从服务器拉取），再点刷新。'
-          : '点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到服务器的 ~/.orca-skill-library/skills/ 目录中，再点刷新。'
+          ? L('点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到本机的 ~/.orca-skill-library/skills/ 目录（或运行同步脚本从服务器拉取），再点刷新。', 'Click ＋ at the top right to install from GitHub, or put skills in ~/.orca-skill-library/skills/ on this computer (or pull them from the server with the sync script), then refresh.')
+          : L('点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到服务器的 ~/.orca-skill-library/skills/ 目录中，再点刷新。', 'Click ＋ at the top right to install from GitHub, or put skills in ~/.orca-skill-library/skills/ on the server, then refresh.')
       bodyHtml = `<section class="empty-state">
         <span class="empty-state-icon">${iconPackage(22)}</span>
-        <div class="empty-state-title">Skill 仓库为空</div>
+        <div class="empty-state-title">${L('Skill 仓库为空', 'The skill library is empty')}</div>
         <p class="empty-state-desc">${emptyDesc}</p>
-        <button type="button" class="dialog-btn dialog-btn--primary empty-state-btn" data-action="open-install"${isBusy ? ' disabled' : ''}>${iconPlus(12)}从 GitHub 安装</button>
+        <button type="button" class="dialog-btn dialog-btn--primary empty-state-btn" data-action="open-install"${isBusy ? ' disabled' : ''}>${iconPlus(12)}${L('从 GitHub 安装', 'Install from GitHub')}</button>
       </section>`
     } else {
       const renderGroup = (id: SectionId, label: string, icon: string, tip: string): string => {
@@ -775,9 +780,9 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
           </section>`
       }
       bodyHtml = `${renderCategorySection(state, isBusy)}
-        ${renderGroup('global', SECTION_GLOBAL, iconGlobe(12), GLOBAL_INSTALLED_TEXT)}
-        ${renderGroup('enabled', SECTION_ENABLED, iconCircleCheck(12), ENABLED_SECTION_TIP)}
-        ${renderGroup('disabled', SECTION_DISABLED, iconCircleDashed(12), DISABLED_SECTION_TIP)}
+        ${renderGroup('global', SECTION_GLOBAL(), iconGlobe(12), GLOBAL_INSTALLED_TEXT())}
+        ${renderGroup('enabled', SECTION_ENABLED(), iconCircleCheck(12), ENABLED_SECTION_TIP())}
+        ${renderGroup('disabled', SECTION_DISABLED(), iconCircleDashed(12), DISABLED_SECTION_TIP())}
         ${renderMissingSection(state, isBusy)}`
     }
   }
@@ -798,10 +803,10 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
         </div>
         <div class="header-actions">
           ${headerSpinner}
-          <button type="button" class="icon-btn${state.install ? ' icon-btn--active' : ''}" data-action="open-install" title="${INSTALL_TOOLTIP}" aria-label="${INSTALL_TOOLTIP}"${isBusy ? ' disabled' : ''}>${iconPlus(15)}</button>
+          <button type="button" class="icon-btn${state.install ? ' icon-btn--active' : ''}" data-action="open-install" title="${INSTALL_TOOLTIP()}" aria-label="${INSTALL_TOOLTIP()}"${isBusy ? ' disabled' : ''}>${iconPlus(15)}</button>
           <button type="button" class="icon-btn icon-btn--badge-host${state.trash ? ' icon-btn--active' : ''}" data-action="toggle-trash" title="${escapeHtml(trashTip)}" aria-label="${escapeHtml(trashTip)}" aria-expanded="${state.trash ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}>${iconTrash(14)}${trashBadge}</button>
-          <button type="button" class="icon-btn" data-action="refresh" title="刷新" aria-label="刷新"${isBusy ? ' disabled' : ''}>${iconRefresh(15)}</button>
-          <button type="button" class="icon-btn" data-action="doctor" title="体检" aria-label="体检"${isBusy ? ' disabled' : ''}>${iconStethoscope(15)}</button>
+          <button type="button" class="icon-btn" data-action="refresh" title="${L('刷新', 'Refresh')}" aria-label="${L('刷新', 'Refresh')}"${isBusy ? ' disabled' : ''}>${iconRefresh(15)}</button>
+          <button type="button" class="icon-btn" data-action="doctor" title="${L('体检', 'Health check')}" aria-label="${L('体检', 'Health check')}"${isBusy ? ' disabled' : ''}>${iconStethoscope(15)}</button>
         </div>
       </div>
       ${targetRow}

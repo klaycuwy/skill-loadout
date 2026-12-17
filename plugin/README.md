@@ -1,10 +1,10 @@
 # Skill Loadout
 
 在 Orca 侧边栏里按 Workspace 开关 skill：**Claude Code、Codex、Antigravity、CodeBuddy 共用一套 skill 库**，
-打开一个 skill，四个智能体同时生效；只影响当前 Workspace，不影响其他 Workspace。界面为中文。
+打开一个 skill，四个智能体同时生效；只影响当前 Workspace，不影响其他 Workspace。界面语言跟随 Orca：Orca 为中文时显示中文，否则显示英文。
 
 Turn shared skills on or off per workspace for Claude Code, Codex, Antigravity and CodeBuddy at once.
-The panel UI is in Chinese.
+The panel follows Orca's language: Chinese when Orca is set to Chinese, English otherwise.
 
 ## 功能
 

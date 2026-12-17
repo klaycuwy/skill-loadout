@@ -39,7 +39,7 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 - 也可以只点某个智能体的图标，单独给它启用
 - 只影响当前聚焦的工作区
 - 支持远程 Linux/macOS 服务器和 Windows 本机工作区
-- 深色、浅色主题都适配
+- 深色、浅色主题都适配；界面中英文跟随 Orca 的语言
 
 </td>
 <td width="50%"><img src="plugin/assets/store/screenshot-toggle.png" alt="按工作区开关 skill"></td>

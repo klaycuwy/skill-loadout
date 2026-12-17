@@ -27,6 +27,7 @@ import {
   formatTrashEmptiedNotice,
   formatTrashRestoredNotice
 } from './messages'
+import { L } from './i18n'
 import {
   applyDisableMissingSuccess,
   applySetAgentsSuccess,
@@ -1316,7 +1317,7 @@ export class PanelController {
       this.patchState({
         trash: {
           ...current,
-          error: response.error ?? { code: 'request_failed', message: '无法读取回收站列表。' },
+          error: response.error ?? { code: 'request_failed', message: L('无法读取回收站列表。', 'Could not read the recycle bin.') },
           confirm: null
         }
       })
@@ -1426,7 +1427,7 @@ export class PanelController {
       this.patchState({
         trash: {
           ...this.state.trash,
-          error: response.error ?? { code: 'request_failed', message: '还原失败。' },
+          error: response.error ?? { code: 'request_failed', message: L('还原失败。', 'Restore failed.') },
           confirm: null
         }
       })
@@ -1480,7 +1481,7 @@ export class PanelController {
       this.patchState({
         trash: {
           ...this.state.trash,
-          error: response.error ?? { code: 'request_failed', message: '永久删除失败。' },
+          error: response.error ?? { code: 'request_failed', message: L('永久删除失败。', 'Delete failed.') },
           confirm: null
         }
       })
@@ -1530,7 +1531,7 @@ export class PanelController {
       this.patchState({
         trash: {
           ...this.state.trash,
-          error: response.error ?? { code: 'request_failed', message: '清空回收站失败。' },
+          error: response.error ?? { code: 'request_failed', message: L('清空回收站失败。', 'Emptying the recycle bin failed.') },
           confirm: null
         }
       })
