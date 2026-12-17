@@ -540,9 +540,10 @@ function renderSkillCard(
   const isDescExpanded = canExpand && state.expandedSkills.includes(skill.name)
   const actionsHtml = renderCardActions(skill.name, isBusy)
 
+  const titleTip = desc && desc !== title ? `${title}\n${desc}` : title
   const titleHtml = canExpand
-    ? `<button type="button" class="skill-title skill-title--toggle" data-action="toggle-skill-desc" data-skill="${escapeHtml(skill.name)}" title="${escapeHtml(desc)}" aria-expanded="${isDescExpanded ? 'true' : 'false'}">${escapeHtml(title)}</button>`
-    : `<span class="skill-title" title="${escapeHtml(desc || title)}">${escapeHtml(title)}</span>`
+    ? `<button type="button" class="skill-title skill-title--toggle" data-action="toggle-skill-desc" data-skill="${escapeHtml(skill.name)}" title="${escapeHtml(titleTip)}" aria-expanded="${isDescExpanded ? 'true' : 'false'}">${escapeHtml(title)}</button>`
+    : `<span class="skill-title" title="${escapeHtml(titleTip)}">${escapeHtml(title)}</span>`
 
   const summaryHtml = isDescExpanded
     ? `<p class="skill-desc">${escapeHtml(desc)}</p>`
@@ -609,15 +610,24 @@ function renderSkillCard(
     ? `<div class="coupled-hint">${COUPLED_CODEX_ANTIGRAVITY_HINT}</div>`
     : ''
 
+  const cardClasses = [
+    'skill-card',
+    isGlobal ? 'skill-card--global' : '',
+    isDescExpanded ? 'skill-card--expanded' : '',
+    isEditing || isConfirmingDelete || pickerTag !== null ? 'skill-card--open' : ''
+  ]
+    .filter(Boolean)
+    .join(' ')
+
   return `<div class="skill-group">
-    <article class="skill-card${isEditing || isConfirmingDelete || pickerTag !== null ? ' skill-card--open' : ''}" data-skill="${escapeHtml(skill.name)}">
+    <article class="${cardClasses}" data-skill="${escapeHtml(skill.name)}">
       <div class="skill-row-1">
         <div class="skill-title-wrap">
           ${titleHtml}
         </div>
         ${actionsHtml}
-        ${row1Right}
       </div>
+      ${row1Right}
       ${summaryHtml}
       ${row3Html}
       ${renderSkillCategoryPicker(skill, state, isBusy)}
@@ -717,7 +727,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   const targetRow = state.target
     ? `<div class="target-row">
         <span class="target-label">Workspace：</span><span class="target-name" title="${escapeHtml(state.target.name || '未命名 Workspace')}">${escapeHtml(state.target.name || '未命名 Workspace')}</span>
-        <span class="location-chip location-chip--${state.target.location === 'local' ? 'local' : 'remote'}"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(formatTargetLine(state.target))}</span>
+        <span class="location-chip location-chip--${state.target.location === 'local' ? 'local' : 'remote'}" title="${escapeHtml(formatTargetLine(state.target))}"><span class="status-dot" aria-hidden="true"></span><span class="location-text">${escapeHtml(formatTargetLine(state.target))}</span></span>
       </div>`
     : ''
 

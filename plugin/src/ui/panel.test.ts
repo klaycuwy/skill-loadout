@@ -2476,3 +2476,50 @@ test('footer update buttons turn into their own spinner while busy, with no spin
   assert.ok(/data-action="run-update"[^>]*disabled><span class="spinner"/.test(updating))
   assert.ok(!/data-action="check-update"[^>]*disabled><span class="spinner"/.test(updating))
 })
+
+test('narrow sidebar reflow keeps agent controls outside skill-row-1 and expands full skill title', () => {
+  const list = makeListResultFixture('/srv/w', LIB, [
+    makeSkillFixture('/srv/w', LIB, 'architecture-diagram', {
+      description: 'Create validated architecture, workflow, and system diagrams in Mermaid or SVG.',
+      tags: ['02 图解绘制'],
+      agents: ['claude', 'antigravity']
+    }),
+    makeSkillFixture('/srv/w', LIB, 'global-helper', {
+      description: 'Global helper skill',
+      tags: ['00 通用辅助'],
+      global: true
+    })
+  ])
+  const state = {
+    ...createInitialState(),
+    collapsedSections: { global: false, enabled: false, disabled: false },
+    target: remoteTarget,
+    list
+  }
+
+  const collapsedHtml = renderPanelHtml(state, TEST_ASSETS)
+  // Agent controls are a direct sibling of .skill-row-1 so narrow sidebars can stack them below
+  // the summary without squeezing the skill title to zero width.
+  assert.ok(
+    /<article class="skill-card" data-skill="architecture-diagram">[\s\S]*?<div class="skill-row-1">[\s\S]*?<div class="card-actions">[\s\S]*?<\/div>\s*<\/div>\s*<div class="agent-controls">/.test(
+      collapsedHtml
+    )
+  )
+  // Global cards get the --global modifier so their header spans the full card width.
+  assert.ok(collapsedHtml.includes('class="skill-card skill-card--global" data-skill="global-helper"'))
+  // Hover tooltip on the title always starts with the full skill name.
+  assert.ok(
+    collapsedHtml.includes(
+      'title="architecture-diagram\nCreate validated architecture, workflow, and system diagrams in Mermaid or SVG."'
+    )
+  )
+
+  // Expanding a skill adds --expanded so very long titles can wrap cleanly too.
+  const expandedHtml = renderPanelHtml({ ...state, expandedSkills: ['architecture-diagram'] }, TEST_ASSETS)
+  assert.ok(expandedHtml.includes('class="skill-card skill-card--expanded" data-skill="architecture-diagram"'))
+
+  // Responsive container query rules for narrow sidebars are present.
+  assert.match(PANEL_STYLES, /container-name:\s*skill-list;/)
+  assert.match(PANEL_STYLES, /@container skill-list \(max-width:\s*360px\)/)
+  assert.match(PANEL_STYLES, /\.skill-card--expanded \.skill-title\s*\{[^}]*white-space:\s*normal;/)
+})

@@ -106,6 +106,10 @@ button:focus-visible, input:focus-visible {
   letter-spacing: -0.015em;
   line-height: 1.2;
   color: var(--orca-foreground);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .brand {
@@ -173,11 +177,19 @@ button:focus-visible, input:focus-visible {
   align-items: center;
   gap: 5px;
   margin-left: auto;
+  min-width: 0;
+  max-width: 55%;
   font-size: 11px;
   color: var(--orca-muted-foreground);
   white-space: nowrap;
-  flex-shrink: 0;
+  flex-shrink: 1;
   font-variant-numeric: tabular-nums;
+}
+
+.location-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .location-chip--remote {
@@ -192,6 +204,7 @@ button:focus-visible, input:focus-visible {
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  flex-shrink: 0;
   background: var(--ss-ok);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ss-ok) 22%, transparent);
 }
@@ -324,9 +337,38 @@ button:focus-visible, input:focus-visible {
   gap: 6px;
 }
 
-@media (max-width: 280px) {
+@media (max-width: 300px) {
   .category-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 280px) {
+  .panel {
+    padding: 12px 10px 10px;
+  }
+
+  .header-top {
+    gap: 6px;
+  }
+
+  .brand {
+    gap: 6px;
+  }
+
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+  }
+
+  .header-actions {
+    gap: 2px;
+  }
+
+  .header-actions .icon-btn {
+    width: 24px;
+    height: 24px;
   }
 }
 
@@ -1069,6 +1111,7 @@ button:focus-visible, input:focus-visible {
 
 .callout-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: 2px;
@@ -1226,6 +1269,8 @@ button:focus-visible, input:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  container-type: inline-size;
+  container-name: skill-list;
 }
 
 .skill-group {
@@ -1235,9 +1280,10 @@ button:focus-visible, input:focus-visible {
 }
 
 .skill-card {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  row-gap: 5px;
   padding: 7px 10px 7px 12px;
   border-radius: var(--ss-radius);
   background: var(--orca-card);
@@ -1252,11 +1298,25 @@ button:focus-visible, input:focus-visible {
 }
 
 .skill-row-1 {
+  grid-column: 1;
+  grid-row: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   min-width: 0;
+}
+
+.skill-card--global .skill-row-1 {
+  grid-column: 1 / -1;
+}
+
+.skill-card > .agent-controls {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+}
+
+.skill-card > :not(.skill-row-1):not(.agent-controls) {
+  grid-column: 1 / -1;
 }
 
 .skill-title-wrap {
@@ -1275,6 +1335,11 @@ button:focus-visible, input:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.skill-card--expanded .skill-title {
+  white-space: normal;
+  word-break: break-word;
 }
 
 .skill-title--toggle {
@@ -1467,22 +1532,86 @@ button:focus-visible, input:focus-visible {
   gap: 2px;
   flex-shrink: 0;
   max-width: 0;
+  margin-left: 0;
   overflow: hidden;
   opacity: 0;
-  transition: opacity 140ms var(--ss-ease), max-width 140ms var(--ss-ease);
+  pointer-events: none;
+  transition: opacity 140ms var(--ss-ease), max-width 140ms var(--ss-ease), margin-left 140ms var(--ss-ease);
 }
 
 .skill-card:hover .card-actions,
 .skill-card:focus-within .card-actions,
 .skill-card--open .card-actions {
   max-width: 56px;
+  margin-left: 6px;
   opacity: 1;
+  pointer-events: auto;
 }
 
 @media (hover: none) and (pointer: coarse) {
   .card-actions {
     max-width: 56px;
+    margin-left: 6px;
     opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* Narrow sidebar reflow: give skill titles the full row and move agent toggles below the summary */
+@container skill-list (max-width: 360px) {
+  .skill-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px 8px 11px;
+  }
+
+  .skill-row-1 {
+    order: 1;
+  }
+
+  .skill-summary,
+  .skill-desc {
+    order: 2;
+  }
+
+  .skill-card > .agent-controls {
+    order: 3;
+    align-self: stretch;
+    flex-wrap: wrap;
+    padding: 2px 0 2px 2px;
+  }
+
+  .skill-row-3 {
+    order: 4;
+  }
+
+  .skill-cat-picker,
+  .tag-editor,
+  .skill-card > .callout,
+  .skill-notice {
+    order: 5;
+  }
+}
+
+@container skill-list (max-width: 210px) {
+  .skill-card {
+    padding: 7px 8px 7px 9px;
+  }
+
+  .agent-controls {
+    gap: 4px;
+  }
+
+  .agent-btn,
+  .all-agents-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+  }
+
+  .agent-tile {
+    border-radius: 5px;
   }
 }
 
@@ -1694,6 +1823,7 @@ button:focus-visible, input:focus-visible {
   font-size: 12.5px;
   font-weight: 500;
   color: var(--orca-foreground);
+  word-break: break-word;
 }
 
 /* Footer */

@@ -90,6 +90,16 @@ function buildFixtureList() {
         tags: ['02 文档与写作'],
         agents: []
       }),
+      makeSkillFixture(TARGET.path, LIB, 'architecture-diagram', {
+        description: 'Create validated architecture, workflow, and sequence diagrams for complex systems.',
+        tags: ['04 网页与界面'],
+        agents: []
+      }),
+      makeSkillFixture(TARGET.path, LIB, 'agent-reach', {
+        description: '只读读取各平台内容：搜索、读帖、看评论、取字幕、查行情和职位。',
+        tags: ['01 开发协作'],
+        agents: []
+      }),
       makeSkillFixture(TARGET.path, LIB, 'writing-helper', {
         displayName: '写作润色助手',
         description: '全局分类中的通用辅助技能，自动安装到服务器上所有项目。',
@@ -175,6 +185,28 @@ const SCENARIOS = [
     height: 1700,
     behind: 0,
     afterLoadScript: ''
+  },
+  {
+    name: 'preview-compact',
+    theme: 'dark',
+    width: 250,
+    height: 1700,
+    behind: 0,
+    afterLoadScript: `
+      const firstCard = document.querySelector('.skill-card[data-skill="agent-reach"]');
+      if (firstCard) firstCard.classList.add('skill-card--open');
+    `
+  },
+  {
+    name: 'preview-compact-light',
+    theme: 'light',
+    width: 250,
+    height: 1700,
+    behind: 0,
+    afterLoadScript: `
+      const firstCard = document.querySelector('.skill-card[data-skill="agent-reach"]');
+      if (firstCard) firstCard.classList.add('skill-card--open');
+    `
   }
 ]
 
