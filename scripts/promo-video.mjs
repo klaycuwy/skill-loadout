@@ -16,6 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { writeSoundtrack } from './promo-audio.mjs'
+import { castCss, castHtml, castScript, castSoundEvents } from './promo-cast.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const PREVIEW = path.join(ROOT, 'plugin', '.preview')
@@ -61,8 +62,7 @@ const TEXT = {
     outroTitle: 'Get Skill Loadout',
     outroCmd: 'orca plugin install klaycuwy.skill-loadout',
     outroSub: 'or search "Skill Loadout" in Orca → Settings → Plugins',
-    toasts: ['Antigravity on', 'CodeBuddy on', 'All four agents on', 'Antigravity off'],
-    say: { hi: 'Hi!', huh: '?', four: '4 copies?!', one: 'Just one!', on: 'On!', off: 'Off~', done: 'Installed!', all: 'Everywhere!', tryIt: 'Try it!' }
+    toasts: ['Antigravity on', 'CodeBuddy on', 'All four agents on', 'Antigravity off']
   },
   'zh-CN': {
     tagline: '一套 skill 库，四个智能体同时生效',
@@ -83,8 +83,7 @@ const TEXT = {
     outroTitle: '安装 Skill Loadout',
     outroCmd: 'orca plugin install klaycuwy.skill-loadout',
     outroSub: '或在 Orca → 设置 → 插件 里搜索「Skill Loadout」',
-    toasts: ['已开启 Antigravity', '已开启 CodeBuddy', '四个智能体全部开启', '已关闭 Antigravity'],
-    say: { hi: '嗨！', huh: '？', four: '四份？！', one: '一份就够！', on: '开！', off: '关～', done: '装好啦！', all: '所有项目！', tryIt: '装上试试！' }
+    toasts: ['已开启 Antigravity', '已开启 CodeBuddy', '四个智能体全部开启', '已关闭 Antigravity']
   }
 }
 
@@ -130,42 +129,7 @@ const toggleTarget = (step) => {
 // Cursor clicks: [t, x, y] in stage pixels (the toggles, the + button, the globe of a category).
 const CLICKS = [...TOGGLES.map((s) => [s.t, ...toggleTarget(s)]), [17.5, 1527, 103], [22.1, 1632, 280]]
 
-// ---- Clawd, the Claude Code mascot: its whole performance, in stage pixels (feet position) ----
-// Path keys [t, x, y, mode]: mode is how it reaches this key: 'walk' (steady steps), 'drop' (falls),
-// 'glide' (eased, used under a hop).
-const CLAWD_PATH = [
-  [0.0, 1420, -140, 'glide'],
-  [0.9, 1420, 700, 'drop'], // falls in beside the agent logos
-  [2.9, 1420, 700, 'glide'],
-  [3.5, 1700, 900, 'glide'], // hops down to the floor of the problem scene
-  [3.8, 1700, 900, 'glide'],
-  [5.6, 260, 900, 'walk'], // walks under the four folders, looking at them
-  [6.3, 260, 900, 'glide'],
-  [7.1, 1180, 402, 'glide'], // big jump onto the shared library
-  [9.0, 1180, 402, 'glide'],
-  [9.8, 985, 1062, 'glide'], // hops down beside the panel
-  [25.2, 985, 1062, 'glide'],
-  [26.8, 1820, 1062, 'walk'], // strolls under the dark and light panels
-  [27.0, 1820, 1062, 'glide'],
-  [27.8, 1500, 1062, 'walk'],
-  [28.5, 1440, 577, 'glide'], // jumps up beside the install command
-  [32.5, 1440, 577, 'glide']
-]
-// Hops that carry it from one spot to another: [start, end, height].
-const CLAWD_HOPS = [[2.9, 3.5, 130], [6.3, 7.1, 300], [9.0, 9.8, 160], [27.8, 28.5, 220]]
-// Happy jumps on the spot: [t, height, duration].
-const CLAWD_JUMPS = [[7.6, 40, 0.36], [8.3, 40, 0.36], [10.45, 55, 0.36], [11.55, 55, 0.36], [12.75, 90, 0.5], [19.2, 90, 0.5], [22.15, 130, 0.6], [31.0, 70, 0.42]]
-// Squash (landing or ducking): [t, amount]. Landings of the hops are added automatically.
-const CLAWD_SQUASH = [[0.9, 0.45], [14.25, 0.35]]
-// Arm waves, typing (tapping feet and arms), shaking (confused), carrying a box: [start, end].
-const CLAWD_WAVES = [[1.2, 2.7], [30.4, 32.0]]
-const CLAWD_TYPING = [[28.8, 30.2]]
-const CLAWD_SHAKE = [[5.6, 6.2]]
-const CLAWD_BOX = [16.5, 19.2] // box on its head; thrown into the install list at 19.2
-// Speech bubbles: [start, end, key of TEXT.say].
-const CLAWD_BUBBLES = [[1.2, 2.8, 'hi'], [4.0, 5.0, 'huh'], [5.1, 6.2, 'four'], [7.4, 8.9, 'one'], [10.45, 11.3, 'on'], [11.55, 12.4, 'on'], [12.75, 13.9, 'on'], [14.25, 15.3, 'off'], [19.4, 20.6, 'done'], [22.3, 23.9, 'all'], [30.4, 32.0, 'tryIt']]
-// Pixel sparkles bursting around a point: [t, x, y].
-const SPARKS = [[7.6, 1180, 340], [8.3, 1180, 340], [12.75, 985, 1000], [19.8, 1360, 420], [22.15, 985, 1000], [31.0, 1440, 515]]
+// The mascots (Clawd, GPT, Gemini, the DeepSeek whale) live in promo-cast.mjs.
 
 /** Sound effect times, taken from the same timeline as the animation so sound and picture agree. */
 function soundEvents() {
@@ -179,9 +143,7 @@ function soundEvents() {
     chirpUp: TOGGLES.filter((s) => s.on).map((s) => s.t + 0.05),
     chirpDown: TOGGLES.filter((s) => !s.on).map((s) => s.t + 0.05),
     shimmer: [17.8, 22.1], // the highlight rings
-    boing: CLAWD_JUMPS.map(([t]) => t).concat(CLAWD_HOPS.map(([t0]) => t0)),
-    thud: [0.9, ...CLAWD_HOPS.map(([, t1]) => t1)],
-    tap: Array.from({ length: 12 }, (_, i) => 28.8 + i * 0.12),
+    ...castSoundEvents(), // boing, thud, tap, splash, blip
     chime: [S.outro[0] + 0.25],
     beatFrom: S.toggle[0],
     beatTo: S.where[1]
@@ -285,22 +247,7 @@ const html = (lang) => {
     transform-origin: 50% 100%; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
   .toast.on { background: #14532d; color: #dcfce7; border: 2px solid #22c55e; }
   .toast.off { background: #27272a; color: #e4e4e7; border: 2px solid #71717a; }
-  /* Clawd */
-  #clawd { position: absolute; left: 0; top: 0; width: 126px; height: 90px; z-index: 8; }
-  #clawd svg { position: absolute; inset: 0; width: 126px; height: 90px; overflow: visible; transform-origin: 50% 80%; }
-  #clawd svg * { transform-box: fill-box; }
-  #cl-eyes { transform-origin: 50% 50%; }
-  #cl-armL { transform-origin: 100% 50%; }
-  #cl-armR { transform-origin: 0% 50%; }
-  #bubble { position: absolute; left: 63px; bottom: 100px; transform-origin: 50% 100%; padding: 10px 22px; border-radius: 18px;
-    background: #fff; color: #1a1a1a; font-size: 30px; font-weight: 800; white-space: nowrap; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
-  #bubble.side { left: 150px; bottom: 30px; transform-origin: 0 100%; }
-  #bubble.side::after { left: -8px; bottom: 14px; margin-left: 0; border: 10px solid transparent; border-right-color: #fff; border-left: 0; }
-  #bubble::after { content: ""; position: absolute; left: 50%; bottom: -12px; margin-left: -10px; border: 10px solid transparent; border-top-color: #fff; border-bottom: 0; }
-  #box { position: absolute; left: 0; top: 0; width: 54px; height: 48px; z-index: 8; background: #b7793e; border: 4px solid #7c4a1e; border-radius: 4px; }
-  #box::before { content: ""; position: absolute; left: 50%; top: -4px; bottom: -4px; width: 10px; margin-left: -5px; background: #e8c48a; }
-  .spark { position: absolute; width: 12px; height: 12px; z-index: 8; }
-  /* Cursor */
+  /* Mascots */${castCss}  /* Cursor */
   #cursor { position: absolute; left: 0; top: 0; width: 44px; height: 44px; z-index: 10; filter: drop-shadow(0 4px 10px rgba(0,0,0,.6)); }
   #click { position: absolute; width: 70px; height: 70px; margin: -35px 0 0 -35px; border-radius: 50%; border: 4px solid #fff; z-index: 9; }
 </style></head><body>
@@ -361,19 +308,7 @@ ${featureScene('global', t.globalTitle, t.globalPoints, shot(lang, 'preview-conf
 </div>
 
 ${TOGGLES.map((step, i) => `<div class="toast ${step.on ? 'on' : 'off'}" id="toast-${i}">${step.on ? '● ' : '○ '}${t.toasts[step.toast]}</div>`).join('')}
-<div id="box"></div>
-${SPARKS.map((_, i) => Array.from({ length: 8 }, (_, k) => `<div class="spark" data-burst="${i}" data-k="${k}" style="background:${['#f59e0b', '#D97757', '#fde68a', '#a78bfa'][k % 4]}"></div>`).join('')).join('')}
-<div id="clawd">
-  <div id="bubble"></div>
-  <svg viewBox="0 0 14 10" shape-rendering="crispEdges">
-    <g id="cl-legsA" fill="#D97757"><rect x="3" y="6" width="1" height="2"/><rect x="8" y="6" width="1" height="2"/></g>
-    <g id="cl-legsB" fill="#D97757"><rect x="5" y="6" width="1" height="2"/><rect x="10" y="6" width="1" height="2"/></g>
-    <rect id="cl-armL" x="0" y="3" width="2" height="1" fill="#D97757"/>
-    <rect id="cl-armR" x="12" y="3" width="2" height="1" fill="#D97757"/>
-    <rect x="2" y="1" width="10" height="5" fill="#D97757"/>
-    <g id="cl-eyes" fill="#141414"><rect x="4" y="2" width="1" height="2"/><rect x="9" y="2" width="1" height="2"/></g>
-  </svg>
-</div>
+${castHtml()}
 <svg id="cursor" viewBox="0 0 24 24"><path d="M4 2 L4 20 L9 15 L12.5 22 L15.5 20.6 L12 13.8 L19 13.8 Z" fill="#fff" stroke="#111" stroke-width="1.3" stroke-linejoin="round"/></svg>
 <div id="click"></div>
 
@@ -412,35 +347,7 @@ const CURSOR = [
 ];
 const CLICKS = ${JSON.stringify(CLICKS)};
 const TOGGLES = ${JSON.stringify(TOGGLES.map((step) => ({ t: step.t, at: toggleTarget(step) })))};
-const CL = ${JSON.stringify({ path: CLAWD_PATH, hops: CLAWD_HOPS, jumps: CLAWD_JUMPS, squash: CLAWD_SQUASH, waves: CLAWD_WAVES, typing: CLAWD_TYPING, shake: CLAWD_SHAKE, box: CLAWD_BOX, bubbles: CLAWD_BUBBLES.map(([a, b, k]) => [a, b, t.say[k]]), sparks: SPARKS })};
-const within = (t, [a, b]) => t >= a && t <= b;
-let facing = -1;
-
-/** Clawd's feet position, facing, walking state and body squash at time t. */
-function clawdAt(t) {
-  const P = CL.path;
-  let x = P[P.length - 1][1], y = P[P.length - 1][2], walking = false;
-  for (let i = 1; i < P.length; i++) {
-    if (t <= P[i][0]) {
-      const [t0, x0, y0] = P[i - 1], [t1, x1, y1, mode] = P[i];
-      let p = clamp((t - t0) / (t1 - t0));
-      p = mode === 'walk' ? p : mode === 'drop' ? p * p : ease(p);
-      x = lerp(x0, x1, p); y = lerp(y0, y1, p);
-      walking = mode === 'walk' && Math.abs(x1 - x0) > 1 && t > t0;
-      if (Math.abs(x1 - x0) > 1 && t > t0) facing = x1 > x0 ? 1 : -1;
-      break;
-    }
-  }
-  let stretch = 0;
-  for (const [a, b, h] of CL.hops) if (t > a && t < b) { const p = (t - a) / (b - a); y -= h * Math.sin(Math.PI * p); stretch = 0.12; }
-  for (const [a, h, d] of CL.jumps) if (t > a && t < a + d) { const p = (t - a) / d; y -= h * Math.sin(Math.PI * p); stretch = 0.1; }
-  // Landing squash: after drops, hops and jumps; also the "duck" when a switch goes off.
-  const lands = CL.squash.concat(CL.hops.map(([, b]) => [b, 0.35]), CL.jumps.map(([a, , d]) => [a + d, 0.22]));
-  let squash = 0;
-  for (const [a, amt] of lands) if (t >= a && t < a + 0.32) squash = Math.max(squash, amt * Math.sin(Math.PI * (t - a) / 0.32));
-  for (const r of CL.shake) if (within(t, r)) x += Math.sin(t * 70) * 5;
-  return { x, y, walking, squash, stretch };
-}
+${castScript}
 
 const animated = [...document.querySelectorAll('.a')].map((el) => ({
   el, kind: el.dataset.a, delay: Number(el.dataset.d || 0), scene: el.closest('.scene').id
@@ -510,64 +417,8 @@ window.renderAt = (t) => {
     el.style.left = step.at[0] + 'px'; el.style.top = step.at[1] - 86 + 'px';
     el.style.transform = 'translateX(-50%) translateY(' + lerp(12, 0, ease(a / 0.25)) + 'px) scale(' + lerp(0.8, 1, ease(a / 0.18)) + ')';
   });
-  // Clawd.
-  const c = clawdAt(t);
-  const clawd = document.getElementById('clawd');
-  clawd.style.transform = 'translate(' + (c.x - 63) + 'px,' + (c.y - 72) + 'px)';
-  const breathe = 0.02 * Math.sin(t * 3.2);
-  const sx = (1 + c.squash * 0.6 - c.stretch * 0.4) * facing, sy = 1 - c.squash + c.stretch + breathe;
-  clawd.querySelector('svg').style.transform = 'scale(' + sx + ',' + sy + ')';
-  // Blink every 2.7 s (and twice in a row now and then); eyes glance ahead while walking.
-  const ph = t % 2.7, blink = ph < 0.12 || (Math.floor(t / 2.7) % 3 === 1 && ph > 0.25 && ph < 0.37);
-  document.getElementById('cl-eyes').style.transform = 'translateX(' + (c.walking ? 0.35 : 0) + 'px) scaleY(' + (blink ? 0.15 : 1) + ')';
-  const step = Math.floor(t * 9) % 2;
-  const typing = CL.typing.some((r) => within(t, r));
-  const tapStep = Math.floor(t * 8.3) % 2;
-  document.getElementById('cl-legsA').style.transform = 'translateY(' + ((c.walking && step) || (typing && tapStep) ? -0.7 : 0) + 'px)';
-  document.getElementById('cl-legsB').style.transform = 'translateY(' + ((c.walking && !step) || (typing && !tapStep) ? -0.7 : 0) + 'px)';
-  // Arms: wave (right arm swings up), type (both arms bob), carry (both arms up), cheer in jumps.
-  let armL = 0, armR = 0;
-  const air = c.stretch > 0;
-  if (CL.waves.some((r) => within(t, r))) armR = -55 + 30 * Math.sin(t * 14);
-  if (typing) { armL = 20 * (tapStep ? 1 : -0.3); armR = -20 * (tapStep ? -0.3 : 1); }
-  const carrying = within(t, CL.box);
-  if (carrying) { armL = 60; armR = -60; }
-  if (air && !carrying) { armL = 45; armR = -45; }
-  document.getElementById('cl-armL').style.transform = 'rotate(' + armL + 'deg)';
-  document.getElementById('cl-armR').style.transform = 'rotate(' + armR + 'deg)';
-  // Speech bubble.
-  const bubble = document.getElementById('bubble');
-  const say = CL.bubbles.find(([a, b]) => t >= a && t <= b);
-  if (say) {
-    bubble.textContent = say[2];
-    const v = Math.min(ease((t - say[0]) / 0.15), clamp((say[1] - t) / 0.15));
-    bubble.style.opacity = String(v);
-    const side = c.y < 600;
-    bubble.classList.toggle('side', side);
-    bubble.style.transform = (side ? '' : 'translateX(-50%) ') + 'scale(' + lerp(0.5, 1, v) + ')';
-  } else bubble.style.opacity = '0';
-  // The box rides on its head, then is thrown in an arc into the install list.
-  const box = document.getElementById('box');
-  const [b0, b1] = CL.box;
-  if (t >= b0 && t < b1) {
-    const v = ease((t - b0) / 0.25);
-    box.style.opacity = String(v);
-    box.style.transform = 'translate(' + (c.x - 27) + 'px,' + (c.y - 82 - 48 - 6 * c.stretch * 10) + 'px) scale(' + lerp(0.4, 1, v) + ')';
-  } else if (t >= b1 && t < b1 + 0.6) {
-    const p = (t - b1) / 0.6;
-    const x = lerp(c.x - 27, 1333, p), y = lerp(c.y - 130, 400, p) - 260 * Math.sin(Math.PI * p);
-    box.style.opacity = String(1 - p * p);
-    box.style.transform = 'translate(' + x + 'px,' + y + 'px) rotate(' + p * 360 + 'deg) scale(' + lerp(1, 0.5, p) + ')';
-  } else box.style.opacity = '0';
-  // Pixel sparkles.
-  document.querySelectorAll('.spark').forEach((el) => {
-    const [t0, x0, y0] = CL.sparks[Number(el.dataset.burst)];
-    const k = Number(el.dataset.k), a = t - t0;
-    if (a < 0 || a > 0.7) { el.style.opacity = '0'; return; }
-    const ang = (k / 8) * Math.PI * 2 + 0.3, r = 30 + 110 * ease(a / 0.7);
-    el.style.opacity = String(1 - a / 0.7);
-    el.style.transform = 'translate(' + (x0 + Math.cos(ang) * r - 6) + 'px,' + (y0 + Math.sin(ang) * r * 0.8 - 6) + 'px) rotate(45deg) scale(' + lerp(1.4, 0.5, a / 0.7) + ')';
-  });
+  // The mascots.
+  drawCast(t);
   // Slow drift of the background keeps still moments alive.
   document.getElementById('bg').style.transform = 'translate(' + Math.sin(t / 5) * 30 + 'px,' + Math.cos(t / 6) * 20 + 'px)';
 };

@@ -185,6 +185,22 @@ export function buildSoundtrack({ duration, events }) {
     const f = 1800 + ((i * 7) % 5) * 120
     add(t, 0.035, (x) => (0.5 * noise() + Math.sin(2 * Math.PI * f * x)) * Math.exp(-x * 180), { gain: 0.07, pan: 0.1 })
   }
+  // Splash: the whale's spout. Band-limited noise that rises and falls, like a little fountain.
+  for (const t of events.splash ?? []) {
+    let lp1 = 0
+    let lp2 = 0
+    add(t, 0.55, (x) => {
+      const p = x / 0.55
+      lp1 += 0.35 * (noise() - lp1)
+      lp2 += 0.08 * (lp1 - lp2)
+      return (lp1 - lp2) * 2.2 * Math.sin(Math.PI * p) ** 0.7 * Math.exp(-x * 3)
+    }, { gain: 0.16, pan: -0.25, send: 0.4 })
+  }
+  // Blip: an emote (heart, "!", "?") popping up above a head. A tiny high square-ish ping.
+  for (const [i, t] of (events.blip ?? []).entries()) {
+    const f = hz(91 + (i % 3) * 2)
+    add(t, 0.09, (x) => Math.tanh(3 * Math.sin(2 * Math.PI * f * x)) * Math.exp(-x * 45), { gain: 0.035, pan: 0.15, send: 0.3 })
+  }
   // Impact: the opening swell under the logo.
   for (const t of events.impact ?? []) {
     add(t, 2.2, (x) => {
