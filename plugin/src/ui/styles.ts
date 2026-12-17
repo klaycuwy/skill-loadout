@@ -616,14 +616,19 @@ button:focus-visible, input:focus-visible {
 
 .tag-badge-caret {
   display: inline-flex;
-  margin-left: -2px;
+  flex-shrink: 0;
+  width: 0;
+  margin-left: -5px;
+  overflow: hidden;
   opacity: 0;
   transform: rotate(90deg);
-  transition: opacity 120ms var(--ss-ease), transform 160ms var(--ss-ease);
+  transition: width 120ms var(--ss-ease), margin-left 120ms var(--ss-ease), opacity 120ms var(--ss-ease), transform 160ms var(--ss-ease);
 }
 
 .tag-badge--pick:hover:not(:disabled) .tag-badge-caret,
 .tag-badge--open .tag-badge-caret {
+  width: 10px;
+  margin-left: -2px;
   opacity: 0.8;
 }
 
@@ -1319,7 +1324,7 @@ button:focus-visible, input:focus-visible {
   align-self: center;
 }
 
-.skill-card > :not(.skill-row-1):not(.agent-controls) {
+.skill-card > :where(:not(.skill-row-1):not(.agent-controls)) {
   grid-column: 1 / -1;
 }
 
@@ -1561,40 +1566,58 @@ button:focus-visible, input:focus-visible {
   }
 }
 
-/* Narrow sidebar reflow: give skill titles the full row and move agent toggles below the summary */
+/* Narrow sidebar reflow:
+ * - Medium-narrow (276–360px container): Title gets full row 1; bottom row pairs Category (left)
+ *   with Agent controls (right) so visual weight stays balanced and card height stays compact.
+ * - Ultra-narrow (<= 275px container): Stacks cleanly into one column with Agent controls
+ *   right-aligned to preserve a balanced Z-shaped visual rhythm.
+ */
 @container skill-list (max-width: 360px) {
   .skill-card {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px 8px 11px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+    row-gap: 6px;
+    padding: 8px 10px 8px 12px;
   }
 
   .skill-row-1 {
-    order: 1;
-  }
-
-  .skill-summary,
-  .skill-desc {
-    order: 2;
-  }
-
-  .skill-card > .agent-controls {
-    order: 3;
-    align-self: stretch;
-    flex-wrap: wrap;
-    padding: 2px 0 2px 2px;
+    grid-column: 1 / -1;
+    grid-row: 1;
   }
 
   .skill-row-3 {
-    order: 4;
+    grid-column: 1;
+    align-self: center;
   }
 
-  .skill-cat-picker,
-  .tag-editor,
-  .skill-card > .callout,
-  .skill-notice {
-    order: 5;
+  .skill-card--global .skill-row-3 {
+    grid-column: 1 / -1;
+  }
+
+  .skill-card > .agent-controls {
+    grid-column: 2;
+    grid-row: auto;
+    justify-self: end;
+    align-self: center;
+    padding: 1px 0;
+  }
+}
+
+@container skill-list (max-width: 275px) {
+  .skill-card {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 10px 8px 11px;
+  }
+
+  .skill-row-3 {
+    grid-column: 1 / -1;
+  }
+
+  .skill-card > .agent-controls {
+    grid-column: 1 / -1;
+    justify-self: end;
+    flex-wrap: wrap;
+    padding: 2px 2px 2px 0;
   }
 }
 
@@ -1641,11 +1664,24 @@ button:focus-visible, input:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 100%;
+  min-width: 0;
   font-size: 11px;
   font-weight: 500;
   line-height: 1.45;
   white-space: nowrap;
   color: var(--orca-muted-foreground);
+}
+
+.tag-badge-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.skill-status {
+  display: flex;
+  min-width: 0;
 }
 
 .tag-badge--accent {

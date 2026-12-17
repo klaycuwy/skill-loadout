@@ -179,6 +179,17 @@ const SCENARIOS = [
     afterLoadScript: ''
   },
   {
+    name: 'preview-medium',
+    theme: 'dark',
+    width: 375,
+    height: 1700,
+    behind: 0,
+    afterLoadScript: `
+      const hovered = document.querySelector('.skill-card[data-skill="architecture-diagram"]');
+      if (hovered) hovered.classList.add('skill-card--open');
+    `
+  },
+  {
     name: 'preview-narrow',
     theme: 'dark',
     width: 320,

@@ -2441,7 +2441,7 @@ test('clicking a skill category badge opens a picker; choosing a category moves 
   // A skill without categories shows a 未分类 badge; picking a category adds it.
   const uncatHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(uncatHtml.includes('data-action="open-skill-category" data-skill="gamma" data-tag=""'))
-  assert.ok(uncatHtml.includes('></span>未分类<span class="tag-badge-caret"'))
+  assert.ok(uncatHtml.includes('<span class="tag-badge-text">未分类</span><span class="tag-badge-caret"'))
   assert.ok(!uncatHtml.includes('data-skill="beta" data-tag="" '))
   controller.openSkillCategoryMenu('gamma', '')
   const uncatMenu = renderPanelHtml(controller.getState(), TEST_ASSETS)
@@ -2498,10 +2498,10 @@ test('narrow sidebar reflow keeps agent controls outside skill-row-1 and expands
   }
 
   const collapsedHtml = renderPanelHtml(state, TEST_ASSETS)
-  // Agent controls are a direct sibling of .skill-row-1 so narrow sidebars can stack them below
-  // the summary without squeezing the skill title to zero width.
+  // Agent controls sit after .skill-row-3 as a direct child of .skill-card so narrow sidebars
+  // can pair Category (left) with Agent controls (right) without squeezing the title on row 1.
   assert.ok(
-    /<article class="skill-card" data-skill="architecture-diagram">[\s\S]*?<div class="skill-row-1">[\s\S]*?<div class="card-actions">[\s\S]*?<\/div>\s*<\/div>\s*<div class="agent-controls">/.test(
+    /<article class="skill-card" data-skill="architecture-diagram">[\s\S]*?<div class="skill-row-1">[\s\S]*?<div class="card-actions">[\s\S]*?<\/div>\s*<\/div>\s*<p class="skill-summary"[\s\S]*?<div class="skill-row-3">[\s\S]*?<\/div>\s*<div class="agent-controls">/.test(
       collapsedHtml
     )
   )

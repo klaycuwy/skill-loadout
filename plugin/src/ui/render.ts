@@ -553,28 +553,26 @@ function renderSkillCard(
 
   const pickerTag =
     state.skillCategoryMenu?.skill === skill.name ? state.skillCategoryMenu.tag : null
-  const metaParts: string[] = []
+  const tagParts: string[] = []
   for (const tag of visibleTags) {
-    metaParts.push(
-      `<button type="button" class="tag-badge tag-badge--colored tag-badge--pick${pickerTag === tag ? ' tag-badge--open' : ''} cat-c${categoryColorIndex(tag)}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="${escapeHtml(tag)}" title="移动到其他分类" aria-haspopup="menu" aria-expanded="${pickerTag === tag ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span>${escapeHtml(tag)}<span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
+    tagParts.push(
+      `<button type="button" class="tag-badge tag-badge--colored tag-badge--pick${pickerTag === tag ? ' tag-badge--open' : ''} cat-c${categoryColorIndex(tag)}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="${escapeHtml(tag)}" title="移动到其他分类" aria-haspopup="menu" aria-expanded="${pickerTag === tag ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span><span class="tag-badge-text">${escapeHtml(tag)}</span><span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
     )
   }
   if ((skill.tags ?? []).length === 0) {
-    metaParts.push(
-      `<button type="button" class="tag-badge tag-badge--pick tag-badge--uncategorized${pickerTag === '' ? ' tag-badge--open' : ''}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="" title="选择分类" aria-haspopup="menu" aria-expanded="${pickerTag === '' ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span>未分类<span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
-    )
-  }
-  if (status) {
-    const warnIcon = status.tone === 'warning' || status.tone === 'danger' ? iconAlertTriangle(12) : ''
-    metaParts.push(
-      `<span class="status-line status-line--${status.tone}">${warnIcon}<span>${escapeHtml(status.text)}</span></span>`
+    tagParts.push(
+      `<button type="button" class="tag-badge tag-badge--pick tag-badge--uncategorized${pickerTag === '' ? ' tag-badge--open' : ''}" data-action="open-skill-category" data-skill="${escapeHtml(skill.name)}" data-tag="" title="选择分类" aria-haspopup="menu" aria-expanded="${pickerTag === '' ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}><span class="tag-dot" aria-hidden="true"></span><span class="tag-badge-text">未分类</span><span class="tag-badge-caret" aria-hidden="true">${iconChevronRight(10)}</span></button>`
     )
   }
 
   const row3Html =
-    metaParts.length > 0
-      ? `<div class="skill-row-3"><div class="skill-meta">${metaParts.join('')}</div></div>`
+    tagParts.length > 0
+      ? `<div class="skill-row-3"><div class="skill-meta">${tagParts.join('')}</div></div>`
       : ''
+
+  const statusHtml = status
+    ? `<div class="skill-status"><span class="status-line status-line--${status.tone}">${status.tone === 'warning' || status.tone === 'danger' ? iconAlertTriangle(12) : ''}<span>${escapeHtml(status.text)}</span></span></div>`
+    : ''
 
   let tagEditorHtml = ''
   if (isEditing && state.editingTags) {
@@ -627,9 +625,10 @@ function renderSkillCard(
         </div>
         ${actionsHtml}
       </div>
-      ${row1Right}
       ${summaryHtml}
       ${row3Html}
+      ${row1Right}
+      ${statusHtml}
       ${renderSkillCategoryPicker(skill, state, isBusy)}
       ${tagEditorHtml}
       ${deleteConfirmHtml}
