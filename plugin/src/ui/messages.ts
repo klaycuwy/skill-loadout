@@ -99,7 +99,7 @@ export function formatInstallDone(names: readonly string[]): string {
 
 export const GLOBAL_SWITCH_LABEL = '设为全局（服务器上所有项目都安装）'
 export const GLOBAL_INSTALLED_TEXT = '已安装到服务器所有项目、所有 Agent'
-export const PANEL_TITLE = 'Loadout'
+export const PANEL_TITLE = 'Skill Loadout'
 export const SECTION_GLOBAL = '全局 · 所有项目'
 export const SECTION_ENABLED = '本 Workspace · 已启用'
 export const SECTION_DISABLED = '本 Workspace · 未启用'
@@ -450,7 +450,7 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'unsupported_workspace':
       return {
         title: `不支持的 Workspace (${error.code})`,
-        message: `Loadout 支持本机工作区以及 Linux / macOS 远程服务器工作区，暂不支持远程 Windows 服务器。${error.message}`,
+        message: `Skill Loadout 支持本机工作区以及 Linux / macOS 远程服务器工作区，暂不支持远程 Windows 服务器。${error.message}`,
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -542,13 +542,13 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'plugin_repo_not_found':
       return {
         title: '未找到插件仓库目录',
-        message: '请去插件设置中填写「Plugin repo path」为本机 orca-skill-sync 仓库目录。',
+        message: '请去插件设置中填写「Plugin repo path」为本机 skill-loadout 仓库目录。',
         showDetails: false
       }
     case 'plugin_repo_mismatch':
       return {
         title: '插件仓库地址不匹配',
-        message: '该目录的 origin 远程仓库不是 orca-skill-sync，请检查「Plugin repo path」设置。',
+        message: '该目录的 origin 远程仓库不是 skill-loadout，请检查「Plugin repo path」设置。',
         showDetails: false
       }
     case 'git_not_found':

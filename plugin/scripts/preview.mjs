@@ -305,7 +305,7 @@ function buildScenarioHtml(scenario) {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Loadout Preview — ${scenario.name}</title>
+    <title>Skill Loadout Preview — ${scenario.name}</title>
     <style>${ORCA_THEME_CSS}</style>
     <script>
       const FIXTURE = ${mockPayload};

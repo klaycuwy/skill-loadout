@@ -244,7 +244,7 @@ export function resolveLocalCliScript(options: ResolveLocalCliOptions = {}): str
     }
   }
 
-  // 2. Bundled CLI inside the local Loadout plugin repository checkout
+  // 2. Bundled CLI inside the local Skill Loadout plugin repository checkout
   // (findPluginRepoRoot only checks explicit pluginRepoPath, moduleDir, and USERPROFILE/HOME;
   // it never walks process.cwd(), so an untrusted workspace cannot supply the CLI: v1.0.0 review D4)
   try {
@@ -264,7 +264,7 @@ export function resolveLocalCliScript(options: ResolveLocalCliOptions = {}): str
 
   throw new SkillSyncError(
     'local_cli_not_installed',
-    'Could not find local cli/orca-skill.mjs. Run scripts/install-local.ps1 or set "Plugin repo path" in Loadout settings.'
+    'Could not find local cli/orca-skill.mjs. Run scripts/install-local.ps1 or set "Plugin repo path" in Skill Loadout settings.'
   )
 }
 

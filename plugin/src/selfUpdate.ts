@@ -9,7 +9,8 @@ import type { CheckUpdateResult, UpdateCommit, UpdateResult } from './protocol'
 const GIT_FAST_TIMEOUT_MS = 15_000
 const GIT_NETWORK_TIMEOUT_MS = 60_000
 const MAX_OUTPUT_CHARS = 4 * 1024 * 1024
-const ORIGIN_RE = /(?:^|[/:])orca-skill-sync(?:\.git)?$/i
+const ORIGIN_RE = /(?:^|[/:])(?:skill-loadout|orca-skill-sync)(?:\.git)?$/i
+const DEFAULT_REPO_DIRS = ['skill-loadout', 'orca-skill-sync'] as const
 
 export type FindRepoOptions = {
   pluginRepoPath?: string
@@ -188,7 +189,7 @@ export function findPluginRepoRoot(options: FindRepoOptions = {}): string {
     if (isPluginRepo(setting)) return setting
     throw new SkillSyncError(
       'plugin_repo_not_found',
-      `The "Plugin repo path" setting does not point to an orca-skill-sync clone: ${setting}.`
+      `The "Plugin repo path" setting does not point to a skill-loadout clone: ${setting}.`
     )
   }
 
@@ -202,19 +203,23 @@ export function findPluginRepoRoot(options: FindRepoOptions = {}): string {
 
   const userProfile = envValue(env, 'USERPROFILE', platform)?.trim()
   if (userProfile) {
-    const candidate = win32.join(userProfile, 'orca-skill-sync')
-    if (isPluginRepo(candidate)) return candidate
+    for (const dirName of DEFAULT_REPO_DIRS) {
+      const candidate = win32.join(userProfile, dirName)
+      if (isPluginRepo(candidate)) return candidate
+    }
   }
 
   const home = envValue(env, 'HOME', platform)?.trim()
   if (home) {
-    const candidate = posix.join(home, 'orca-skill-sync')
-    if (isPluginRepo(candidate)) return candidate
+    for (const dirName of DEFAULT_REPO_DIRS) {
+      const candidate = posix.join(home, dirName)
+      if (isPluginRepo(candidate)) return candidate
+    }
   }
 
   throw new SkillSyncError(
     'plugin_repo_not_found',
-    'Could not find the Loadout git repository. Set "Plugin repo path" in the Loadout plugin settings.'
+    'Could not find the Skill Loadout git repository. Set "Plugin repo path" in the Skill Loadout plugin settings.'
   )
 }
 
@@ -265,7 +270,7 @@ async function inspectRepo(options: SelfUpdateOptions): Promise<{
   if (remoteOut.exitCode !== 0 || !ORIGIN_RE.test(originUrl)) {
     throw new SkillSyncError(
       'plugin_repo_mismatch',
-      `The origin remote (${originUrl || 'none'}) is not orca-skill-sync.`,
+      `The origin remote (${originUrl || 'none'}) is not skill-loadout.`,
       stderrTail(remoteOut) ? { output: stderrTail(remoteOut) } : {}
     )
   }

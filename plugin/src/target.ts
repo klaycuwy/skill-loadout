@@ -100,7 +100,7 @@ export async function resolveTarget(options: ResolveTargetOptions): Promise<Reso
       return fail(
         target,
         'environment_ambiguous',
-        `Several Orca servers are saved (${names}). Set "Server environment" in the Loadout plugin settings to one of them.`
+        `Several Orca servers are saved (${names}). Set "Server environment" in the Skill Loadout plugin settings to one of them.`
       )
     }
     const only = environments[0]
@@ -128,7 +128,7 @@ function checkPath(target: TargetInfo): ResolvedTarget | null {
     return fail(
       target,
       'unsupported_workspace',
-      'Loadout manages local workspaces and remote Linux/macOS server workspaces. Remote Windows servers are not supported.'
+      'Skill Loadout manages local workspaces and remote Linux/macOS server workspaces. Remote Windows servers are not supported.'
     )
   }
   if (hasControlCharacters(path)) {

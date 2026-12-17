@@ -349,26 +349,30 @@ button:focus-visible, input:focus-visible {
   }
 
   .header-top {
-    gap: 6px;
+    gap: 4px;
   }
 
   .brand {
-    gap: 6px;
+    gap: 5px;
   }
 
   .brand-mark {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     border-radius: 6px;
   }
 
+  .panel-title {
+    font-size: 13px;
+  }
+
   .header-actions {
-    gap: 2px;
+    gap: 1px;
   }
 
   .header-actions .icon-btn {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
   }
 }
 

@@ -4,7 +4,7 @@
   (or $env:ORCA_SKILL_LIBRARY\bin\) and creates an `orca-skill.cmd` wrapper.
 
 .DESCRIPTION
-  The Loadout Orca plugin can already run cli\orca-skill.mjs directly from your plugin git clone,
+  The Skill Loadout Orca plugin can already run cli\orca-skill.mjs directly from your plugin git clone,
   so this script is optional unless you also want `orca-skill` installed under .orca-skill-library\bin
   for direct PowerShell / CMD use. Only files under <library>\bin\ are written or removed;
   nothing under <library>\skills\ is ever touched.
@@ -69,7 +69,7 @@ if ($Uninstall) {
 }
 
 if (-not (Test-Path -LiteralPath $cliSrc -PathType Leaf)) {
-  Write-Error "Missing $cliSrc. Run this script from a checkout of orca-skill-sync."
+  Write-Error "Missing $cliSrc. Run this script from a checkout of skill-loadout."
   exit 1
 }
 

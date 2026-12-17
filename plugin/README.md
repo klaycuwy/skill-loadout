@@ -1,4 +1,4 @@
-# Loadout
+# Skill Loadout
 
 Orca `trusted-worker` plugin (current release v1.0.0) that turns shared skills on or off for the
 focused workspace.
@@ -22,7 +22,7 @@ The worker runs on your desktop client and picks one of two execution paths:
 | Server environment | More than one server is saved in `orca environment list`. |
 | Orca CLI path | The local `orca` (`orca.exe` on Windows) is not found automatically. When empty, `ORCA_CLI_COMMAND` is tried next, then `PATH` and the default install location. |
 | Server orca-skill path | orca-skill is not at `~/.orca-skill-library/bin/orca-skill`. The manifest default is that literal path; clearing the setting also falls back to it. A leading `~/` or `$HOME/` is expanded by the server shell. |
-| Plugin repo path | The local `orca-skill-sync` git clone is not found automatically (used for local Windows CLI lookup and self-update). |
+| Plugin repo path | The local `skill-loadout` git clone is not found automatically (used for local Windows CLI lookup and self-update). |
 
 ## Requests
 
@@ -49,9 +49,9 @@ The worker declares 17 panel requests (types in [`src/protocol.ts`](./src/protoc
 
 `plugin.checkUpdate` / `plugin.update` use local `git`. The repository root is found from the
 `Plugin repo path` setting, by walking up from the plugin module directory, then
-`%USERPROFILE%\orca-skill-sync` (Windows) or `~/orca-skill-sync`; `process.cwd()` is never searched.
+`%USERPROFILE%\skill-loadout` / `~/skill-loadout` (with fallback to legacy `orca-skill-sync`); `process.cwd()` is never searched.
 
-- The `origin` remote must be an `orca-skill-sync` URL, otherwise `plugin_repo_mismatch`.
+- The `origin` remote must be a `skill-loadout` (or legacy `orca-skill-sync`) URL, otherwise `plugin_repo_mismatch`.
 - The current branch must not be detached and its upstream remote must be `origin`, otherwise
   `plugin_repo_upstream_mismatch`.
 - Updates only fetch/pull from `origin` (`git pull --ff-only origin <tracked remote branch>`).

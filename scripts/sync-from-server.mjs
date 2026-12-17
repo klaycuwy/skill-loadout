@@ -764,7 +764,7 @@ async function main() {
       );
     }
     if (!opts.dryRun) {
-      console.log('完成！在 Orca 的 Loadout 面板中点「刷新」即可看到最新列表。');
+      console.log('完成！在 Orca 的 Skill Loadout 面板中点「刷新」即可看到最新列表。');
     }
   } finally {
     process.off('SIGINT', onSignal);

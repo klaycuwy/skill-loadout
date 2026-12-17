@@ -314,7 +314,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
 
   const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assertCleanHtml(html)
-  assert.ok(html.includes('<h1 class="panel-title">Loadout</h1>'))
+  assert.ok(html.includes('<h1 class="panel-title">Skill Loadout</h1>'))
   assert.ok(!html.includes('技能装配'))
   assert.ok(html.includes('<span class="target-label">Workspace：</span>'))
   assert.ok(!html.includes('Skill 同步'))

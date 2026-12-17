@@ -89,6 +89,21 @@ test('findPluginRepoRoot respects discovery order: setting > moduleDir > USERPRO
     'C:\\Users\\alice\\orca-skill-sync'
   )
 
+  // Prefers new skill-loadout folder when both skill-loadout and legacy orca-skill-sync exist.
+  const bothFs = makeFs([
+    'C:\\Users\\alice\\skill-loadout',
+    'C:\\Users\\alice\\orca-skill-sync'
+  ])
+  assert.equal(
+    findPluginRepoRoot({
+      ...bothFs,
+      platform: 'win32',
+      env,
+      moduleDir: null
+    }),
+    'C:\\Users\\alice\\skill-loadout'
+  )
+
   // Regression (v1.0.0 review D4): when only cwd points to a repo, it must not be recognized.
   const cwdOnlyFs = makeFs(['C:\\from-cwd'])
   assert.throws(
@@ -156,6 +171,26 @@ test('checkUpdate rejects mismatched origin remote', async () => {
       }),
     (err: Error & { code?: string }) => err.code === 'plugin_repo_mismatch'
   )
+
+  // Accepts the renamed skill-loadout remote as well as legacy orca-skill-sync.
+  const renamedGit = makeFakeGit({
+    'remote get-url origin': { stdout: 'https://github.com/klaycuwy/skill-loadout.git\n' },
+    'rev-parse --abbrev-ref HEAD': { stdout: 'main\n' },
+    'config --get -- branch.main.remote': { stdout: 'origin\n' },
+    'rev-parse --short HEAD': { stdout: 'abc1234\n' },
+    'rev-parse --abbrev-ref @{u}': { stdout: 'origin/main\n' },
+    'rev-list --left-right --count HEAD...@{u}': { stdout: '0\t0\n' },
+    'status --porcelain': { stdout: '' }
+  })
+  const okStatus = await checkUpdate({
+    ...fs,
+    platform: 'linux',
+    env: { PATH: '/usr/bin' },
+    isExecutable: (p) => p === '/usr/bin/git',
+    pluginRepoPath: '/srv/repo',
+    createRunner: () => renamedGit.runner
+  })
+  assert.equal(okStatus.head, 'abc1234')
 })
 
 test('runUpdate refuses dirty repo with changed files and never pulls', async () => {

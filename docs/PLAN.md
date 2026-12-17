@@ -1,4 +1,4 @@
-# Orca Loadout 插件：方案
+# Skill Loadout 插件：方案
 
 状态：已发布（当前版本 v1.0.0，2026-12-16）。
 
@@ -35,7 +35,7 @@
 ```
 本地电脑 (Orca 客户端)                        服务器
 ┌────────────────────────┐               ┌──────────────────────────────────┐
-│ 插件「Loadout」          │               │ ~/.orca-skill-library/            │
+│ 插件「Skill Loadout」    │               │ ~/.orca-skill-library/            │
 │  ├ 侧边栏面板：开关列表   │  terminal.create│   ├ skills/<名字>/SKILL.md (仓库) │
 │  └ worker              ─┼──────────────→│   └ bin/orca-skill  (CLI)         │
 │     只传话，不碰文件       │ ←─terminal.read─┼─                                 │
@@ -92,7 +92,7 @@
 ## 已拍板的决定（2026-12-14）
 
 - 开关记录按**工作区**单独保存（每个工作区一个 `.orca-skills.json`）。
-- 代码推到用户 GitHub 私有仓库 `klaycuwy/orca-skill-sync`；本地 clone 后 `orca plugin dev load` 或 `orca plugin install`。
+- 代码推到用户 GitHub 私有仓库 `klaycuwy/skill-loadout`（原名 `orca-skill-sync`）；本地 clone 后 `orca plugin dev load` 或 `orca plugin install`。
 - 服务器上 Codex 未登录：T4 中 Codex 只做 `.agents/skills/` 链接静态核验（与 Antigravity 共用目录），不做新对话实测。
 - 任务分配按「分拣大师」方案：T0-a、T1 → antigravity / gemini-4-neon / high；T2 → claude / claude-sonnet-5-5 / high；
   T3 → antigravity / gemini-4-hydrogen / medium；T5 → codebuddy（默认 workbuddy 模型）；T0-b、T4 由协调者与用户完成。

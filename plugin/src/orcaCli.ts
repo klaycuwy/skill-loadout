@@ -121,7 +121,7 @@ export function resolveOrcaExecutable(options: ResolveExecutableOptions = {}): s
 
   throw new SkillSyncError(
     'orca_cli_not_found',
-    'The local `orca` command was not found. Set "Orca CLI path" in the Loadout plugin settings' +
+    'The local `orca` command was not found. Set "Orca CLI path" in the Skill Loadout plugin settings' +
       (windows ? ' to the full path of orca.exe.' : '.')
   )
 }

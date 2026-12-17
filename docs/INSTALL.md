@@ -1,6 +1,6 @@
-# 安装与使用（Loadout）
+# 安装与使用（Skill Loadout）
 
-Loadout 分两部分：
+Skill Loadout 分两部分：
 
 - **CLI `orca-skill`**（v1.0.0，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux/macOS 服务器装在服务器上；Windows 本机插件会自动直接调用仓库里的 `cli/orca-skill.mjs`）。
 - **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区通过本地 `orca` 命令执行服务器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行 `cli/orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用硬链接/复制镜像模式，无需管理员权限或开发者模式）。
@@ -14,19 +14,19 @@ Loadout 分两部分：
 1. 登录服务器，在服务器终端里拿到仓库（第一次 clone，之后只 pull）：
 
    ```sh
-   git clone https://github.com/klaycuwy/orca-skill-sync.git ~/orca-skill-sync
+   git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
    ```
 
    已经有这个目录时，只执行：
 
    ```sh
-   cd ~/orca-skill-sync && git pull
+   cd ~/skill-loadout && git pull
    ```
 
 2. 运行安装脚本：
 
    ```sh
-   cd ~/orca-skill-sync
+   cd ~/skill-loadout
    bash scripts/install-server.sh
    ```
 
@@ -85,23 +85,23 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 ## 三、本地插件（Windows PowerShell）
 
-1. 打开 PowerShell，克隆仓库（第一次），默认放在 `C:\Users\alice\orca-skill-sync`：
+1. 打开 PowerShell，克隆仓库（第一次），默认放在 `C:\Users\alice\skill-loadout`：
 
    ```powershell
-   git clone https://github.com/klaycuwy/orca-skill-sync.git C:\Users\alice\orca-skill-sync
+   git clone https://github.com/klaycuwy/skill-loadout.git C:\Users\alice\skill-loadout
    ```
 
    已经有这个目录时，只更新：
 
    ```powershell
-   cd C:\Users\alice\orca-skill-sync
+   cd C:\Users\alice\skill-loadout
    git pull
    ```
 
 2. 以开发插件方式加载 `plugin` 文件夹：
 
    ```powershell
-   cd C:\Users\alice\orca-skill-sync
+   cd C:\Users\alice\skill-loadout
    orca plugin dev load ./plugin --json
    ```
 
@@ -111,7 +111,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
    orca plugin dev load ./plugin --approve <指纹>
    ```
 
-3. 打开面板：Orca 右侧边栏的面板列表里选 **Loadout**，或直接执行：
+3. 打开面板：Orca 右侧边栏的面板列表里选 **Skill Loadout**，或直接执行：
 
    ```powershell
    orca plugin open skill-sync
@@ -120,7 +120,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 4. 以后更新插件：
 
    ```powershell
-   cd C:\Users\alice\orca-skill-sync
+   cd C:\Users\alice\skill-loadout
    git pull
    orca plugin dev reload ./plugin --json
    ```
@@ -131,13 +131,13 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 ## 三之二、Windows 本机工作区使用与同步服务器 Skill 库
 
-Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记的项目）：
+Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记的项目）：
 
 - **开箱即用**：插件会自动查找你本机仓库里的 `cli\orca-skill.mjs`（或 `%USERPROFILE%\.orca-skill-library\bin\orca-skill.mjs`），在 Windows 本机使用独立的技能库 `%USERPROFILE%\.orca-skill-library\skills\`，所有目标目录均采用安全的硬链接/复制镜像模式，无需管理员权限。需要本机安装 Node.js 20+。插件不会从当前工作目录向上查找插件仓库（避免被工作区里的伪造仓库欺骗）；找不到仓库时请在插件设置 **Plugin repo path** 填写本机仓库目录。
 - **可选：安装本机 `orca-skill` 命令**（方便在 PowerShell 直接手动调用）：
 
   ```powershell
-  cd C:\Users\alice\orca-skill-sync
+  cd C:\Users\alice\skill-loadout
   powershell -ExecutionPolicy Bypass -File scripts\install-local.ps1
   ```
 
@@ -154,14 +154,14 @@ Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记
   **从服务器拉取到本机 Windows（Server → Local，源端=服务器，目标端=本机）：**
 
   ```powershell
-  cd C:\Users\alice\orca-skill-sync
+  cd C:\Users\alice\skill-loadout
   powershell -ExecutionPolicy Bypass -File scripts\sync-from-server.ps1 -Server user@your-server
   ```
 
   **从本机 Windows 反向推送到服务器（Local → Server，源端=本机，目标端=服务器）：**
 
   ```powershell
-  cd C:\Users\alice\orca-skill-sync
+  cd C:\Users\alice\skill-loadout
   powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server user@your-server
   ```
 
@@ -175,10 +175,10 @@ Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记
   - `-Server` / `--server`（也可用环境变量 `ORCA_SKILL_SYNC_SERVER` 指定默认值）：服务器地址不能以 `-` 开头，也不能包含空白或控制字符。
   - 同步中按 `Ctrl+C` 中断会清理本地临时目录（`.sync-tmp-*`、`orca-skill-push-*`、`skills/.sync-*`）；如果推送时已上传临时归档但未完成合并，或远端临时归档清理失败，会打印需要手动删除的远端路径（例如 `user@your-server:~/.orca-skill-push-....tar.gz`）。
 
-  同步完成后，在 Orca 右侧 **Loadout** 面板点一次 **刷新** 即可看到最新列表。
+  同步完成后，在 Orca 右侧 **Skill Loadout** 面板点一次 **刷新** 即可看到最新列表。
 
 - **Skill 回收站（本机 Windows 与服务器两端通用）**：
-  - 在 Loadout 面板删除（或覆盖安装替换）任意 skill 时，文件不会立即永久销毁，而是连同原分类/元数据移入 `~/.orca-skill-library/.trash/`（元数据侧车在 `.trash/.meta/<id>.json`）。
+  - 在 Skill Loadout 面板删除（或覆盖安装替换）任意 skill 时，文件不会立即永久销毁，而是连同原分类/元数据移入 `~/.orca-skill-library/.trash/`（元数据侧车在 `.trash/.meta/<id>.json`）。
   - 点击面板右上角的 **回收站图标**（有已删除项时会显示数量角标）即可展开回收站抽屉，支持 **一键还原**（同名冲突时可确认覆盖还原）、**永久删除单个** 或 **清空回收站**。
   - 也可在终端通过 CLI 操作：服务器终端用 `~/.orca-skill-library/bin/orca-skill` 运行 `trash list`、`trash restore [--replace] <id>`、`trash delete <id>`、`trash empty`；Windows 本机已安装 CLI 时用 `%USERPROFILE%\.orca-skill-library\bin\orca-skill.cmd trash ...`。
   - 删除（`remove`）会先对所有已登记工作区和全局目录做只读预检，任一处被阻挡（如镜像被手动修改）就返回 `REMOVE_BLOCKED` 且全部不做修改；`meta.json` 不可读或格式错误时 `remove` 和 `trash restore` 也会在动任何东西之前失败。
@@ -189,7 +189,7 @@ Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记
 ## 四、使用
 
 1. 在 Orca 里打开工作区。**当前聚焦的工作区就是开关与库级操作的作用范围**（本机工作区显示「本机」，远程工作区显示「服务器 my-server」）。
-2. 打开右侧的 **Loadout** 面板，确认顶部显示的是这个工作区。面板打开时会自动读取列表，之后可以点 **刷新**。
+2. 打开右侧的 **Skill Loadout** 面板，确认顶部显示的是这个工作区。面板打开时会自动读取列表，之后可以点 **刷新**。
 3. 面板以「**全局 · 所有项目**」「**本 Workspace · 已启用**」「**本 Workspace · 未启用**」分区展示 skill，顶部有分类筛选区（「全部」和带颜色的分类标签）：
    - 每张 skill 卡片右侧有 Agent logo 按钮（Claude、Antigravity、CodeBuddy、Codex）和一个「全部」按钮：点某个 logo 单独开/关该 Agent，点「全部」一次开/关所有 Agent。Codex 与 Antigravity 共用 `.agents/skills`，开启 Codex 会自动带上 Antigravity，取消 Antigravity 也会同时取消 Codex。已启用的 skill 会排在「已启用」分区。
    - 顶部分类区可点分类筛选；分类标签上的地球图标可设为/取消全局分类（会弹确认）；右键分类可重命名，拖动分类可排序。
@@ -212,14 +212,14 @@ Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记
 
 ## 五、插件设置
 
-Orca → 设置 → 插件 → 找到开发插件 **Loadout**。四个设置项按需填写：
+Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设置项按需填写：
 
 | 设置 | 什么时候填 |
 |---|---|
 | Server environment | 本地保存了多个服务器环境时才需要，填 `orca environment list` 里的名称或 id；本机填 `my-server`。只有一个服务器时留空即可。 |
 | Orca CLI path | 自动找不到本地 `orca.exe` 时，填它的完整路径（通常在 `C:\Users\alice\AppData\Local\Programs\orca\resources\bin\orca.exe`）。留空时还会尝试环境变量 `ORCA_CLI_COMMAND`，再查 `PATH` 和默认安装位置。 |
 | Server orca-skill path | 服务器上的 CLI 不在默认位置时填；默认是 `~/.orca-skill-library/bin/orca-skill`（清空也回退此路径）。支持 `~/` 或 `$HOME/` 开头，由服务器 shell 展开。 |
-| Plugin repo path | Windows 本机工作区或自更新找不到本机 `orca-skill-sync` 仓库时填仓库目录（例如 `C:\Users\alice\orca-skill-sync`）。留空时按插件目录、`%USERPROFILE%\orca-skill-sync`、`~/orca-skill-sync` 自动查找。 |
+| Plugin repo path | Windows 本机工作区或自更新找不到本机 `skill-loadout` 仓库时填仓库目录（例如 `C:\Users\alice\skill-loadout`）。留空时按插件目录、`%USERPROFILE%\skill-loadout`、`~/skill-loadout`（并兼容旧名 `orca-skill-sync`）自动查找。 |
 
 改完设置后重开面板或点一次 **刷新**。
 
@@ -259,8 +259,8 @@ Orca → 设置 → 插件 → 找到开发插件 **Loadout**。四个设置项�
 | `INVALID_URL` / 链接无法识别 | 粘贴公开 GitHub 仓库链接或其中文件夹链接（`…/tree/<ref>/<path>`）；解码后路径段含 `/`、`\` 或 `..` 的链接会被拒绝。 |
 | `REPO_NOT_FOUND` / 找不到这个仓库、`REF_NOT_FOUND` / 找不到这个分支或版本、`PATH_NOT_FOUND` / 找不到这个文件夹 | 仓库不存在/私有、分支或提交不存在、链接路径不存在或解析到下载内容之外。检查链接后重试（提交号需完整 40 位）。 |
 | `DOWNLOAD_FAILED` / 下载失败、`DOWNLOAD_EXPIRED` / 下载已过期、`GIT_NOT_FOUND`（服务器端安装）/ 未安装 git | 服务器无法访问 GitHub / git 失败；下载结果只保留一小时，重新检测链接；服务器需安装 git。 |
-| `plugin_repo_not_found` / 未找到插件仓库目录 | 在插件设置 `Plugin repo path` 指向本机 `orca-skill-sync` 仓库目录（插件不会从当前工作目录向上查找）。 |
-| `plugin_repo_mismatch` / 插件仓库地址不匹配 | 该仓库的 `origin` 远程不是 `orca-skill-sync`；修正 `origin` 或设置正确的 `Plugin repo path`。 |
+| `plugin_repo_not_found` / 未找到插件仓库目录 | 在插件设置 `Plugin repo path` 指向本机 `skill-loadout` 仓库目录（插件不会从当前工作目录向上查找）。 |
+| `plugin_repo_mismatch` / 插件仓库地址不匹配 | 该仓库的 `origin` 远程不是 `skill-loadout`（或旧名 `orca-skill-sync`）；修正 `origin` 或设置正确的 `Plugin repo path`。 |
 | `plugin_repo_upstream_mismatch` / 操作失败 (`plugin_repo_upstream_mismatch`) | 当前分支处于 detached HEAD，或跟踪的远程不是 `origin`；切回跟踪 `origin` 的分支（如 `git branch --set-upstream-to=origin/main`）后重试。自更新只从 `origin` 拉取。 |
 | `plugin_repo_dirty` / 本地插件仓库有未提交的改动 | 为避免覆盖本地修改已取消更新；先清理或提交仓库改动。 |
 | `plugin_repo_diverged` / 本地插件仓库与远程分叉 | 本地分支有未推送提交，无法快进更新；手动处理后再试。 |
@@ -274,15 +274,15 @@ Orca → 设置 → 插件 → 找到开发插件 **Loadout**。四个设置项�
 - **本地插件**：
 
   ```powershell
-  orca plugin dev unload C:\Users\alice\orca-skill-sync\plugin
+  orca plugin dev unload C:\Users\alice\skill-loadout\plugin
   ```
 
-  不需要时可再删除 `C:\Users\alice\orca-skill-sync` 文件夹。
+  不需要时可再删除 `C:\Users\alice\skill-loadout` 文件夹。
 
 - **Windows 本机 CLI**（如果执行过可选的 `scripts\install-local.ps1`）：
 
   ```powershell
-  cd C:\Users\alice\orca-skill-sync
+  cd C:\Users\alice\skill-loadout
   powershell -ExecutionPolicy Bypass -File scripts\install-local.ps1 -Uninstall
   ```
 
@@ -291,7 +291,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Loadout**。四个设置项�
 - **服务器 CLI**（只删 CLI，skills 全部保留）：
 
   ```sh
-  cd ~/orca-skill-sync
+  cd ~/skill-loadout
   bash scripts/install-server.sh --uninstall
   ```
 
