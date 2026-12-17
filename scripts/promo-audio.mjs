@@ -150,6 +150,41 @@ export function buildSoundtrack({ duration, events }) {
       add(t + d, 1.4, (x) => Math.sin(2 * Math.PI * f * x) * Math.exp(-x * 3.5) * Math.min(1, x / 0.005), { gain: 0.035 * g, pan: 0.3, send: 0.8 })
     }
   }
+  // Switch on: a rising two-note chirp (E6 → B6), bright and short.
+  for (const t of events.chirpUp ?? []) {
+    ;[[hz(88), 0], [hz(95), 0.07]].forEach(([f, d]) => {
+      add(t + d, 0.18, (x) => Math.sin(2 * Math.PI * f * x) * Math.min(1, x / 0.003) * Math.exp(-x * 22), { gain: 0.09, pan: 0.3, send: 0.35 })
+    })
+  }
+  // Switch off: the same two notes falling, a bit softer and lower.
+  for (const t of events.chirpDown ?? []) {
+    ;[[hz(83), 0], [hz(76), 0.08]].forEach(([f, d]) => {
+      add(t + d, 0.2, (x) => Math.sin(2 * Math.PI * f * x) * Math.min(1, x / 0.003) * Math.exp(-x * 20), { gain: 0.08, pan: 0.3, send: 0.35 })
+    })
+  }
+  // Boing: Clawd jumping. A sine whose pitch springs up with a little wobble.
+  for (const [i, t] of (events.boing ?? []).entries()) {
+    const base = 260 + (i % 3) * 40
+    let phase = 0
+    add(t, 0.28, (x) => {
+      const f = base * (1 + 1.2 * (1 - Math.exp(-x * 14))) * (1 + 0.06 * Math.sin(2 * Math.PI * 22 * x))
+      phase += (2 * Math.PI * f) / SR
+      return Math.sin(phase) * Math.min(1, x / 0.004) * Math.exp(-x * 9)
+    }, { gain: 0.07, pan: -0.2, send: 0.15 })
+  }
+  // Thud: Clawd landing. A short low sine drop plus a puff of dark noise.
+  for (const t of events.thud ?? []) {
+    let lp = 0
+    add(t, 0.18, (x) => {
+      lp += 0.05 * (noise() - lp)
+      return Math.sin(2 * Math.PI * (90 + 80 * Math.exp(-x * 40)) * x) * Math.exp(-x * 26) + lp * 2 * Math.exp(-x * 30)
+    }, { gain: 0.2, pan: -0.2 })
+  }
+  // Tap: Clawd typing the install command. Soft, slightly varied key ticks.
+  for (const [i, t] of (events.tap ?? []).entries()) {
+    const f = 1800 + ((i * 7) % 5) * 120
+    add(t, 0.035, (x) => (0.5 * noise() + Math.sin(2 * Math.PI * f * x)) * Math.exp(-x * 180), { gain: 0.07, pan: 0.1 })
+  }
   // Impact: the opening swell under the logo.
   for (const t of events.impact ?? []) {
     add(t, 2.2, (x) => {
