@@ -1,6 +1,6 @@
 # Skill Loadout 插件：方案
 
-状态：已发布（当前版本 v1.0.0，2026-12-16）。
+状态：已发布（当前版本 v1.1.0，准备上架 Orca 插件市场）。
 
 ## 目标
 
@@ -149,6 +149,7 @@
 - v0.4.9：关终端改用 `orca terminal close --tab`。之前只关 pane，配对客户端上会留下空的 skill-sync 标签页，还一直提示“正在重新连接终端”。
 - v0.5.0：Skill 回收站（CLI `trash list|restore|delete|empty` 与面板回收站抽屉/还原/覆盖/清空）、服务器↔Windows 双向同步脚本（`sync-from-server` / `sync-to-server`）、Windows 本机工作区直接调用（快速命令同进程执行，无需终端标签页）、面板内分类选择器/移动分类与「已启用 / 未启用」分区。
 - v1.0.0：发布前终审修复：严格校验保留 skill 名与 `.orca-skills.json` 非法键，安装链接拒绝解码后含 `/` 的路径并校验扫描目录位于下载内容内；镜像校验忽略工具缓存文件，并支持库文件原地编辑再替换后仍识别硬链接镜像；目标目录别名只通过主目录管理并在结果中标记 `shared`；多 worktree 共享 `info/exclude` 时保留其他 worktree 仍在用的条目；`global set/sync` 只清理所有全局目录都链接成功的 skill 且跳过 home 工作区；`remove` 全量只读预检、`remove`/`trash restore` 提前校验 `meta.json`，`import --replace` 自动重同步镜像；插件库级操作校验 `workspaceId`（`WORKSPACE_CHANGED`）、CLI 顶层失败只回传错误，自更新仅从 `origin` 且当前分支必须跟踪 `origin`、不再从当前目录向上查找插件仓库；同步脚本硬化（`--add-only`、覆盖时打印回收站路径、服务器地址校验、`--identity` 支持 `~\`、中断清理临时目录/打印远端残留路径等）。
+- v1.1.0：为上架 Orca 插件市场做准备：插件 ID 由 `skill-sync` 改为 `skill-loadout`（市场 ID `klaycuwy.skill-loadout`），远程终端标签页同步改名（仍会清理旧名 `skill-sync` 的残留标签页）；插件自带一份 CLI（`plugin/cli/orca-skill.mjs`，由 `scripts/bundle-cli.mjs` 从 `cli/orca-skill.mjs` 复制，插件测试校验两者一致），Windows 本机工作区优先使用它；从插件市场安装时隐藏面板自更新（由 Orca 自动更新），只显示版本号；新增 MIT 许可证。
 
 界面预览：`node plugin/scripts/preview.mjs` 生成 `plugin/.preview/*.png`（headless Chrome，深/浅色）。
 服务器现状：没有全局分类；主工作区没有开启任何 skill；仓库 16 个 skill。

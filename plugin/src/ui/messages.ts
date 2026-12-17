@@ -400,7 +400,9 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'server_cli_not_installed':
       return {
         title: '服务器未安装同步工具',
-        message: '服务器上尚未安装 orca-skill 工具。请查看项目中的 docs/INSTALL.md 完成服务器端安装后再试。',
+        // Catalog users never cloned the repo, so point at the public page, not "the project".
+        message:
+          '服务器上尚未安装 orca-skill 工具。请按 github.com/klaycuwy/skill-loadout 中 docs/INSTALL.md 第一节在服务器上安装后再试。',
         showDetails: Boolean(error.output),
         detailsText: error.output
       }
@@ -408,7 +410,8 @@ export function formatSkillError(error: SkillError): FormattedError {
       return {
         title: '本机未找到 orca-skill 脚本',
         message:
-          '未在本机找到 cli/orca-skill.mjs。请运行仓库中的 scripts/install-local.ps1，或在插件设置中填写「Plugin repo path」指向本机仓库目录。',
+          // The plugin ships its own copy since v1.1.0, so a miss means a damaged install.
+          '插件自带的 orca-skill 脚本不见了。请在 Orca 里重新安装 Skill Loadout，或在插件设置中填写「Plugin repo path」指向本机仓库目录。',
         showDetails: Boolean(error.output || error.message),
         detailsText: error.output || error.message
       }
@@ -537,6 +540,12 @@ export function formatSkillError(error: SkillError): FormattedError {
       return {
         title: '本地插件仓库与远程分叉',
         message: '本地分支包含未推送的提交，无法自动快进更新，请手动处理。',
+        showDetails: false
+      }
+    case 'plugin_managed_by_orca':
+      return {
+        title: '由 Orca 自动更新',
+        message: '这份 Skill Loadout 是从 Orca 插件市场安装的，Orca 会自动更新它，无需在面板里更新。',
         showDetails: false
       }
     case 'plugin_repo_not_found':

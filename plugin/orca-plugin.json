@@ -1,9 +1,17 @@
 {
   "manifestVersion": 2,
-  "id": "skill-sync",
+  "id": "skill-loadout",
   "name": "Skill Loadout",
-  "version": "1.0.0",
-  "description": "Turns shared skills on or off per workspace by running orca-skill on the server through your local orca CLI.",
+  "version": "1.1.0",
+  "description": "Turn shared skills on or off per workspace for Claude Code, Codex, Antigravity and CodeBuddy at once, on remote servers and local Windows workspaces.",
+  "license": "MIT",
+  "author": {
+    "name": "klaycuwy",
+    "url": "https://github.com/klaycuwy"
+  },
+  "repository": "https://github.com/klaycuwy/skill-loadout",
+  "homepage": "https://github.com/klaycuwy/skill-loadout#readme",
+  "icon": "assets/store/icon.png",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -13,7 +21,7 @@
   "contributes": {
     "panels": [
       {
-        "id": "skill-sync",
+        "id": "skill-loadout",
         "title": "Skill Loadout",
         "icon": "blocks",
         "entry": "src/panel.ts"
@@ -54,5 +62,26 @@
     { "kind": "workspace:read" },
     { "kind": "storage:own" },
     { "kind": "settings:own" }
+  ],
+  "cover": {
+    "path": "assets/store/cover.png",
+    "alt": "Skill Loadout 面板：一套 skill 库，Claude Code、Codex、Antigravity、CodeBuddy 同时生效"
+  },
+  "screenshots": [
+    {
+      "path": "assets/store/screenshot-toggle.png",
+      "alt": "深色和浅色主题下的 Skill Loadout 面板，按 Workspace 开关 skill",
+      "caption": "按 Workspace 开关 skill，四个智能体一起生效"
+    },
+    {
+      "path": "assets/store/screenshot-install.png",
+      "alt": "粘贴 GitHub 链接后列出仓库里的 skill，勾选后安装",
+      "caption": "贴一个 GitHub 链接就能装 skill"
+    },
+    {
+      "path": "assets/store/screenshot-global.png",
+      "alt": "把一个分类设为全局前的确认提示",
+      "caption": "按分类管理，整类设为全局"
+    }
   ]
 }

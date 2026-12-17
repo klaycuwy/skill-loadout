@@ -22,7 +22,8 @@ registerHooks({
 const { createOrcaCli, createProcessRunner, resolveOrcaExecutable } = await import('../src/orcaCli.ts')
 const { runSkillCommand } = await import('../src/skills.ts')
 
-const orcaWorkspace = process.argv[2] ?? '/home/klaycuwy/orca/projects/orca skill'
+// Default: this repository's own checkout, wherever it is cloned.
+const orcaWorkspace = process.argv[2] ?? path.resolve(import.meta.dirname, '../..')
 const serverCliPath = path.resolve(import.meta.dirname, '../../cli/orca-skill.mjs')
 
 const executable = resolveOrcaExecutable()

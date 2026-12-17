@@ -7,6 +7,7 @@ import {
   type InstallCandidate,
   type InstallScanResult,
   type ListResult,
+  type PluginInfo,
   type RemoveResult,
   type SkillError,
   type SkillItem,
@@ -115,6 +116,11 @@ export type PanelState = {
   /** Shown after restoring or permanently deleting from trash, until dismissed. */
   trashNotice: string | null
   updateCheck: CachedUpdateCheck | null
+  /**
+   * How this copy was installed (`plugin.info`). `selfUpdate: false` means Orca's plugin catalog
+   * installed it: the footer then shows the version only and no git update controls.
+   */
+  pluginInfo: PluginInfo | null
   updateChecking: boolean
   updateBusy: boolean
   updateState: PluginUpdateUiState
@@ -159,6 +165,7 @@ export function createInitialState(): PanelState {
     trash: null,
     trashNotice: null,
     updateCheck: null,
+    pluginInfo: null,
     updateChecking: false,
     updateBusy: false,
     updateState: { kind: 'idle' },

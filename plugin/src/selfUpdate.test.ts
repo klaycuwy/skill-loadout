@@ -3,6 +3,7 @@ import type { CliRunner } from './orcaCli'
 import {
   checkUpdate,
   findPluginRepoRoot,
+  getInstallInfo,
   resolveGitExecutable,
   runUpdate
 } from './selfUpdate'
@@ -167,6 +168,7 @@ test('checkUpdate rejects mismatched origin remote', async () => {
         env: { PATH: '/usr/bin' },
         isExecutable: (p) => p === '/usr/bin/git',
         pluginRepoPath: '/srv/repo',
+        moduleDir: null,
         createRunner: () => runner
       }),
     (err: Error & { code?: string }) => err.code === 'plugin_repo_mismatch'
@@ -188,6 +190,7 @@ test('checkUpdate rejects mismatched origin remote', async () => {
     env: { PATH: '/usr/bin' },
     isExecutable: (p) => p === '/usr/bin/git',
     pluginRepoPath: '/srv/repo',
+    moduleDir: null,
     createRunner: () => renamedGit.runner
   })
   assert.equal(okStatus.head, 'abc1234')
@@ -213,6 +216,7 @@ test('runUpdate refuses dirty repo with changed files and never pulls', async ()
         env: { PATH: '/usr/bin' },
         isExecutable: (p) => p === '/usr/bin/git',
         pluginRepoPath: '/srv/repo',
+        moduleDir: null,
         createRunner: () => runner
       }),
     (err: Error & { code?: string; output?: string }) =>
@@ -243,6 +247,7 @@ test('runUpdate refuses diverged repo and never pulls', async () => {
         env: { PATH: '/usr/bin' },
         isExecutable: (p) => p === '/usr/bin/git',
         pluginRepoPath: '/srv/repo',
+        moduleDir: null,
         createRunner: () => runner
       }),
     (err: Error & { code?: string }) => err.code === 'plugin_repo_diverged'
@@ -267,6 +272,7 @@ test('runUpdate returns updated: false when up to date, and pulls --ff-only with
     env: { PATH: '/usr/bin' },
     isExecutable: (p) => p === '/usr/bin/git',
     pluginRepoPath: '/srv/repo',
+    moduleDir: null,
     createRunner: () => upToDate.runner
   })
   assert.deepEqual(res1, { updated: false, head: 'abc1234' })
@@ -295,6 +301,7 @@ test('runUpdate returns updated: false when up to date, and pulls --ff-only with
     env: { PATH: '/usr/bin' },
     isExecutable: (p) => p === '/usr/bin/git',
     pluginRepoPath: '/srv/repo',
+    moduleDir: null,
     createRunner: () => behindRunner
   })
   assert.deepEqual(res2, {
@@ -342,11 +349,11 @@ test('checkUpdate and runUpdate reject when branch upstream remote is not origin
   ]) {
     const { calls, runner } = makeFakeGit(handlers)
     await assert.rejects(
-      () => checkUpdate({ ...baseOpts, createRunner: () => runner }),
+      () => checkUpdate({ ...baseOpts, moduleDir: null, createRunner: () => runner }),
       (err: Error & { code?: string }) => err.code === 'plugin_repo_upstream_mismatch'
     )
     await assert.rejects(
-      () => runUpdate({ ...baseOpts, createRunner: () => runner }),
+      () => runUpdate({ ...baseOpts, moduleDir: null, createRunner: () => runner }),
       (err: Error & { code?: string }) => err.code === 'plugin_repo_upstream_mismatch'
     )
     assert.equal(calls.some((c) => c.includes('fetch') || c.includes('pull')), false)
@@ -379,8 +386,43 @@ test('runUpdate pulls the tracked remote branch when it is named differently', a
     env: { PATH: '/usr/bin' },
     isExecutable: (p) => p === '/usr/bin/git',
     pluginRepoPath: '/srv/repo',
+    moduleDir: null,
     createRunner: () => runner
   })
   const pull = calls.find((c) => c.includes('pull'))
   assert.deepEqual(pull?.slice(-4), ['--ff-only', '--', 'origin', 'main'])
+})
+
+// v1.1.0: a copy Orca installed from its plugin catalog is not inside a git clone. It must report
+// selfUpdate: false and refuse to `git pull` some other clone found in the home folder.
+test('getInstallInfo tells a dev clone from a catalog install, and catalog installs never pull', async () => {
+  const fs = makeFs(['/home/u/skill-loadout'], {
+    '/home/u/skill-loadout/plugin/orca-plugin.json': JSON.stringify({ id: 'skill-loadout', version: '1.1.0' }),
+    '/opt/orca/plugins/klaycuwy.skill-loadout/orca-plugin.json': JSON.stringify({ id: 'skill-loadout', version: '1.1.0' })
+  })
+
+  assert.deepEqual(
+    getInstallInfo({ ...fs, platform: 'linux', moduleDir: '/home/u/skill-loadout/plugin/src' }),
+    { selfUpdate: true, version: '1.1.0' }
+  )
+  const catalog = { ...fs, platform: 'linux', moduleDir: '/opt/orca/plugins/klaycuwy.skill-loadout/src' }
+  assert.deepEqual(getInstallInfo(catalog), { selfUpdate: false, version: '1.1.0' })
+  // Unknown module folder: keep the old self-update behaviour.
+  assert.deepEqual(getInstallInfo({ ...fs, platform: 'linux', moduleDir: null }), {
+    selfUpdate: true,
+    version: null
+  })
+
+  const { runner, calls } = makeFakeGit({})
+  await assert.rejects(
+    () =>
+      runUpdate({
+        ...catalog,
+        env: { HOME: '/home/u', PATH: '/usr/bin' },
+        isExecutable: (p) => p === '/usr/bin/git',
+        createRunner: () => runner
+      }),
+    (err: Error & { code?: string }) => err.code === 'plugin_managed_by_orca'
+  )
+  assert.equal(calls.length, 0)
 })

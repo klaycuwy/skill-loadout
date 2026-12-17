@@ -41,15 +41,15 @@ const THEME = parseArg('--theme', 'dark') === 'light' ? 'light' : 'dark'
 const WIDTH = Number(parseArg('--width', '480')) || 480
 
 const TARGET = {
-  workspaceId: 'r::/home/klaycuwy/orca/projects/orca skill',
-  name: 'orca skill',
-  path: '/home/klaycuwy/orca/projects/orca skill',
+  workspaceId: 'r::/home/alice/projects/demo',
+  name: 'demo',
+  path: '/home/alice/projects/demo',
   location: 'remote',
-  environment: '07275649-590d-4845-b861-a9623e026425',
+  environment: '00000000-0000-4000-8000-000000000000',
   environmentName: 'my-server'
 }
 
-const LIB = '/home/klaycuwy/.orca-skill-library'
+const LIB = '/home/alice/.orca-skill-library'
 
 function buildFixtureList() {
   return makeListResultFixture(

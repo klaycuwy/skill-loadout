@@ -2523,3 +2523,31 @@ test('narrow sidebar reflow keeps agent controls outside skill-row-1 and expands
   assert.match(PANEL_STYLES, /@container skill-list \(max-width:\s*360px\)/)
   assert.match(PANEL_STYLES, /\.skill-card--expanded \.skill-title\s*\{[^}]*white-space:\s*normal;/)
 })
+
+// v1.1.0: installed from Orca's plugin catalog -> Orca updates it, so the panel never runs its
+// git check and the footer shows only the version.
+test('catalog install shows the version only and skips the git update check', async () => {
+  let checkCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'plugin.info': () => ({ selfUpdate: false, version: '1.1.0' }),
+      'plugin.checkUpdate': () => {
+        checkCalls += 1
+        return { ok: false, error: { code: 'plugin_managed_by_orca', message: 'managed' } }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  await controller.checkPluginUpdate({ silent: false })
+
+  assert.equal(checkCalls, 0)
+  const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('v1.1.0'))
+  assert.ok(html.includes('由 Orca 插件市场自动更新'))
+  assert.ok(!html.includes('data-action="check-update"'))
+  assert.ok(!html.includes('data-action="run-update"'))
+  controller.dispose()
+})

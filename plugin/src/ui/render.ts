@@ -664,6 +664,21 @@ function renderMissingSection(state: PanelState, isBusy: boolean): string {
 }
 
 function renderFooter(state: PanelState): string {
+  // Installed from Orca's plugin catalog: Orca updates it, so show only the version.
+  if (state.pluginInfo?.selfUpdate === false) {
+    const version = state.pluginInfo.version ? `v${state.pluginInfo.version}` : ''
+    const versionHtml = version
+      ? `<code class="version-hash" title="由 Orca 插件市场自动更新">${escapeHtml(version)}</code>`
+      : ''
+    return `<footer class="panel-footer">
+    <div class="update-row">
+      <div class="update-left">${versionHtml}</div>
+    </div>
+    <p class="footer-hint">${FOOTER_HINT}</p>
+    <p class="footer-hint footer-hint--small">${CODEBUDDY_CURRENT_SESSION_HINT}</p>
+  </footer>`
+  }
+
   const updateBusy = state.updateBusy || state.updateChecking
   const checkResult = state.updateCheck?.result ?? null
 

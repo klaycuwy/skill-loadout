@@ -11,6 +11,11 @@ const GIT_NETWORK_TIMEOUT_MS = 60_000
 const MAX_OUTPUT_CHARS = 4 * 1024 * 1024
 const ORIGIN_RE = /(?:^|[/:])(?:skill-loadout|orca-skill-sync)(?:\.git)?$/i
 const DEFAULT_REPO_DIRS = ['skill-loadout', 'orca-skill-sync'] as const
+/**
+ * Manifest ids a Skill Loadout clone can carry: `skill-loadout` since v1.1.0, `skill-sync` in
+ * older checkouts (renamed before the plugin was listed in the Orca catalog).
+ */
+const PLUGIN_IDS: readonly unknown[] = ['skill-loadout', 'skill-sync']
 
 export type FindRepoOptions = {
   pluginRepoPath?: string
@@ -146,7 +151,8 @@ export function createGitRunner(
     })
 }
 
-function defaultModuleDir(): string | null {
+/** Folder of this module (`<plugin>/src`), or null when the runtime does not expose it. */
+export function defaultModuleDir(): string | null {
   try {
     return dirname(fileURLToPath(import.meta.url))
   } catch {
@@ -154,10 +160,10 @@ function defaultModuleDir(): string | null {
   }
 }
 
-export function findPluginRepoRoot(options: FindRepoOptions = {}): string {
+/** Shared by findPluginRepoRoot and getInstallInfo: walks up from a folder to a Skill Loadout clone. */
+function repoProbe(options: FindRepoOptions) {
   const platform = options.platform ?? process.platform
   const paths = platform === 'win32' ? win32 : posix
-  const env = options.env ?? process.env
   const exists = options.exists ?? existsSync
   const readFile = options.readFile ?? ((p: string) => readFileSync(p, 'utf8'))
 
@@ -167,7 +173,7 @@ export function findPluginRepoRoot(options: FindRepoOptions = {}): string {
     if (!exists(manifestPath)) return false
     try {
       const parsed = JSON.parse(readFile(manifestPath)) as { id?: unknown }
-      return parsed?.id === 'skill-sync'
+      return PLUGIN_IDS.includes(parsed?.id)
     } catch {
       return false
     }
@@ -183,6 +189,47 @@ export function findPluginRepoRoot(options: FindRepoOptions = {}): string {
       current = parent
     }
   }
+
+  return { platform, paths, readFile, isPluginRepo, walkUp }
+}
+
+export type InstallInfo = {
+  /**
+   * True when this running copy sits inside a Skill Loadout git clone (`orca plugin dev load`),
+   * so the panel's own `git pull` update applies. False for a copy Orca installed from its plugin
+   * catalog (or a folder): Orca updates those itself, and pulling some other clone would not
+   * change the code that is running.
+   */
+  selfUpdate: boolean
+  /** `version` from this copy's orca-plugin.json, or null when it cannot be read. */
+  version: string | null
+}
+
+export function getInstallInfo(options: FindRepoOptions = {}): InstallInfo {
+  const { paths, readFile, walkUp } = repoProbe(options)
+  const moduleDir = options.moduleDir === undefined ? defaultModuleDir() : options.moduleDir
+
+  let version: string | null = null
+  if (moduleDir) {
+    try {
+      const parsed = JSON.parse(readFile(paths.join(moduleDir, '..', 'orca-plugin.json'))) as {
+        version?: unknown
+      }
+      if (typeof parsed?.version === 'string') version = parsed.version
+    } catch {
+      // Leave version unknown.
+    }
+  }
+
+  // Unknown module folder: keep the old behaviour (self-update via setting or default clone dirs)
+  // rather than hiding the update button from a dev install we simply cannot locate.
+  const selfUpdate = moduleDir ? walkUp(moduleDir) !== null : true
+  return { selfUpdate, version }
+}
+
+export function findPluginRepoRoot(options: FindRepoOptions = {}): string {
+  const { platform, isPluginRepo, walkUp } = repoProbe(options)
+  const env = options.env ?? process.env
 
   const setting = (options.pluginRepoPath ?? '').trim().replace(/^"(.*)"$/, '$1')
   if (setting) {
@@ -255,6 +302,14 @@ async function inspectRepo(options: SelfUpdateOptions): Promise<{
   status: CheckUpdateResult
   changedFiles: string[]
 }> {
+  // A catalog-installed copy must never `git pull` some clone it found in the home folder:
+  // that would not update the running code. Orca's own plugin updates handle it.
+  if (!getInstallInfo(options).selfUpdate) {
+    throw new SkillSyncError(
+      'plugin_managed_by_orca',
+      'This copy of Skill Loadout was installed by Orca; Orca updates it automatically.'
+    )
+  }
   const root = findPluginRepoRoot(options)
   const executable = resolveGitExecutable(options)
   const runner = options.createRunner

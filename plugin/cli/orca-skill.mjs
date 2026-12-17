@@ -1,0 +1,7062 @@
+#!/usr/bin/env node
+/**
+ * orca-skill: Server-side CLI to manage workspace skill symlinks across
+ * Claude Code, Codex, Antigravity, and CodeBuddy from a shared library.
+ *
+ * Zero external dependencies — Node.js built-ins only (Node 20+, same minimum as the install
+ * scripts and the plugin check).
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const CLI_VERSION = '1.1.0';
+export const RECORD_FILENAME = '.orca-skills.json';
+export const RECORD_VERSION = 2;
+export const SKILL_FILENAME = 'SKILL.md';
+export const MIRROR_MARKER_FILENAME = '.orca-skill-managed.json';
+export const MIRROR_MARKER_VERSION = 1;
+export const META_FILENAME = 'meta.json';
+export const META_VERSION = 1;
+export const WORKSPACES_FILENAME = 'workspaces.json';
+export const WORKSPACES_VERSION = 1;
+export const TRASH_DIRNAME = '.trash';
+export const TRASH_META_DIRNAME = '.meta';
+export const TRASH_META_VERSION = 1;
+
+export const MAX_TAG_LENGTH = 32;
+export const MAX_TAGS_PER_SKILL = 20;
+const TAG_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
+
+export const IMPORT_MAX_FILES = 2000;
+export const IMPORT_MAX_BYTES = 50 * 1024 * 1024; // 50 MiB
+
+export const GIT_EXCLUDE_BEGIN = '# >>> orca-skill (managed)';
+export const GIT_EXCLUDE_END = '# <<< orca-skill (managed)';
+
+/**
+ * Canonical agent definitions (ordered).
+ */
+export const AGENTS = Object.freeze([
+  Object.freeze({ id: 'claude', label: 'Claude', dirs: Object.freeze(['.claude/skills']) }),
+  Object.freeze({ id: 'antigravity', label: 'Antigravity', dirs: Object.freeze(['.agent/skills', '.agents/skills']) }),
+  Object.freeze({ id: 'codebuddy', label: 'CodeBuddy', dirs: Object.freeze(['.codebuddy/skills']) }),
+  Object.freeze({ id: 'codex', label: 'Codex', dirs: Object.freeze(['.agents/skills']) }),
+]);
+
+export const ALL_AGENT_IDS = Object.freeze(AGENTS.map((a) => a.id));
+const AGENT_ID_SET = new Set(ALL_AGENT_IDS);
+
+const IS_WINDOWS = process.platform === 'win32';
+const DEFAULT_LINK_MODE =
+  IS_WINDOWS || process.env.ORCA_SKILL_LINK_MODE === 'mirror' ? 'mirror' : 'symlink';
+
+/**
+ * Single editable table of target project-level skill directories.
+ * mode: 'symlink' creates a directory symlink; 'mirror' creates a real directory
+ * with hard-linked (or copied on EXDEV/EPERM) files and an ownership marker.
+ * On Windows, all targets default to 'mirror' so no Administrator / Developer Mode
+ * symlink privilege is required.
+ */
+export const TARGETS = Object.freeze([
+  Object.freeze({ id: 'claude', dir: '.claude/skills', mode: DEFAULT_LINK_MODE, agents: Object.freeze(['Claude Code']) }),
+  Object.freeze({ id: 'agents', dir: '.agents/skills', mode: 'mirror', agents: Object.freeze(['Codex', 'Antigravity']) }),
+  Object.freeze({ id: 'agent', dir: '.agent/skills', mode: 'mirror', agents: Object.freeze(['Antigravity']) }),
+  Object.freeze({ id: 'codebuddy', dir: '.codebuddy/skills', mode: DEFAULT_LINK_MODE, agents: Object.freeze(['CodeBuddy']) }),
+]);
+
+/**
+ * User-level global skill directories (under ORCA_SKILL_HOME || os.homedir()).
+ */
+export const GLOBAL_TARGETS = Object.freeze([
+  Object.freeze({ id: 'claude', key: '~/.claude/skills', relDir: '.claude/skills', mode: DEFAULT_LINK_MODE, agents: Object.freeze(['Claude Code']) }),
+  Object.freeze({ id: 'codebuddy', key: '~/.codebuddy/skills', relDir: '.codebuddy/skills', mode: DEFAULT_LINK_MODE, agents: Object.freeze(['CodeBuddy']) }),
+  Object.freeze({ id: 'agents', key: '~/.agents/skills', relDir: '.agents/skills', mode: 'mirror', agents: Object.freeze(['Codex', 'Antigravity']) }),
+]);
+
+export const EXIT_CODES = Object.freeze({
+  OK: 0,
+  USAGE: 1,
+  PARTIAL: 2,
+  NOT_FOUND: 3,
+  FAILURE: 4,
+});
+
+const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Names that pass SKILL_NAME_RE but must still be refused as skill names.
+ *
+ * - Object.prototype members (`constructor`, `toString`, `valueOf`, ...): skill names are used as
+ *   keys of plain objects (.orca-skills.json `enabled`, meta.json `skills`). A skill called
+ *   `toString` made `enabled[name]` return a function, so `list` failed in every workspace and the
+ *   panel could not even show the skill to delete it (v1.0.0 review D6).
+ * - Windows device names (CON, NUL, COM1, ...; also `CON.txt`): Win32 opens the device instead of
+ *   a folder, so import/enable/sync break on Windows workspaces.
+ * - A trailing `.`: Windows silently drops it, so `foo.` and `foo` would be the same folder.
+ *
+ * Keep in sync with plugin/src/skills.ts and scripts/sync-*.mjs.
+ */
+const OBJECT_PROTOTYPE_KEYS = new Set(Object.getOwnPropertyNames(Object.prototype));
+const WINDOWS_DEVICE_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function isReservedSkillName(name) {
+  if (OBJECT_PROTOTYPE_KEYS.has(name)) return true;
+  if (name.endsWith('.')) return true;
+  return WINDOWS_DEVICE_NAME_RE.test(name.split('.')[0]);
+}
+
+const NONCE_RE = /^[A-Za-z0-9._-]+$/;
+
+// ---------------------------------------------------------------------------
+// Utility helpers
+// ---------------------------------------------------------------------------
+
+function cmpAscii(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function expandHome(rawPath) {
+  if (rawPath === '~') return os.homedir();
+  if (rawPath.startsWith('~/') || rawPath.startsWith(`~${path.sep}`)) {
+    return path.join(os.homedir(), rawPath.slice(2));
+  }
+  return rawPath;
+}
+
+const realpathSyncNative = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
+
+function sleepSyncMs(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // fallback busy wait if SharedArrayBuffer is unavailable
+    }
+  }
+}
+
+function isWinRetryableError(err) {
+  return (
+    IS_WINDOWS &&
+    Boolean(err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES'))
+  );
+}
+
+function withWinRetry(fn, maxAttempts = 5) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return fn();
+    } catch (err) {
+      if (!isWinRetryableError(err) || attempt >= maxAttempts) throw err;
+      sleepSyncMs(25 * attempt);
+    }
+  }
+}
+
+function renameSyncSafe(src, dst) {
+  withWinRetry(() => fs.renameSync(src, dst));
+}
+
+function unlinkSyncSafe(targetPath) {
+  withWinRetry(() => {
+    try {
+      fs.unlinkSync(targetPath);
+    } catch (err) {
+      if (IS_WINDOWS && err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        try {
+          fs.chmodSync(targetPath, 0o666);
+        } catch {
+          // ignore chmod error
+        }
+        try {
+          fs.unlinkSync(targetPath);
+          return;
+        } catch {
+          // Directory symlinks / junctions on Windows may require rmdirSync
+          fs.rmdirSync(targetPath);
+          return;
+        }
+      }
+      throw err;
+    }
+  });
+}
+
+function rmdirSyncSafe(dirPath) {
+  withWinRetry(() => fs.rmdirSync(dirPath));
+}
+
+function clearReadOnlyRecursive(dirPath) {
+  if (!IS_WINDOWS) return;
+  let dirents;
+  try {
+    dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const d of dirents) {
+    const child = path.join(dirPath, d.name);
+    let lst;
+    try {
+      lst = fs.lstatSync(child);
+    } catch {
+      continue;
+    }
+    if (lst.isSymbolicLink()) continue;
+    if (lst.isDirectory()) {
+      clearReadOnlyRecursive(child);
+    } else {
+      try {
+        fs.chmodSync(child, 0o666);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function rmDirBestEffort(dirPath) {
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
+  } catch {
+    clearReadOnlyRecursive(dirPath);
+    try {
+      fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+}
+
+export function normalizePathForCompare(p, platform = process.platform) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  let norm = pathMod.normalize(p);
+  const root = pathMod.parse(norm).root;
+  if (norm !== root) {
+    norm = norm.replace(/[\\/]+$/, '');
+  }
+  return platform === 'win32' ? norm.toLowerCase() : norm;
+}
+
+export function pathsEqual(a, b, platform = process.platform) {
+  return normalizePathForCompare(a, platform) === normalizePathForCompare(b, platform);
+}
+
+/**
+ * Resolve a path to its canonical form by calling realpathSync on the deepest
+ * existing ancestor and joining the remaining segments.
+ */
+/**
+ * While a read-only command runs, the same paths are resolved over and over (each library
+ * skill once per target folder). Each realpath is several system calls, and slow on Windows,
+ * so `withCanonicalCache` remembers the answers for the duration of one such command.
+ */
+let canonicalCache = null;
+
+export function withCanonicalCache(fn) {
+  const outer = canonicalCache;
+  const outerDirs = dirNamesCache;
+  canonicalCache = outer || new Map();
+  dirNamesCache = outerDirs || new Map();
+  try {
+    return fn();
+  } finally {
+    canonicalCache = outer;
+    dirNamesCache = outerDirs;
+  }
+}
+
+export function canonicalPath(inputPath) {
+  const abs = path.resolve(expandHome(inputPath));
+  if (canonicalCache) {
+    const hit = canonicalCache.get(abs);
+    if (hit !== undefined) return hit;
+    const resolved = canonicalPathUncached(abs);
+    canonicalCache.set(abs, resolved);
+    return resolved;
+  }
+  return canonicalPathUncached(abs);
+}
+
+/** Per-command memo of each target folder's entry names (null: the folder cannot be read). */
+let dirNamesCache = null;
+
+/**
+ * True when `entryPath` is certainly absent: its folder, listed once per cached command, has no
+ * such name. Outside a cached command, or when unsure, false (the caller then lstats as usual).
+ */
+function knownMissing(entryPath) {
+  if (!canonicalCache) return false;
+  if (!dirNamesCache) dirNamesCache = new Map();
+  const dir = path.dirname(entryPath);
+  let names = dirNamesCache.get(dir);
+  if (names === undefined) {
+    try {
+      names = new Set(fs.readdirSync(dir).map((n) => (IS_WINDOWS ? n.toLowerCase() : n)));
+    } catch (err) {
+      // A folder that does not exist holds nothing; any other failure: do not guess.
+      names = err && err.code === 'ENOENT' ? new Set() : null;
+    }
+    dirNamesCache.set(dir, names);
+  }
+  if (names === null) return false;
+  const base = path.basename(entryPath);
+  return !names.has(IS_WINDOWS ? base.toLowerCase() : base);
+}
+
+function canonicalPathUncached(abs) {
+  try {
+    return realpathSyncNative(abs);
+  } catch {
+    const tail = [];
+    let cur = abs;
+    while (true) {
+      const parent = path.dirname(cur);
+      if (parent === cur) {
+        return abs;
+      }
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        const realBase = realpathSyncNative(cur);
+        return path.join(realBase, ...tail);
+      } catch {
+        // keep walking up
+      }
+    }
+  }
+}
+
+export function isValidSkillName(name) {
+  if (typeof name !== 'string' || name.length === 0 || name.length > 255) {
+    return false;
+  }
+  if (name.includes('/') || name.includes('\\') || name.includes('..')) {
+    return false;
+  }
+  return SKILL_NAME_RE.test(name) && !isReservedSkillName(name);
+}
+
+function makeError(code, message, extra = {}) {
+  const err = { code, message };
+  if (extra.name !== undefined) err.name = extra.name;
+  if (extra.path !== undefined) err.path = extra.path;
+  return err;
+}
+
+function resolveLibraryRoot(cliLibrary) {
+  const raw = cliLibrary || process.env.ORCA_SKILL_LIBRARY || path.join(os.homedir(), '.orca-skill-library');
+  return canonicalPath(raw);
+}
+
+function resolveHomeDir() {
+  return canonicalPath(process.env.ORCA_SKILL_HOME || os.homedir());
+}
+
+/**
+ * Normalize an agent id list:
+ * - if 'codex' is present, include 'antigravity' (Antigravity reads .agents/skills)
+ * - deduplicate and sort in canonical order (claude, antigravity, codebuddy, codex)
+ */
+export function normalizeAgents(agentList) {
+  const set = new Set();
+  for (const id of agentList) {
+    if (AGENT_ID_SET.has(id)) {
+      set.add(id);
+    }
+  }
+  if (set.has('codex')) {
+    set.add('antigravity');
+  }
+  return ALL_AGENT_IDS.filter((id) => set.has(id));
+}
+
+/**
+ * Resolve normalized agent set to project-level target directories.
+ * Exactly one of .agents/skills or .agent/skills is returned when Antigravity is included.
+ */
+export function dirsForAgents(agentList) {
+  const norm = normalizeAgents(agentList);
+  const set = new Set(norm);
+  const dirs = [];
+  if (set.has('claude')) dirs.push('.claude/skills');
+  if (set.has('codex')) {
+    dirs.push('.agents/skills');
+  } else if (set.has('antigravity')) {
+    dirs.push('.agent/skills');
+  }
+  if (set.has('codebuddy')) dirs.push('.codebuddy/skills');
+  return dirs;
+}
+
+function parseAgentsFlag(raw) {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: makeError('USAGE_ERROR', '--agents requires a comma-separated list of agent ids') };
+  }
+  const parts = raw.split(',').map((s) => s.trim());
+  if (parts.length === 0 || parts.every((p) => p.length === 0)) {
+    return {
+      ok: false,
+      error: makeError(
+        'USAGE_ERROR',
+        `--agents requires at least one agent id (${ALL_AGENT_IDS.join(', ')}); use disable to remove all agents`
+      ),
+    };
+  }
+  const parsed = [];
+  for (const part of parts) {
+    if (!part) {
+      return {
+        ok: false,
+        error: makeError('USAGE_ERROR', `Invalid --agents value "${raw}": empty agent id`),
+      };
+    }
+    if (!AGENT_ID_SET.has(part)) {
+      return {
+        ok: false,
+        error: makeError(
+          'USAGE_ERROR',
+          `Unknown agent "${part}" in --agents: expected one of ${ALL_AGENT_IDS.join(', ')}`
+        ),
+      };
+    }
+    parsed.push(part);
+  }
+  return { ok: true, agents: normalizeAgents(parsed) };
+}
+
+function resolveWorkspaceDir(cliWorkspace) {
+  const raw = cliWorkspace || process.cwd();
+  const abs = path.resolve(expandHome(raw));
+  let stat;
+  try {
+    stat = fs.statSync(abs);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: false, error: makeError('WORKSPACE_NOT_FOUND', `Workspace path does not exist: ${abs}`, { path: abs }), exitCode: EXIT_CODES.NOT_FOUND };
+    }
+    return { ok: false, error: makeError('WORKSPACE_ACCESS_ERROR', `Cannot access workspace ${abs}: ${err.message}`, { path: abs }), exitCode: EXIT_CODES.FAILURE };
+  }
+  if (!stat.isDirectory()) {
+    return { ok: false, error: makeError('WORKSPACE_NOT_DIRECTORY', `Workspace path is not a directory: ${abs}`, { path: abs }), exitCode: EXIT_CODES.USAGE };
+  }
+  try {
+    return { ok: true, workspace: realpathSyncNative(abs) };
+  } catch (err) {
+    return { ok: false, error: makeError('WORKSPACE_ACCESS_ERROR', `Cannot resolve workspace ${abs}: ${err.message}`, { path: abs }), exitCode: EXIT_CODES.FAILURE };
+  }
+}
+
+function writeFileAtomic(filePath, content, mode) {
+  const dir = path.dirname(filePath);
+  const base = path.basename(filePath);
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tmpPath = path.join(dir, `.${base}.tmp.${process.pid}.${rand}`);
+  try {
+    const opts = mode !== undefined ? { encoding: 'utf8', mode } : { encoding: 'utf8' };
+    fs.writeFileSync(tmpPath, content, opts);
+    renameSyncSafe(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) unlinkSyncSafe(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
+function toPosixPath(p) {
+  return p.split(path.sep).join('/');
+}
+
+function formatTimestamp(date = new Date()) {
+  const pad = (n, w = 2) => String(n).padStart(w, '0');
+  return (
+    `${date.getUTCFullYear()}` +
+    `${pad(date.getUTCMonth() + 1)}` +
+    `${pad(date.getUTCDate())}T` +
+    `${pad(date.getUTCHours())}` +
+    `${pad(date.getUTCMinutes())}` +
+    `${pad(date.getUTCSeconds())}Z`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// SKILL.md YAML frontmatter parser (tolerant, zero dependencies)
+// ---------------------------------------------------------------------------
+
+function unquoteYamlScalar(raw) {
+  const s = raw.trim();
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    let out = '';
+    for (let i = 1; i < s.length - 1; i++) {
+      if (s[i] === '\\' && i + 1 < s.length - 1) {
+        const next = s[i + 1];
+        if (next === 'n') { out += '\n'; i++; }
+        else if (next === 'r') { out += '\r'; i++; }
+        else if (next === 't') { out += '\t'; i++; }
+        else if (next === '"') { out += '"'; i++; }
+        else if (next === '\\') { out += '\\'; i++; }
+        else { out += next; i++; }
+      } else {
+        out += s[i];
+      }
+    }
+    return out;
+  }
+  // Strip inline comment preceded by whitespace on unquoted scalar
+  const commentIdx = s.search(/\s+#/);
+  return (commentIdx >= 0 ? s.slice(0, commentIdx) : s).trim();
+}
+
+export function parseSkillFrontmatter(content) {
+  const result = { name: null, description: '' };
+  if (typeof content !== 'string' || content.length === 0) {
+    return result;
+  }
+  // Strip UTF-8 BOM if present
+  const text = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const lines = text.split(/\r?\n/);
+  if (lines.length < 2 || lines[0].trim() !== '---') {
+    return result;
+  }
+
+  let endIdx = -1;
+  for (let i = 1; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed === '---' || trimmed === '...') {
+      endIdx = i;
+      break;
+    }
+  }
+  if (endIdx === -1) {
+    return result;
+  }
+
+  const fmLines = lines.slice(1, endIdx);
+  let i = 0;
+  while (i < fmLines.length) {
+    const line = fmLines[i];
+    // Skip blank lines and comments
+    if (/^\s*(#.*)?$/.test(line)) {
+      i++;
+      continue;
+    }
+    // Only consider top-level key: value lines (no leading indentation)
+    const m = line.match(/^([A-Za-z_][A-Za-z0-9_-]*)\s*:(.*)$/);
+    if (!m) {
+      i++;
+      continue;
+    }
+    const key = m[1];
+    const rest = m[2].trim();
+    i++;
+
+    if (key !== 'name' && key !== 'description') {
+      continue;
+    }
+
+    // Block scalar: |, >, |-, >-, |+, >+
+    if (/^[|>][+-]?\d*(\s+#.*)?$/.test(rest)) {
+      const style = rest[0]; // '|' literal, '>' folded
+      const chomp = rest[1] === '-' ? 'strip' : rest[1] === '+' ? 'keep' : 'clip';
+      const blockLines = [];
+      let baseIndent = null;
+
+      while (i < fmLines.length) {
+        const bl = fmLines[i];
+        if (bl.trim() === '') {
+          blockLines.push('');
+          i++;
+          continue;
+        }
+        const indentMatch = bl.match(/^(\s+)/);
+        if (!indentMatch) {
+          break;
+        }
+        const indentLen = indentMatch[1].length;
+        if (baseIndent === null) {
+          baseIndent = indentLen;
+        }
+        if (indentLen < baseIndent) {
+          break;
+        }
+        blockLines.push(bl.slice(baseIndent));
+        i++;
+      }
+
+      // Trim trailing blank lines unless keep
+      if (chomp !== 'keep') {
+        while (blockLines.length > 0 && blockLines[blockLines.length - 1] === '') {
+          blockLines.pop();
+        }
+      }
+
+      let value;
+      if (style === '>') {
+        // Fold single newlines into spaces, keep blank lines as paragraph breaks
+        const parts = [];
+        let para = [];
+        for (const bl of blockLines) {
+          if (bl === '') {
+            if (para.length > 0) {
+              parts.push(para.join(' '));
+              para = [];
+            }
+            parts.push('');
+          } else {
+            para.push(bl);
+          }
+        }
+        if (para.length > 0) {
+          parts.push(para.join(' '));
+        }
+        value = parts.join('\n').trim();
+      } else {
+        value = blockLines.join('\n').trim();
+      }
+
+      if (key === 'name' && value) result.name = value;
+      if (key === 'description') result.description = value;
+      continue;
+    }
+
+    // Plain or quoted value (possibly with indented continuation lines for plain scalars)
+    if (rest.length > 0) {
+      let value = unquoteYamlScalar(rest);
+      const isQuoted = (rest.startsWith('"') && rest.endsWith('"')) || (rest.startsWith("'") && rest.endsWith("'"));
+      if (!isQuoted) {
+        const cont = [value];
+        while (i < fmLines.length && /^\s+\S/.test(fmLines[i])) {
+          cont.push(fmLines[i].trim());
+          i++;
+        }
+        value = cont.join(' ');
+      }
+      if (key === 'name' && value) result.name = value;
+      if (key === 'description') result.description = value;
+    } else {
+      // Empty value after colon; collect indented plain lines if any (not list/map)
+      const cont = [];
+      while (i < fmLines.length && /^\s+\S/.test(fmLines[i])) {
+        const trimmed = fmLines[i].trim();
+        if (trimmed.startsWith('- ') || /^[A-Za-z_][A-Za-z0-9_-]*\s*:/.test(trimmed)) {
+          break;
+        }
+        cont.push(trimmed);
+        i++;
+      }
+      if (cont.length > 0) {
+        const value = cont.join(' ');
+        if (key === 'name' && value) result.name = value;
+        if (key === 'description') result.description = value;
+      }
+    }
+  }
+
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Library inspection
+// ---------------------------------------------------------------------------
+
+function getLibrarySkillsDir(libraryRoot) {
+  return path.join(libraryRoot, 'skills');
+}
+
+function getExpectedSkillDir(libraryRoot, skillName) {
+  return path.join(getLibrarySkillsDir(libraryRoot), skillName);
+}
+
+function getTrashRoot(libraryRoot) {
+  return path.join(libraryRoot, TRASH_DIRNAME);
+}
+
+function getTrashMetaDir(libraryRoot) {
+  return path.join(getTrashRoot(libraryRoot), TRASH_META_DIRNAME);
+}
+
+function getTrashMetaPath(libraryRoot, id) {
+  return path.join(getTrashMetaDir(libraryRoot), `${id}.json`);
+}
+
+function isValidTrashId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 255 && !id.includes('..') && SKILL_NAME_RE.test(id);
+}
+
+/**
+ * Builds a filesystem-safe trash directory id `<prefix>-<ts>[suffix]` whose filename and
+ * `<id>.json` sidecar stay within the 255-byte NAME_MAX limit even for very long skill names.
+ */
+function buildTrashEntryId(skillName, ts, suffix = '') {
+  const tail = `-${ts}${suffix}`;
+  // Leave headroom for ".<id>.json.tmp.<pid>.<hex>" (~35 chars) so atomic sidecar writes stay <= 255 bytes.
+  const maxPrefixLen = Math.max(1, 220 - tail.length);
+  const prefix = skillName.length > maxPrefixLen ? skillName.slice(0, maxPrefixLen) : skillName;
+  return `${prefix}${tail}`;
+}
+
+function allocateTrashPath(libraryRoot, skillName, ts, excludePath = null) {
+  const trashRoot = getTrashRoot(libraryRoot);
+  fs.mkdirSync(trashRoot, { recursive: true });
+  let id = buildTrashEntryId(skillName, ts);
+  let candidate = path.join(trashRoot, id);
+  if (fs.existsSync(candidate) || (excludePath && pathsEqual(candidate, excludePath))) {
+    id = buildTrashEntryId(skillName, ts, `-${crypto.randomBytes(3).toString('hex')}`);
+    candidate = path.join(trashRoot, id);
+  }
+  return { id, path: candidate };
+}
+
+function parseTrashIdFallback(id) {
+  const m = /^(.+)-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?(?:-[a-f0-9]+)?$/.exec(id);
+  if (m && isValidSkillName(m[1])) {
+    return {
+      name: m[1],
+      trashedAt: `${m[2]}-${m[3]}-${m[4]}T${m[5]}:${m[6]}:${m[7]}.000Z`,
+    };
+  }
+  return { name: id, trashedAt: null };
+}
+
+function writeTrashMetaBestEffort(libraryRoot, id, info) {
+  try {
+    const metaDir = getTrashMetaDir(libraryRoot);
+    fs.mkdirSync(metaDir, { recursive: true });
+    const record = {
+      version: TRASH_META_VERSION,
+      id,
+      name: info.name,
+      trashedAt: info.trashedAt || new Date().toISOString(),
+      reason: info.reason || 'remove',
+      ...(info.meta && typeof info.meta === 'object' && !Array.isArray(info.meta) ? { meta: info.meta } : {}),
+    };
+    writeFileAtomic(getTrashMetaPath(libraryRoot, id), JSON.stringify(record, null, 2) + '\n');
+  } catch {
+    // best-effort metadata sidecar; never fail the move itself
+  }
+}
+
+function readTrashMeta(libraryRoot, id) {
+  try {
+    const raw = fs.readFileSync(getTrashMetaPath(libraryRoot, id), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {
+    // missing or unreadable sidecar
+  }
+  return null;
+}
+
+function removeTrashMetaBestEffort(libraryRoot, id) {
+  try {
+    fs.rmSync(getTrashMetaPath(libraryRoot, id), { force: true });
+  } catch {
+    // ignore
+  }
+}
+
+function isValidTrashSkillDir(entryDir) {
+  try {
+    const lst = fs.lstatSync(entryDir);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
+    const mdStat = fs.statSync(path.join(entryDir, SKILL_FILENAME));
+    return mdStat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+function countTrashEntries(libraryRoot) {
+  const trashRoot = getTrashRoot(libraryRoot);
+  let entries;
+  try {
+    entries = fs.readdirSync(trashRoot, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let count = 0;
+  for (const entry of entries) {
+    // Fast path for `list`: avoids per-entry lstat/stat(SKILL.md); full validation runs in `trash list`.
+    if (entry.isDirectory() && isValidTrashId(entry.name)) count++;
+  }
+  return count;
+}
+
+function readTrashEntries(libraryRoot) {
+  const trashRoot = getTrashRoot(libraryRoot);
+  let entries;
+  try {
+    entries = fs.readdirSync(trashRoot, { withFileTypes: true });
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return [];
+    throw err;
+  }
+
+  const items = [];
+  for (const entry of entries) {
+    const id = entry.name;
+    if (!isValidTrashId(id)) continue;
+    const entryDir = path.join(trashRoot, id);
+    if (!isValidTrashSkillDir(entryDir)) continue;
+
+    const sidecar = readTrashMeta(libraryRoot, id);
+    const fallback = parseTrashIdFallback(id);
+    const name = sidecar && isValidSkillName(sidecar.name) ? sidecar.name : fallback.name;
+
+    let fm = { name: null, description: '' };
+    try {
+      fm = parseSkillFrontmatter(fs.readFileSync(path.join(entryDir, SKILL_FILENAME), 'utf8'));
+    } catch {
+      // tolerate unreadable SKILL.md
+    }
+
+    let trashedAt = typeof sidecar?.trashedAt === 'string' && sidecar.trashedAt ? sidecar.trashedAt : fallback.trashedAt;
+    if (!trashedAt) {
+      try {
+        trashedAt = fs.statSync(entryDir).mtime.toISOString();
+      } catch {
+        trashedAt = new Date(0).toISOString();
+      }
+    }
+
+    const rawTags = Array.isArray(sidecar?.meta?.tags) ? sidecar.meta.tags : [];
+    const tags = rawTags.filter((t) => typeof t === 'string' && t.trim().length > 0);
+    const reason = typeof sidecar?.reason === 'string' && sidecar.reason ? sidecar.reason : 'remove';
+
+    items.push({
+      id,
+      name,
+      displayName: fm.name || name,
+      description: fm.description || '',
+      trashedAt,
+      reason,
+      tags,
+      fileCount: countRegularFiles(entryDir),
+      existsInLibrary: isValidSkillName(name) ? hasValidSkillInLibrary(libraryRoot, name) : false,
+    });
+  }
+
+  items.sort((a, b) => {
+    if (a.trashedAt !== b.trashedAt) return a.trashedAt > b.trashedAt ? -1 : 1;
+    return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
+  });
+  return items;
+}
+
+function hasValidSkillInLibrary(libraryRoot, skillName) {
+  const skillDir = getExpectedSkillDir(libraryRoot, skillName);
+  const skillMd = path.join(skillDir, SKILL_FILENAME);
+  try {
+    const dirStat = fs.statSync(skillDir);
+    if (!dirStat.isDirectory()) return false;
+    const mdStat = fs.statSync(skillMd);
+    return mdStat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+function readLibrarySkills(libraryRoot) {
+  const skillsDir = getLibrarySkillsDir(libraryRoot);
+  const skills = new Map();
+  let entries;
+  try {
+    entries = fs.readdirSync(skillsDir, { withFileTypes: true });
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+      return skills;
+    }
+    throw err;
+  }
+
+  for (const entry of entries) {
+    const name = entry.name;
+    if (!isValidSkillName(name)) continue;
+    if (!hasValidSkillInLibrary(libraryRoot, name)) continue;
+    const skillDir = getExpectedSkillDir(libraryRoot, name);
+    const skillMdPath = path.join(skillDir, SKILL_FILENAME);
+    let fm = { name: null, description: '' };
+    try {
+      const content = fs.readFileSync(skillMdPath, 'utf8');
+      fm = parseSkillFrontmatter(content);
+    } catch {
+      // Tolerate unreadable/corrupt frontmatter
+    }
+    skills.set(name, {
+      name,
+      displayName: fm.name || name,
+      description: fm.description || '',
+      path: skillDir,
+    });
+  }
+
+  return skills;
+}
+
+// ---------------------------------------------------------------------------
+// Workspace record (.orca-skills.json)
+// ---------------------------------------------------------------------------
+
+function getRecordPath(workspace) {
+  return path.join(workspace, RECORD_FILENAME);
+}
+
+/**
+ * Skill-name-keyed maps (record `enabled`, meta `skills`) are built without a prototype, so a
+ * lookup such as `enabled[name]` can never hit an inherited Object.prototype member
+ * (`toString`, `constructor`, ...) and return a function instead of `undefined`.
+ * isValidSkillName() refuses those names too; this is the second line of defence for records or
+ * meta files written by older versions or by hand. JSON.stringify/Object.keys work unchanged.
+ */
+function createNameMap() {
+  return Object.create(null);
+}
+
+function normalizeEnabledMap(enabledMap) {
+  const out = createNameMap();
+  const keys = Object.keys(enabledMap).sort(cmpAscii);
+  for (const name of keys) {
+    const norm = normalizeAgents(enabledMap[name] || []);
+    if (norm.length > 0) {
+      out[name] = norm;
+    }
+  }
+  return out;
+}
+
+function cloneEnabledMap(enabledMap) {
+  const out = createNameMap();
+  for (const [k, v] of Object.entries(enabledMap || {})) {
+    out[k] = [...v];
+  }
+  return out;
+}
+
+function readRecord(workspace) {
+  const recordPath = getRecordPath(workspace);
+  let raw;
+  try {
+    raw = fs.readFileSync(recordPath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return {
+        ok: true,
+        exists: false,
+        path: recordPath,
+        diskVersion: null,
+        record: { version: RECORD_VERSION, enabled: {} },
+      };
+    }
+    return {
+      ok: false,
+      error: makeError('RECORD_READ_ERROR', `Failed to read ${recordPath}: ${err.message}`, { path: recordPath }),
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      ok: false,
+      error: makeError('INVALID_RECORD', `Malformed JSON in ${recordPath}: ${err.message}`, { path: recordPath }),
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      error: makeError(
+        'INVALID_RECORD',
+        `Invalid schema in ${recordPath}: expected object with version 1 or 2`,
+        { path: recordPath }
+      ),
+    };
+  }
+
+  // v1 back-compat: { version: 1, enabled: string[] } -> each listed skill = all four agents
+  if (parsed.version === 1) {
+    if (!Array.isArray(parsed.enabled) || !parsed.enabled.every((x) => typeof x === 'string')) {
+      return {
+        ok: false,
+        error: makeError(
+          'INVALID_RECORD',
+          `Invalid schema in ${recordPath}: expected { "version": 1, "enabled": string[] }`,
+          { path: recordPath }
+        ),
+      };
+    }
+    const enabledObj = createNameMap();
+    for (const name of Array.from(new Set(parsed.enabled)).sort(cmpAscii)) {
+      enabledObj[name] = [...ALL_AGENT_IDS];
+    }
+    return {
+      ok: true,
+      exists: true,
+      path: recordPath,
+      diskVersion: 1,
+      record: { version: RECORD_VERSION, enabled: enabledObj },
+    };
+  }
+
+  // v2: { version: 2, enabled: { "<skill>": string[] } }
+  if (parsed.version === RECORD_VERSION) {
+    if (!parsed.enabled || typeof parsed.enabled !== 'object' || Array.isArray(parsed.enabled)) {
+      return {
+        ok: false,
+        error: makeError(
+          'INVALID_RECORD',
+          `Invalid schema in ${recordPath}: expected { "version": ${RECORD_VERSION}, "enabled": { "<skill>": string[] } }`,
+          { path: recordPath }
+        ),
+      };
+    }
+    const enabledObj = createNameMap();
+    for (const name of Object.keys(parsed.enabled).sort(cmpAscii)) {
+      // A key that is not a valid skill name (e.g. "../../etc/passwd" in a hand-edited or
+      // untrusted .orca-skills.json) would otherwise be joined into paths by list/doctor and probe
+      // files outside the workspace (v1.0.0 review D8). Such keys are ignored.
+      if (!isValidSkillName(name)) continue;
+      const val = parsed.enabled[name];
+      if (!Array.isArray(val) || !val.every((x) => typeof x === 'string' && AGENT_ID_SET.has(x))) {
+        return {
+          ok: false,
+          error: makeError(
+            'INVALID_RECORD',
+            `Invalid agent list for "${name}" in ${recordPath}: expected array of ${ALL_AGENT_IDS.join(', ')}`,
+            { path: recordPath }
+          ),
+        };
+      }
+      const norm = normalizeAgents(val);
+      if (norm.length > 0) {
+        enabledObj[name] = norm;
+      }
+    }
+    return {
+      ok: true,
+      exists: true,
+      path: recordPath,
+      diskVersion: 2,
+      record: { version: RECORD_VERSION, enabled: enabledObj },
+    };
+  }
+
+  return {
+    ok: false,
+    error: makeError(
+      'INVALID_RECORD',
+      `Invalid schema in ${recordPath}: unsupported record version ${JSON.stringify(parsed.version)}`,
+      { path: recordPath }
+    ),
+  };
+}
+
+function writeRecord(workspace, enabledMap) {
+  const recordPath = getRecordPath(workspace);
+  const normalized = normalizeEnabledMap(enabledMap);
+  const record = { version: RECORD_VERSION, enabled: normalized };
+  writeFileAtomic(recordPath, JSON.stringify(record, null, 2) + '\n');
+  return { path: recordPath, exists: true, ...record };
+}
+
+// ---------------------------------------------------------------------------
+// Library metadata (<lib>/meta.json) & Tag validation
+// ---------------------------------------------------------------------------
+
+function getMetaPath(libraryRoot) {
+  return path.join(libraryRoot, META_FILENAME);
+}
+
+export function validateAndNormalizeTags(rawTags) {
+  const seen = new Set();
+  const normalized = [];
+
+  for (const raw of rawTags) {
+    if (typeof raw !== 'string') {
+      return { ok: false, error: makeError('INVALID_TAG', 'Tag must be a string') };
+    }
+    if (TAG_CONTROL_CHAR_RE.test(raw)) {
+      return {
+        ok: false,
+        error: makeError('INVALID_TAG', `Invalid tag ${JSON.stringify(raw)}: control characters and newlines are not allowed`),
+      };
+    }
+    if (raw.includes(',')) {
+      return {
+        ok: false,
+        error: makeError('INVALID_TAG', `Invalid tag "${raw}": commas are not allowed`),
+      };
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const codePointLen = Array.from(trimmed).length;
+    if (codePointLen > MAX_TAG_LENGTH) {
+      return {
+        ok: false,
+        error: makeError(
+          'INVALID_TAG',
+          `Invalid tag "${trimmed}": exceeds maximum length of ${MAX_TAG_LENGTH} characters (got ${codePointLen})`
+        ),
+      };
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      normalized.push(trimmed);
+      if (normalized.length > MAX_TAGS_PER_SKILL) {
+        return {
+          ok: false,
+          error: makeError('INVALID_TAG', `Too many tags: maximum is ${MAX_TAGS_PER_SKILL} per skill`),
+        };
+      }
+    }
+  }
+
+  return { ok: true, tags: normalized };
+}
+
+function validateSingleTag(raw) {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: makeError('INVALID_TAG', 'Tag must be a string') };
+  }
+  if (TAG_CONTROL_CHAR_RE.test(raw)) {
+    return {
+      ok: false,
+      error: makeError('INVALID_TAG', `Invalid tag ${JSON.stringify(raw)}: control characters and newlines are not allowed`),
+    };
+  }
+  if (raw.includes(',')) {
+    return {
+      ok: false,
+      error: makeError('INVALID_TAG', `Invalid tag "${raw}": commas are not allowed`),
+    };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return {
+      ok: false,
+      error: makeError('INVALID_TAG', 'Tag/category must not be empty'),
+    };
+  }
+  const codePointLen = Array.from(trimmed).length;
+  if (codePointLen > MAX_TAG_LENGTH) {
+    return {
+      ok: false,
+      error: makeError(
+        'INVALID_TAG',
+        `Invalid tag "${trimmed}": exceeds maximum length of ${MAX_TAG_LENGTH} characters (got ${codePointLen})`
+      ),
+    };
+  }
+  return { ok: true, tag: trimmed };
+}
+
+function readLibraryMeta(libraryRoot) {
+  const metaPath = getMetaPath(libraryRoot);
+  let raw;
+  try {
+    raw = fs.readFileSync(metaPath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: true, exists: false, path: metaPath, data: { version: META_VERSION, skills: createNameMap() } };
+    }
+    return {
+      ok: false,
+      error: makeError('IO_ERROR', `Failed to read ${metaPath}: ${err.message}`, { path: metaPath }),
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      ok: false,
+      error: makeError('INVALID_META', `Malformed JSON in ${metaPath}: ${err.message}`, { path: metaPath }),
+    };
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.version !== META_VERSION ||
+    (parsed.skills !== undefined && (typeof parsed.skills !== 'object' || parsed.skills === null || Array.isArray(parsed.skills))) ||
+    (parsed.globalCategories !== undefined &&
+      (!Array.isArray(parsed.globalCategories) || !parsed.globalCategories.every((x) => typeof x === 'string')))
+  ) {
+    return {
+      ok: false,
+      error: makeError(
+        'INVALID_META',
+        `Invalid schema in ${metaPath}: expected { "version": ${META_VERSION}, "skills": { ... }, "globalCategories"?: string[] }`,
+        { path: metaPath }
+      ),
+    };
+  }
+
+  // Copy into a prototype-less map; see createNameMap().
+  parsed.skills = Object.assign(createNameMap(), parsed.skills || {});
+  return { ok: true, exists: true, path: metaPath, data: parsed };
+}
+
+function writeLibraryMeta(libraryRoot, data) {
+  const metaPath = getMetaPath(libraryRoot);
+  fs.mkdirSync(libraryRoot, { recursive: true });
+  writeFileAtomic(metaPath, JSON.stringify(data, null, 2) + '\n');
+  return metaPath;
+}
+
+function getSkillTagsFromMeta(metaData, skillName) {
+  const entry = metaData && metaData.skills && metaData.skills[skillName];
+  if (!entry || typeof entry !== 'object' || !Array.isArray(entry.tags)) {
+    return [];
+  }
+  return entry.tags.filter((t) => typeof t === 'string');
+}
+
+function getGlobalCategoriesFromMeta(metaData) {
+  if (!metaData || !Array.isArray(metaData.globalCategories)) {
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const cat of metaData.globalCategories) {
+    if (typeof cat === 'string' && cat.length > 0 && !seen.has(cat)) {
+      seen.add(cat);
+      out.push(cat);
+    }
+  }
+  return out;
+}
+
+function isSkillGlobal(metaData, skillName) {
+  const globalCats = getGlobalCategoriesFromMeta(metaData);
+  if (globalCats.length === 0) return false;
+  const gcSet = new Set(globalCats);
+  const tags = getSkillTagsFromMeta(metaData, skillName);
+  return tags.some((t) => gcSet.has(t));
+}
+
+function countRegularFiles(dirPath) {
+  let count = 0;
+  function walk(curDir) {
+    let dirents;
+    try {
+      dirents = fs.readdirSync(curDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    // The dirent already knows its type: no stat per file (slow on Windows).
+    for (const d of dirents) {
+      if (d.isSymbolicLink()) continue;
+      if (d.isDirectory()) {
+        walk(path.join(curDir, d.name));
+      } else if (d.isFile()) {
+        count++;
+      }
+    }
+  }
+  walk(dirPath);
+  return count;
+}
+
+// ---------------------------------------------------------------------------
+// Workspace registry (<lib>/workspaces.json)
+// ---------------------------------------------------------------------------
+
+function getWorkspacesRegistryPath(libraryRoot) {
+  return path.join(libraryRoot, WORKSPACES_FILENAME);
+}
+
+/**
+ * Read `<lib>/workspaces.json`, skipping (and optionally pruning) paths that no longer exist.
+ */
+function readWorkspaceRegistry(libraryRoot, { pruneWrite = true } = {}) {
+  const regPath = getWorkspacesRegistryPath(libraryRoot);
+  let raw;
+  try {
+    raw = fs.readFileSync(regPath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: true, exists: false, path: regPath, workspaces: [], pruned: [] };
+    }
+    return {
+      ok: false,
+      error: makeError('IO_ERROR', `Failed to read ${regPath}: ${err.message}`, { path: regPath }),
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      ok: false,
+      error: makeError('INVALID_REGISTRY', `Malformed JSON in ${regPath}: ${err.message}`, { path: regPath }),
+    };
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.version !== WORKSPACES_VERSION ||
+    !Array.isArray(parsed.workspaces) ||
+    !parsed.workspaces.every((x) => typeof x === 'string')
+  ) {
+    return {
+      ok: false,
+      error: makeError(
+        'INVALID_REGISTRY',
+        `Invalid schema in ${regPath}: expected { "version": ${WORKSPACES_VERSION}, "workspaces": string[] }`,
+        { path: regPath }
+      ),
+    };
+  }
+
+  const kept = new Map();
+  const pruned = [];
+  let changed = false;
+
+  for (const p of parsed.workspaces) {
+    let real;
+    try {
+      const st = fs.statSync(p);
+      if (!st.isDirectory()) {
+        pruned.push(p);
+        changed = true;
+        continue;
+      }
+      real = realpathSyncNative(p);
+    } catch {
+      pruned.push(p);
+      changed = true;
+      continue;
+    }
+    const key = normalizePathForCompare(real);
+    if (real !== p || kept.has(key)) {
+      changed = true;
+    }
+    if (!kept.has(key)) {
+      kept.set(key, real);
+    }
+  }
+
+  const sorted = Array.from(kept.values()).sort(cmpAscii);
+  if (
+    !changed &&
+    (sorted.length !== parsed.workspaces.length || sorted.some((v, idx) => v !== parsed.workspaces[idx]))
+  ) {
+    changed = true;
+  }
+
+  if (changed && pruneWrite) {
+    try {
+      writeFileAtomic(regPath, JSON.stringify({ version: WORKSPACES_VERSION, workspaces: sorted }, null, 2) + '\n');
+    } catch {
+      // best-effort prune rewrite
+    }
+  }
+
+  return { ok: true, exists: true, path: regPath, workspaces: sorted, pruned };
+}
+
+function registerWorkspace(libraryRoot, workspace) {
+  const regPath = getWorkspacesRegistryPath(libraryRoot);
+  const realWs = canonicalPath(workspace);
+  const existing = readWorkspaceRegistry(libraryRoot, { pruneWrite: false });
+  if (!existing.ok) {
+    return existing;
+  }
+  const byKey = new Map();
+  for (const ws of existing.workspaces) {
+    byKey.set(normalizePathForCompare(ws), ws);
+  }
+  const realKey = normalizePathForCompare(realWs);
+  if (!byKey.has(realKey)) {
+    byKey.set(realKey, realWs);
+  }
+  const sorted = Array.from(byKey.values()).sort(cmpAscii);
+
+  const needsWrite =
+    !existing.exists ||
+    existing.pruned.length > 0 ||
+    sorted.length !== existing.workspaces.length ||
+    sorted.some((v, idx) => v !== existing.workspaces[idx]);
+
+  if (needsWrite) {
+    fs.mkdirSync(libraryRoot, { recursive: true });
+    writeFileAtomic(regPath, JSON.stringify({ version: WORKSPACES_VERSION, workspaces: sorted }, null, 2) + '\n');
+  }
+  return { ok: true, path: regPath, workspaces: sorted };
+}
+
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  const data = fs.readFileSync(filePath);
+  hash.update(data);
+  return hash.digest('hex');
+}
+
+function sha256String(str) {
+  return crypto.createHash('sha256').update(str, 'utf8').digest('hex');
+}
+
+function getTargetByDir(dir) {
+  return TARGETS.find((t) => t.dir === dir) || null;
+}
+
+// ---------------------------------------------------------------------------
+// Mirror directory helpers (hardlink/copy, ownership marker, safe swap/remove)
+// ---------------------------------------------------------------------------
+
+/**
+ * Recursively remove a real directory without ever following symlinks out of it.
+ */
+function safeRemoveDirectory(dirPath) {
+  const rootStat = fs.lstatSync(dirPath);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`Refusing safeRemoveDirectory on non-directory: ${dirPath}`);
+  }
+
+  function walkRemove(curDir) {
+    const entries = fs.readdirSync(curDir, { withFileTypes: true });
+    for (const d of entries) {
+      const childPath = path.join(curDir, d.name);
+      const lst = fs.lstatSync(childPath);
+      if (lst.isSymbolicLink()) {
+        unlinkSyncSafe(childPath);
+      } else if (lst.isDirectory()) {
+        walkRemove(childPath);
+        rmdirSyncSafe(childPath);
+      } else {
+        unlinkSyncSafe(childPath);
+      }
+    }
+  }
+
+  walkRemove(dirPath);
+  rmdirSyncSafe(dirPath);
+}
+
+/**
+ * Hard-link srcFile to dstFile; fall back to copy on EXDEV/EPERM/etc.
+ * Supports ORCA_SKILL_TEST_FORCE_EXDEV=1 for deterministic EXDEV fallback testing.
+ */
+function hardlinkOrCopy(srcFile, dstFile, mode) {
+  try {
+    if (process.env.ORCA_SKILL_TEST_FORCE_EXDEV === '1') {
+      const simErr = new Error('EXDEV: cross-device link not permitted (simulated)');
+      simErr.code = 'EXDEV';
+      throw simErr;
+    }
+    fs.linkSync(srcFile, dstFile);
+    return { hardlink: true };
+  } catch (err) {
+    if (
+      err &&
+      (err.code === 'EXDEV' ||
+        err.code === 'EPERM' ||
+        err.code === 'EACCES' ||
+        err.code === 'ENOTSUP' ||
+        err.code === 'EOPNOTSUPP' ||
+        err.code === 'EMLINK' ||
+        err.code === 'EROFS')
+    ) {
+      fs.copyFileSync(srcFile, dstFile);
+      try {
+        fs.chmodSync(dstFile, mode);
+      } catch {
+        // ignore chmod failures
+      }
+      return { hardlink: false };
+    }
+    throw err;
+  }
+}
+
+/**
+ * Files and folders that tools create by themselves inside a skill when they *run* it, never as
+ * part of what the skill ships: Python byte-code caches and OS folder metadata.
+ *
+ * Why this matters: in mirror mode (.agents/skills everywhere, and every target on Windows) a
+ * mirror holds real files, so running `python3 .agents/skills/foo/run.py` once drops a
+ * `__pycache__/` there. Without this list that folder counted as "mirror modified by user" and the
+ * skill could then never be disabled, resynced or removed. These entries are neither mirrored from
+ * the library nor counted when a mirror is checked; removing a mirror still deletes them because
+ * safeRemoveDirectory() deletes the whole folder. scripts/sync-*.mjs skip the same names.
+ */
+function isToolGeneratedEntry(name, isDirectory) {
+  if (isDirectory) return name === '__pycache__';
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith('.pyc') ||
+    lower.endsWith('.pyo') ||
+    lower === '.ds_store' ||
+    lower === 'thumbs.db' ||
+    lower === 'desktop.ini'
+  );
+}
+
+/**
+ * Scan a library skill directory for mirror creation or verification.
+ * Returns { dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mode, dev, ino }>, symlinks: Map<relPosix, linkTarget> }.
+ */
+function scanLibrarySkillTree(libSkillDir) {
+  const libReal = fs.realpathSync(libSkillDir);
+  const dirs = new Map();
+  const files = new Map();
+  const symlinks = new Map();
+
+  function walk(curDir, relPrefix) {
+    const dirents = fs.readdirSync(curDir, { withFileTypes: true });
+    dirents.sort((a, b) => cmpAscii(a.name, b.name));
+
+    for (const d of dirents) {
+      if (!relPrefix && d.name === MIRROR_MARKER_FILENAME) {
+        continue;
+      }
+      // Caches created by running the skill are never copied into mirrors (see isToolGeneratedEntry).
+      if (isToolGeneratedEntry(d.name, d.isDirectory())) {
+        continue;
+      }
+      const absPath = path.join(curDir, d.name);
+      const relPosix = relPrefix ? `${relPrefix}/${d.name}` : d.name;
+      const lst = fs.lstatSync(absPath);
+
+      if (lst.isSymbolicLink()) {
+        const rawTarget = fs.readlinkSync(absPath);
+        const lexicalTarget = canonicalPath(path.resolve(path.dirname(absPath), rawTarget));
+        if (!isPathInside(libReal, lexicalTarget)) {
+          throw new Error(`Library skill symlink "${relPosix}" escapes skill directory (${rawTarget})`);
+        }
+        let linkTarget = rawTarget;
+        try {
+          const realTarget = fs.realpathSync(absPath);
+          if (!isPathInside(libReal, realTarget)) {
+            throw new Error(`Library skill symlink "${relPosix}" resolves outside skill directory (${rawTarget})`);
+          }
+          if (path.isAbsolute(rawTarget)) {
+            linkTarget = toPosixPath(path.relative(path.dirname(absPath), realTarget));
+          }
+        } catch (err) {
+          if (err && err.message && err.message.includes('resolves outside')) {
+            throw err;
+          }
+          if (path.isAbsolute(rawTarget)) {
+            linkTarget = toPosixPath(path.relative(path.dirname(absPath), lexicalTarget));
+          }
+        }
+        symlinks.set(relPosix, linkTarget);
+        continue;
+      }
+
+      if (lst.isDirectory()) {
+        dirs.set(relPosix, lst.mode & 0o777);
+        walk(absPath, relPosix);
+        continue;
+      }
+
+      if (lst.isFile()) {
+        files.set(relPosix, {
+          absPath,
+          size: lst.size,
+          mode: lst.mode & 0o777,
+          dev: lst.dev,
+          ino: lst.ino,
+        });
+      }
+    }
+  }
+
+  walk(libReal, '');
+  return { libReal, dirs, files, symlinks };
+}
+
+function readMirrorMarker(mirrorDir) {
+  const markerPath = path.join(mirrorDir, MIRROR_MARKER_FILENAME);
+  let lst;
+  try {
+    lst = fs.lstatSync(markerPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { exists: false, valid: false };
+    }
+    return { exists: true, valid: false };
+  }
+  if (!lst.isFile() || lst.isSymbolicLink()) {
+    return { exists: true, valid: false };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+  } catch {
+    return { exists: true, valid: false };
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.managedBy !== 'orca-skill' ||
+    parsed.version !== MIRROR_MARKER_VERSION ||
+    typeof parsed.skill !== 'string' ||
+    typeof parsed.library !== 'string' ||
+    !parsed.files ||
+    typeof parsed.files !== 'object' ||
+    Array.isArray(parsed.files)
+  ) {
+    return { exists: true, valid: false };
+  }
+  return { exists: true, valid: true, marker: parsed };
+}
+
+function isMarkerAllHardlinked(marker) {
+  for (const entry of Object.values(marker.files)) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.symlink !== undefined) continue;
+    if (entry.hardlink !== true) return false;
+  }
+  return true;
+}
+
+/**
+ * Build a fresh mirror in a hidden temp sibling dir inside targetDirAbs, then
+ * atomically swap it into `<targetDirAbs>/<skillName>` and safely remove any old entry.
+ */
+function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
+  fs.mkdirSync(targetDirAbs, { recursive: true });
+  const destPath = path.join(targetDirAbs, skillName);
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tmpNew = path.join(targetDirAbs, `.${skillName}.orca-skill-tmp-${rand}`);
+  const tmpOld = path.join(targetDirAbs, `.${skillName}.orca-skill-old-${rand}`);
+
+  const tree = scanLibrarySkillTree(libSkillDir);
+  const markerFiles = {};
+  let allRegularHardlinked = true;
+
+  try {
+    fs.mkdirSync(tmpNew, { recursive: true });
+
+    // Create subdirectories first (sorted ensures parents before children)
+    for (const [relPosix, mode] of tree.dirs.entries()) {
+      const dstDir = path.join(tmpNew, ...relPosix.split('/'));
+      fs.mkdirSync(dstDir, { recursive: true, mode });
+    }
+
+    // Hardlink (or copy on EXDEV/EPERM) regular files
+    const sortedFileKeys = Array.from(tree.files.keys()).sort(cmpAscii);
+    for (const relPosix of sortedFileKeys) {
+      const meta = tree.files.get(relPosix);
+      const dstFile = path.join(tmpNew, ...relPosix.split('/'));
+      fs.mkdirSync(path.dirname(dstFile), { recursive: true });
+      const { hardlink } = hardlinkOrCopy(meta.absPath, dstFile, meta.mode);
+      if (!hardlink) allRegularHardlinked = false;
+      markerFiles[relPosix] = {
+        size: meta.size,
+        sha256: sha256File(meta.absPath),
+        hardlink,
+      };
+    }
+
+    // Reproduce internal relative symlinks (on Windows without symlink privilege, fall back cleanly)
+    const sortedSymlinkKeys = Array.from(tree.symlinks.keys()).sort(cmpAscii);
+    for (const relPosix of sortedSymlinkKeys) {
+      const linkTarget = tree.symlinks.get(relPosix);
+      const dstLink = path.join(tmpNew, ...relPosix.split('/'));
+      fs.mkdirSync(path.dirname(dstLink), { recursive: true });
+      try {
+        fs.symlinkSync(linkTarget, dstLink);
+        markerFiles[relPosix] = {
+          size: Buffer.byteLength(linkTarget, 'utf8'),
+          sha256: sha256String(linkTarget),
+          hardlink: false,
+          symlink: linkTarget,
+        };
+      } catch (symErr) {
+        if (!IS_WINDOWS || !symErr || (symErr.code !== 'EPERM' && symErr.code !== 'EACCES')) {
+          throw symErr;
+        }
+        const srcLinkPath = path.join(tree.libReal, ...relPosix.split('/'));
+        const resolvedTarget = path.resolve(path.dirname(srcLinkPath), linkTarget);
+        const targetStat = fs.statSync(resolvedTarget);
+        if (targetStat.isDirectory()) {
+          fs.symlinkSync(resolvedTarget, dstLink, 'junction');
+          markerFiles[relPosix] = {
+            size: Buffer.byteLength(linkTarget, 'utf8'),
+            sha256: sha256String(linkTarget),
+            hardlink: false,
+            symlink: linkTarget,
+          };
+        } else {
+          const { hardlink } = hardlinkOrCopy(resolvedTarget, dstLink, targetStat.mode & 0o777);
+          if (!hardlink) allRegularHardlinked = false;
+          markerFiles[relPosix] = {
+            size: targetStat.size,
+            sha256: sha256File(resolvedTarget),
+            hardlink,
+          };
+        }
+      }
+    }
+
+    // Sort keys deterministically in marker
+    const sortedMarkerFiles = {};
+    for (const k of Object.keys(markerFiles).sort(cmpAscii)) {
+      sortedMarkerFiles[k] = markerFiles[k];
+    }
+
+    const marker = {
+      managedBy: 'orca-skill',
+      version: MIRROR_MARKER_VERSION,
+      skill: skillName,
+      library: tree.libReal,
+      files: sortedMarkerFiles,
+    };
+    writeFileAtomic(
+      path.join(tmpNew, MIRROR_MARKER_FILENAME),
+      JSON.stringify(marker, null, 2) + '\n'
+    );
+
+    // Swap into place
+    let hadExisting = false;
+    try {
+      fs.lstatSync(destPath);
+      hadExisting = true;
+    } catch {
+      hadExisting = false;
+    }
+
+    if (!hadExisting) {
+      renameSyncSafe(tmpNew, destPath);
+    } else {
+      renameSyncSafe(destPath, tmpOld);
+      try {
+        renameSyncSafe(tmpNew, destPath);
+      } catch (swapErr) {
+        try {
+          if (!fs.existsSync(destPath)) {
+            renameSyncSafe(tmpOld, destPath);
+          }
+        } catch {
+          // ignore rollback error
+        }
+        throw swapErr;
+      }
+
+      // Safely remove old entry (either legacy symlink or old mirror directory)
+      try {
+        const oldStat = fs.lstatSync(tmpOld);
+        if (oldStat.isSymbolicLink() || !oldStat.isDirectory()) {
+          unlinkSyncSafe(tmpOld);
+        } else {
+          safeRemoveDirectory(tmpOld);
+        }
+      } catch {
+        // best-effort cleanup of swapped-out temp dir
+      }
+    }
+  } catch (err) {
+    try {
+      const st = fs.lstatSync(tmpNew);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        safeRemoveDirectory(tmpNew);
+      } else {
+        unlinkSyncSafe(tmpNew);
+      }
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+
+  return {
+    status: 'linked',
+    owned: true,
+    mode: 'mirror',
+    hardlinked: allRegularHardlinked,
+    path: destPath,
+    target: tree.libReal,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Symlink & Mirror inspection / ownership checks
+// ---------------------------------------------------------------------------
+
+function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
+  const linkPath = path.join(workspace, targetDir, skillName);
+  if (knownMissing(linkPath)) {
+    return { status: 'missing', owned: false, mode: 'symlink', path: linkPath };
+  }
+  const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, skillName));
+  let lstat;
+  try {
+    lstat = fs.lstatSync(linkPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { status: 'missing', owned: false, mode: 'symlink', path: linkPath };
+    }
+    if (err && err.code === 'ENOTDIR') {
+      return {
+        status: 'conflict',
+        owned: false,
+        mode: 'symlink',
+        path: linkPath,
+        detail: 'parent path component is not a directory',
+      };
+    }
+    throw err;
+  }
+
+  if (!lstat.isSymbolicLink()) {
+    const kind = lstat.isDirectory() ? 'existing directory' : lstat.isFile() ? 'existing file' : 'existing non-symlink entry';
+    return { status: 'conflict', owned: false, mode: 'symlink', path: linkPath, detail: kind };
+  }
+
+  const rawTarget = fs.readlinkSync(linkPath);
+  const resolvedLexical = canonicalPath(path.resolve(path.dirname(linkPath), rawTarget));
+
+  // Try resolving the symlink target on disk
+  let targetStat;
+  try {
+    targetStat = fs.statSync(linkPath);
+  } catch {
+    // Dangling / broken symlink (ENOENT or ELOOP)
+    if (pathsEqual(resolvedLexical, expectedTarget)) {
+      return {
+        status: 'broken',
+        owned: true,
+        mode: 'symlink',
+        path: linkPath,
+        target: rawTarget,
+        detail: 'dangling symlink to library skill',
+      };
+    }
+    return {
+      status: 'conflict',
+      owned: false,
+      mode: 'symlink',
+      path: linkPath,
+      target: rawTarget,
+      detail: 'foreign broken symlink',
+    };
+  }
+
+  let realTarget;
+  try {
+    realTarget = realpathSyncNative(linkPath);
+  } catch {
+    realTarget = resolvedLexical;
+  }
+
+  if (pathsEqual(realTarget, expectedTarget)) {
+    if (!targetStat.isDirectory()) {
+      return {
+        status: 'broken',
+        owned: true,
+        mode: 'symlink',
+        path: linkPath,
+        target: rawTarget,
+        detail: 'library skill target is not a directory',
+      };
+    }
+    // Check SKILL.md exists inside target
+    const mdPath = path.join(realTarget, SKILL_FILENAME);
+    try {
+      if (!fs.statSync(mdPath).isFile()) {
+        return {
+          status: 'broken',
+          owned: true,
+          mode: 'symlink',
+          path: linkPath,
+          target: rawTarget,
+          detail: 'library skill missing SKILL.md',
+        };
+      }
+    } catch {
+      return {
+        status: 'broken',
+        owned: true,
+        mode: 'symlink',
+        path: linkPath,
+        target: rawTarget,
+        detail: 'library skill missing SKILL.md',
+      };
+    }
+    return { status: 'linked', owned: true, mode: 'symlink', path: linkPath, target: rawTarget };
+  }
+
+  return {
+    status: 'conflict',
+    owned: false,
+    mode: 'symlink',
+    path: linkPath,
+    target: rawTarget,
+    detail: 'foreign symlink',
+  };
+}
+
+function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
+  const linkPath = path.join(workspace, targetDir, skillName);
+  if (knownMissing(linkPath)) {
+    return { status: 'missing', owned: false, mode: 'mirror', path: linkPath };
+  }
+  const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, skillName));
+  let lstat;
+  try {
+    lstat = fs.lstatSync(linkPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { status: 'missing', owned: false, mode: 'mirror', path: linkPath };
+    }
+    if (err && err.code === 'ENOTDIR') {
+      return {
+        status: 'conflict',
+        owned: false,
+        mode: 'mirror',
+        path: linkPath,
+        detail: 'parent path component is not a directory',
+      };
+    }
+    throw err;
+  }
+
+  // Legacy symlink migration or foreign symlink detection
+  if (lstat.isSymbolicLink()) {
+    const rawTarget = fs.readlinkSync(linkPath);
+    const resolvedLexical = canonicalPath(path.resolve(path.dirname(linkPath), rawTarget));
+    let isDangling = false;
+    let realTarget = resolvedLexical;
+    try {
+      fs.statSync(linkPath);
+      realTarget = realpathSyncNative(linkPath);
+    } catch {
+      isDangling = true;
+    }
+
+    const targetToCheck = isDangling ? resolvedLexical : realTarget;
+    if (pathsEqual(targetToCheck, expectedTarget)) {
+      return {
+        status: 'broken',
+        owned: true,
+        legacySymlink: true,
+        mode: 'mirror',
+        path: linkPath,
+        target: rawTarget,
+        detail: isDangling ? 'dangling legacy symlink to library skill' : 'legacy symlink, needs mirror',
+      };
+    }
+    return {
+      status: 'conflict',
+      owned: false,
+      mode: 'mirror',
+      path: linkPath,
+      target: rawTarget,
+      detail: isDangling ? 'foreign broken symlink' : 'foreign symlink',
+    };
+  }
+
+  if (!lstat.isDirectory()) {
+    const kind = lstat.isFile() ? 'existing file' : 'existing non-directory entry';
+    return { status: 'conflict', owned: false, mode: 'mirror', path: linkPath, detail: kind };
+  }
+
+  // Real directory: check ownership marker
+  const markerRes = readMirrorMarker(linkPath);
+  if (!markerRes.valid) {
+    return {
+      status: 'conflict',
+      owned: false,
+      mode: 'mirror',
+      path: linkPath,
+      detail: markerRes.exists ? 'invalid ownership marker' : 'existing directory',
+    };
+  }
+
+  const marker = markerRes.marker;
+  if (marker.skill !== skillName || !pathsEqual(canonicalPath(marker.library), expectedTarget)) {
+    return {
+      status: 'conflict',
+      owned: false,
+      mode: 'mirror',
+      path: linkPath,
+      detail: 'marker belongs to different skill or library',
+    };
+  }
+
+  const hardlinked = isMarkerAllHardlinked(marker);
+
+  // Inspect library skill tree if present
+  const libValid = hasValidSkillInLibrary(libraryRoot, skillName);
+  let libTree = null;
+  if (libValid) {
+    try {
+      libTree = scanLibrarySkillTree(expectedTarget);
+    } catch {
+      libTree = null;
+    }
+  }
+
+  // Precompute ancestor directories of marker.files keys
+  const markerAncestors = new Set();
+  for (const rel of Object.keys(marker.files)) {
+    const parts = rel.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      markerAncestors.add(parts.slice(0, i).join('/'));
+    }
+  }
+
+  // Walk mirror directory without following symlinks
+  const mirrorDirs = new Set();
+  const mirrorFiles = new Map(); // relPosix -> { absPath, size, dev, ino, sha256 }
+  const mirrorSymlinks = new Map(); // relPosix -> rawTarget
+  let userModified = false;
+
+  function walkMirror(curDir, relPrefix) {
+    const dirents = fs.readdirSync(curDir, { withFileTypes: true });
+    for (const d of dirents) {
+      if (!relPrefix && d.name === MIRROR_MARKER_FILENAME) {
+        continue;
+      }
+      // `__pycache__` etc. appear when an agent runs the skill's scripts from the mirror. They are
+      // not user edits, so they must not block disable/resync/remove (see isToolGeneratedEntry).
+      if (isToolGeneratedEntry(d.name, d.isDirectory())) {
+        continue;
+      }
+      const absPath = path.join(curDir, d.name);
+      const relPosix = relPrefix ? `${relPrefix}/${d.name}` : d.name;
+      const lst = fs.lstatSync(absPath);
+
+      if (lst.isSymbolicLink()) {
+        const rawTarget = fs.readlinkSync(absPath);
+        mirrorSymlinks.set(relPosix, rawTarget);
+        const rec = marker.files[relPosix];
+        if (!rec || rec.symlink === undefined || rec.symlink !== rawTarget) {
+          userModified = true;
+        }
+        continue;
+      }
+
+      if (lst.isDirectory()) {
+        mirrorDirs.add(relPosix);
+        walkMirror(absPath, relPosix);
+        const inLibDirs = libTree ? libTree.dirs.has(relPosix) : false;
+        if (!inLibDirs && !markerAncestors.has(relPosix)) {
+          userModified = true;
+        }
+        continue;
+      }
+
+      if (lst.isFile()) {
+        const mSha = sha256File(absPath);
+        mirrorFiles.set(relPosix, {
+          absPath,
+          size: lst.size,
+          dev: lst.dev,
+          ino: lst.ino,
+          sha256: mSha,
+        });
+        const rec = marker.files[relPosix];
+        if (!rec || rec.symlink !== undefined) {
+          userModified = true;
+          continue;
+        }
+        const matchesRecordedHash = lst.size === rec.size && mSha === rec.sha256;
+        const libFile = libTree ? libTree.files.get(relPosix) : null;
+        const stillHardlinkedToLib =
+          rec.hardlink === true &&
+          libFile != null &&
+          lst.ino !== 0 &&
+          libFile.dev === lst.dev &&
+          libFile.ino === lst.ino;
+        // A hard-linked mirror file shares its content with the library file it was linked from.
+        // If that library file was edited in place (editor save, `>>`, or a save through
+        // .claude/skills/<name>) the mirror's bytes change too, so the hash in the marker goes
+        // stale. That was harmless while the inode still matched the library, but as soon as the
+        // library copy was replaced (import/install --replace, trash restore --replace, the sync
+        // scripts) the inode no longer matched and the mirror looked "modified by user" forever:
+        // it could not be resynced, disabled or removed.
+        //
+        // If the file still has another hard link (nlink > 1), the same bytes live on somewhere
+        // else (the old library copy now in .trash/, or another workspace's mirror), so replacing
+        // or deleting this mirror loses nothing. Only a hard link that is now the *last* copy of
+        // edited bytes is treated as a user edit and protected.
+        const editedButStillShared =
+          rec.hardlink === true && lst.ino !== 0 && typeof lst.nlink === 'number' && lst.nlink > 1;
+        if (!matchesRecordedHash && !stillHardlinkedToLib && !editedButStillShared) {
+          userModified = true;
+        }
+        continue;
+      }
+
+      // Unexpected special file inside mirror
+      userModified = true;
+    }
+  }
+
+  walkMirror(linkPath, '');
+
+  if (userModified) {
+    return {
+      status: 'conflict',
+      owned: false,
+      userModified: true,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: 'mirror modified by user',
+    };
+  }
+
+  if (!libValid || !libTree) {
+    return {
+      status: 'broken',
+      owned: true,
+      userModified: false,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: 'library skill missing',
+    };
+  }
+
+  // Compare mirror against current library skill tree
+  let missingFiles = false;
+  let outOfDate = false;
+
+  for (const relPosix of libTree.files.keys()) {
+    if (!mirrorFiles.has(relPosix)) {
+      missingFiles = true;
+      break;
+    }
+  }
+  if (!missingFiles) {
+    for (const relPosix of libTree.symlinks.keys()) {
+      if (!mirrorSymlinks.has(relPosix)) {
+        missingFiles = true;
+        break;
+      }
+    }
+  }
+  if (!missingFiles) {
+    for (const relPosix of libTree.dirs.keys()) {
+      if (!mirrorDirs.has(relPosix)) {
+        missingFiles = true;
+        break;
+      }
+    }
+  }
+
+  // Check for stale files removed from library
+  for (const relPosix of mirrorFiles.keys()) {
+    if (!libTree.files.has(relPosix)) {
+      outOfDate = true;
+      break;
+    }
+  }
+  if (!outOfDate) {
+    for (const relPosix of mirrorSymlinks.keys()) {
+      if (!libTree.symlinks.has(relPosix)) {
+        outOfDate = true;
+        break;
+      }
+    }
+  }
+  if (!outOfDate) {
+    for (const relPosix of mirrorDirs.keys()) {
+      if (!libTree.dirs.has(relPosix)) {
+        outOfDate = true;
+        break;
+      }
+    }
+  }
+
+  // Check file identity (same inode for hardlink; same sha256 for copy)
+  if (!missingFiles && !outOfDate) {
+    for (const [relPosix, lFile] of libTree.files.entries()) {
+      const mFile = mirrorFiles.get(relPosix);
+      const rec = marker.files[relPosix];
+      if (!mFile || !rec) {
+        missingFiles = true;
+        break;
+      }
+      if (rec.hardlink === true) {
+        const sameInode = mFile.ino !== 0 && mFile.dev === lFile.dev && mFile.ino === lFile.ino;
+        if (!sameInode && (mFile.ino !== 0 || mFile.size !== lFile.size || mFile.sha256 !== sha256File(lFile.absPath))) {
+          outOfDate = true;
+          break;
+        }
+      } else {
+        if (mFile.size !== lFile.size || mFile.sha256 !== sha256File(lFile.absPath)) {
+          outOfDate = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!missingFiles && !outOfDate) {
+    for (const [relPosix, libLinkTarget] of libTree.symlinks.entries()) {
+      if (mirrorSymlinks.get(relPosix) !== libLinkTarget) {
+        outOfDate = true;
+        break;
+      }
+    }
+  }
+
+  if (missingFiles) {
+    return {
+      status: 'broken',
+      owned: true,
+      userModified: false,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: 'mirror missing files',
+    };
+  }
+
+  if (outOfDate) {
+    return {
+      status: 'broken',
+      owned: true,
+      userModified: false,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: 'mirror out of date',
+    };
+  }
+
+  return {
+    status: 'linked',
+    owned: true,
+    userModified: false,
+    mode: 'mirror',
+    hardlinked,
+    path: linkPath,
+    target: expectedTarget,
+  };
+}
+
+/**
+ * Inspect a single target entry for a given skill name.
+ * `targetOrDir` may be a TARGETS entry or its `dir` string.
+ */
+/**
+ * When two target folders are the same physical folder (for example `.agents/skills` is a
+ * symlink to `.claude/skills`, a common way to share skills between Codex and Claude), only one
+ * of them may manage entries. Otherwise enabling for Claude alone created `.claude/skills/<name>`
+ * and the next step, "remove it from `.agents/skills` because Codex is not selected", deleted the
+ * very same entry while reporting success (v1.0.0 review A#3).
+ *
+ * Returns the primary target folder that `dir` is an alias of, or null. In a group of folders
+ * that resolve to the same real path, the primary is the one that is a real directory (not a
+ * symlink); if every member is a symlink, the first one in TARGETS order. `baseDir` is the
+ * workspace, or the home folder for the global targets (they use the same relative folders).
+ */
+function findTargetDirAlias(baseDir, dir) {
+  const real = realpathOrNull(path.join(baseDir, dir));
+  if (real === null) return null;
+  const group = [];
+  for (const t of TARGETS) {
+    if (group.some((g) => g.dir === t.dir)) continue;
+    const otherReal = t.dir === dir ? real : realpathOrNull(path.join(baseDir, t.dir));
+    if (otherReal !== null && pathsEqual(otherReal, real)) {
+      group.push({ dir: t.dir, isSymlink: isSymlinkPath(path.join(baseDir, t.dir)) });
+    }
+  }
+  if (group.length < 2) return null;
+  const primary = group.find((g) => !g.isSymlink) || group[0];
+  return primary.dir === dir ? null : primary.dir;
+}
+
+function realpathOrNull(p) {
+  try {
+    return canonicalPath(fs.realpathSync(p));
+  } catch {
+    return null;
+  }
+}
+
+function isSymlinkPath(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function inspectLink(workspace, libraryRoot, targetOrDir, skillName) {
+  const target = typeof targetOrDir === 'string' ? getTargetByDir(targetOrDir) : targetOrDir;
+  const mode = target ? target.mode : 'symlink';
+  const dir = target ? target.dir : targetOrDir;
+  // An aliased folder reports what its primary folder holds, and is never owned, so no command
+  // creates, migrates or removes anything through it (see findTargetDirAlias).
+  const primaryDir = findTargetDirAlias(workspace, dir);
+  if (primaryDir !== null) {
+    const primaryInfo = inspectLink(workspace, libraryRoot, primaryDir, skillName);
+    return {
+      status: primaryInfo.status === 'linked' ? 'linked' : primaryInfo.status === 'missing' ? 'missing' : 'conflict',
+      owned: false,
+      alias: true,
+      mode,
+      path: path.join(workspace, dir, skillName),
+      target: primaryInfo.target,
+      detail: `shared folder: ${dir} is the same folder as ${primaryDir}`,
+    };
+  }
+  if (mode === 'mirror') {
+    return inspectMirrorLink(workspace, libraryRoot, dir, skillName);
+  }
+  return inspectSymlinkLink(workspace, libraryRoot, dir, skillName);
+}
+
+/**
+ * Determine whether an arbitrary symlink at `entryPath` points inside `<lib>/skills/`.
+ */
+function isSymlinkIntoLibrary(entryPath, libraryRoot) {
+  let lstat;
+  try {
+    lstat = fs.lstatSync(entryPath);
+  } catch {
+    return { isLibraryLink: false };
+  }
+  if (!lstat.isSymbolicLink()) {
+    return { isLibraryLink: false };
+  }
+  const rawTarget = fs.readlinkSync(entryPath);
+  const libSkillsDir = canonicalPath(getLibrarySkillsDir(libraryRoot));
+  const resolvedLexical = canonicalPath(path.resolve(path.dirname(entryPath), rawTarget));
+
+  let broken = false;
+  let realTarget = resolvedLexical;
+  try {
+    fs.statSync(entryPath);
+    realTarget = realpathSyncNative(entryPath);
+  } catch {
+    broken = true;
+  }
+
+  const targetToCheck = broken ? resolvedLexical : realTarget;
+  if (isPathInside(libSkillsDir, targetToCheck) && !pathsEqual(libSkillsDir, targetToCheck)) {
+    return { isLibraryLink: true, broken, target: rawTarget, resolvedTarget: targetToCheck };
+  }
+  return { isLibraryLink: false, broken, target: rawTarget };
+}
+
+/**
+ * Determine whether an arbitrary entry in a target folder is managed by orca-skill
+ * for the given libraryRoot (either a symlink into `<lib>/skills/` or a mirror
+ * directory carrying our ownership marker pointing into `<lib>/skills/`).
+ */
+function inspectManagedTargetEntry(workspace, libraryRoot, target, entryName) {
+  const entryPath = path.join(workspace, target.dir, entryName);
+  // Entries seen through an aliased folder belong to its primary folder; never touch them here.
+  if (findTargetDirAlias(workspace, target.dir) !== null) {
+    return { managed: false, path: entryPath, alias: true };
+  }
+  const symCheck = isSymlinkIntoLibrary(entryPath, libraryRoot);
+  if (symCheck.isLibraryLink) {
+    return {
+      managed: true,
+      isMirror: false,
+      legacySymlink: target.mode === 'mirror',
+      broken: symCheck.broken || target.mode === 'mirror',
+      userModified: false,
+      mode: target.mode,
+      path: entryPath,
+    };
+  }
+
+  if (target.mode !== 'mirror') {
+    return { managed: false };
+  }
+
+  let lst;
+  try {
+    lst = fs.lstatSync(entryPath);
+  } catch {
+    return { managed: false };
+  }
+  if (!lst.isDirectory() || lst.isSymbolicLink()) {
+    return { managed: false };
+  }
+
+  const markerRes = readMirrorMarker(entryPath);
+  if (!markerRes.valid) {
+    return { managed: false };
+  }
+
+  const libSkillsDir = canonicalPath(getLibrarySkillsDir(libraryRoot));
+  const markerLibCanonical = canonicalPath(markerRes.marker.library);
+  if (
+    markerRes.marker.skill !== entryName ||
+    !isPathInside(libSkillsDir, markerLibCanonical) ||
+    pathsEqual(libSkillsDir, markerLibCanonical)
+  ) {
+    return { managed: false };
+  }
+
+  // Run full mirror inspection under marker's skill name to check user modifications / broken state
+  const info = inspectMirrorLink(workspace, libraryRoot, target.dir, entryName);
+  return {
+    managed: true,
+    isMirror: true,
+    legacySymlink: false,
+    broken: info.status === 'broken',
+    userModified: Boolean(info.userModified),
+    hardlinked: info.hardlinked,
+    detail: info.detail,
+    mode: 'mirror',
+    path: entryPath,
+  };
+}
+
+function inspectGlobalLink(homeDir, libraryRoot, gTarget, skillName) {
+  if (gTarget.mode === 'mirror') {
+    return inspectMirrorLink(homeDir, libraryRoot, gTarget.relDir, skillName);
+  }
+  return inspectSymlinkLink(homeDir, libraryRoot, gTarget.relDir, skillName);
+}
+
+/**
+ * Safely remove an entry previously verified as owned & unmodified.
+ */
+function removeManagedEntry(entryPath, { isMirror, legacySymlink }) {
+  const lst = fs.lstatSync(entryPath);
+  if (isMirror && !legacySymlink) {
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      throw new Error('mirror target changed to non-directory');
+    }
+    safeRemoveDirectory(entryPath);
+  } else {
+    if (!lst.isSymbolicLink()) {
+      throw new Error('target changed to non-symlink');
+    }
+    unlinkSyncSafe(entryPath);
+  }
+}
+
+/**
+ * Synchronize global skills in the 3 global user-level directories and clean up
+ * project-level enablement of now-global skills in registered workspaces.
+ */
+function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = [] } = {}) {
+  const globalCategories = getGlobalCategoriesFromMeta(metaData);
+  const libSkills = readLibrarySkills(libraryRoot);
+  const desiredNames = Array.from(libSkills.keys())
+    .filter((name) => isSkillGlobal(metaData, name))
+    .sort(cmpAscii);
+  const desiredSet = new Set(desiredNames);
+
+  const linked = [];
+  const removed = [];
+  const conflicts = [];
+  const workspacesCleaned = [];
+  const errors = [];
+
+  // 1. Ensure links/mirrors in the 3 global dirs for every desired global skill
+  for (const name of desiredNames) {
+    const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, name));
+    for (const gTarget of GLOBAL_TARGETS) {
+      const targetDirAbs = path.join(homeDir, gTarget.relDir);
+      const info = inspectGlobalLink(homeDir, libraryRoot, gTarget, name);
+
+      if (info.status === 'linked') {
+        continue;
+      }
+
+      if (info.status === 'missing') {
+        try {
+          if (gTarget.mode === 'mirror') {
+            const created = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+            linked.push({
+              name,
+              dir: gTarget.key,
+              mode: 'mirror',
+              hardlinked: created.hardlinked,
+              path: created.path,
+            });
+          } else {
+            fs.mkdirSync(targetDirAbs, { recursive: true });
+            fs.symlinkSync(expectedTarget, info.path, 'dir');
+            linked.push({
+              name,
+              dir: gTarget.key,
+              mode: 'symlink',
+              path: info.path,
+            });
+          }
+        } catch (err) {
+          const isConflict = err && (err.code === 'EEXIST' || err.code === 'ENOTDIR');
+          if (isConflict) {
+            conflicts.push({ name, dir: gTarget.key, path: info.path, detail: err.message });
+            errors.push(
+              makeError('LINK_CONFLICT', `Global conflict for "${name}" at ${info.path}: ${err.message}`, {
+                name,
+                path: info.path,
+              })
+            );
+          } else {
+            errors.push(
+              makeError('IO_ERROR', `Failed to link global skill "${name}" at ${info.path}: ${err.message}`, {
+                name,
+                path: info.path,
+              })
+            );
+          }
+        }
+        continue;
+      }
+
+      if (info.status === 'broken' && info.owned && !info.userModified) {
+        try {
+          if (gTarget.mode === 'mirror') {
+            const synced = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+            linked.push({
+              name,
+              dir: gTarget.key,
+              mode: 'mirror',
+              hardlinked: synced.hardlinked,
+              path: synced.path,
+            });
+          } else {
+            fs.unlinkSync(info.path);
+            fs.symlinkSync(expectedTarget, info.path, 'dir');
+            linked.push({
+              name,
+              dir: gTarget.key,
+              mode: 'symlink',
+              path: info.path,
+            });
+          }
+        } catch (err) {
+          errors.push(
+            makeError('IO_ERROR', `Failed to repair global ${gTarget.mode} for "${name}" at ${info.path}: ${err.message}`, {
+              name,
+              path: info.path,
+            })
+          );
+        }
+        continue;
+      }
+
+      // Foreign entry or user-modified mirror: NEVER touch, report conflict
+      conflicts.push({ name, dir: gTarget.key, path: info.path, detail: info.detail || info.status });
+      errors.push(
+        makeError(
+          'LINK_CONFLICT',
+          `Global conflict for "${name}" at ${info.path} (${info.detail || info.status}); left untouched`,
+          { name, path: info.path }
+        )
+      );
+    }
+  }
+
+  // 2. Remove OUR OWN global entries that are no longer desired (never touch foreign entries!)
+  for (const gTarget of GLOBAL_TARGETS) {
+    const dirPath = path.join(homeDir, gTarget.relDir);
+    let dirents;
+    try {
+      dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    dirents.sort((a, b) => cmpAscii(a.name, b.name));
+
+    for (const d of dirents) {
+      if (d.name.startsWith('.')) continue;
+      if (desiredSet.has(d.name)) continue;
+
+      const check = inspectManagedTargetEntry(
+        homeDir,
+        libraryRoot,
+        { dir: gTarget.relDir, mode: gTarget.mode },
+        d.name
+      );
+      if (!check.managed) continue;
+
+      if (check.userModified) {
+        conflicts.push({
+          name: d.name,
+          dir: gTarget.key,
+          path: check.path,
+          detail: check.detail || 'mirror modified by user',
+        });
+        errors.push(
+          makeError(
+            'LINK_CONFLICT',
+            `Left user-modified global mirror untouched at ${check.path} (${check.detail || 'mirror modified by user'})`,
+            { name: d.name, path: check.path }
+          )
+        );
+        continue;
+      }
+
+      try {
+        removeManagedEntry(check.path, { isMirror: check.isMirror, legacySymlink: check.legacySymlink });
+        removed.push({
+          name: d.name,
+          dir: gTarget.key,
+          mode: gTarget.mode,
+          path: check.path,
+        });
+      } catch (err) {
+        errors.push(
+          makeError('IO_ERROR', `Failed to remove global managed entry ${check.path}: ${err.message}`, {
+            name: d.name,
+            path: check.path,
+          })
+        );
+      }
+    }
+  }
+
+  // 3. Clean up project-level enablement of now-global skills in registered workspaces.
+  //
+  // Only skills whose global entries are really in place in *every* global folder are cleaned.
+  // A global folder can already hold a foreign entry with the same name (for example the user's
+  // own ~/.claude/skills/<name>); step 1 then reports a conflict and leaves it alone. Cleaning the
+  // workspace anyway removed the library version there while nothing global replaced it, and the
+  // skill could not be re-enabled per workspace either (SKILL_IS_GLOBAL) (v1.0.0 review A#5).
+  const fullyGlobal = desiredNames.filter((name) =>
+    GLOBAL_TARGETS.every((gTarget) => inspectGlobalLink(homeDir, libraryRoot, gTarget, name).status === 'linked')
+  );
+  const homeReal = realpathOrNull(homeDir);
+  if (fullyGlobal.length > 0) {
+    const regRes = readWorkspaceRegistry(libraryRoot, { pruneWrite: true });
+    if (!regRes.ok) {
+      errors.push(regRes.error);
+    } else {
+      const wsSet = new Set(regRes.workspaces);
+      for (const extraWs of extraWorkspaces) {
+        if (!extraWs) continue;
+        try {
+          if (fs.statSync(extraWs).isDirectory()) {
+            wsSet.add(fs.realpathSync(extraWs));
+          }
+        } catch {
+          // ignore non-existent extra workspace
+        }
+      }
+      const workspacesToCheck = Array.from(wsSet).sort(cmpAscii);
+
+      for (const wsPath of workspacesToCheck) {
+        let wsIsDir = false;
+        try {
+          wsIsDir = fs.statSync(wsPath).isDirectory();
+        } catch {
+          wsIsDir = false;
+        }
+        if (!wsIsDir) continue;
+        // A workspace opened at the home folder has the global folders as its own target
+        // folders; "cleaning" it would delete the global entries just created.
+        if (homeReal !== null && pathsEqual(canonicalPath(wsPath), homeReal)) continue;
+
+        const wsRec = readRecord(wsPath);
+        if (!wsRec.ok) {
+          errors.push(wsRec.error);
+          continue;
+        }
+
+        const nextEnabled = cloneEnabledMap(wsRec.record.enabled);
+        const cleanedSkills = [];
+        let recordChanged = false;
+        let linksRemoved = false;
+
+        for (const skillName of fullyGlobal) {
+          const inRecord = Object.prototype.hasOwnProperty.call(nextEnabled, skillName);
+          let removedAnyLink = false;
+
+          for (const target of TARGETS) {
+            const info = inspectLink(wsPath, libraryRoot, target, skillName);
+            if (info.status === 'missing') continue;
+
+            if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
+              try {
+                removeManagedEntry(info.path, {
+                  isMirror: target.mode === 'mirror',
+                  legacySymlink: Boolean(info.legacySymlink),
+                });
+                removedAnyLink = true;
+                linksRemoved = true;
+              } catch (err) {
+                errors.push(
+                  makeError('IO_ERROR', `Failed to remove project link ${info.path}: ${err.message}`, {
+                    name: skillName,
+                    path: info.path,
+                  })
+                );
+              }
+            } else if (info.userModified) {
+              errors.push(
+                makeError(
+                  'LINK_CONFLICT',
+                  `Left user-modified project mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
+                  { name: skillName, path: info.path }
+                )
+              );
+            }
+          }
+
+          if (inRecord) {
+            delete nextEnabled[skillName];
+            recordChanged = true;
+          }
+
+          if (inRecord || removedAnyLink) {
+            cleanedSkills.push(skillName);
+          }
+        }
+
+        if (cleanedSkills.length > 0) {
+          if (recordChanged || wsRec.exists) {
+            try {
+              writeRecord(wsPath, nextEnabled);
+            } catch (err) {
+              errors.push(makeError('IO_ERROR', `Failed to write ${wsRec.path}: ${err.message}`, { path: wsRec.path }));
+            }
+          }
+          if (linksRemoved || recordChanged) {
+            try {
+              updateGitExclude(wsPath, libraryRoot);
+            } catch (err) {
+              errors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude in ${wsPath}: ${err.message}`));
+            }
+          }
+          workspacesCleaned.push({ workspace: wsPath, skills: cleanedSkills });
+        }
+      }
+    }
+  }
+
+  return {
+    globalCategories,
+    linked,
+    removed,
+    conflicts,
+    workspacesCleaned,
+    errors,
+  };
+}
+
+function serializeLinkInfo(info, action) {
+  const obj = { status: info.status, mode: info.mode || 'symlink', path: info.path };
+  if (info.hardlinked !== undefined) obj.hardlinked = info.hardlinked;
+  if (action !== undefined) obj.action = action;
+  if (info.target !== undefined) obj.target = info.target;
+  if (info.detail !== undefined) obj.detail = info.detail;
+  return obj;
+}
+
+// ---------------------------------------------------------------------------
+// Git info/exclude management
+// ---------------------------------------------------------------------------
+
+function runGit(workspace, args) {
+  try {
+    return execFileSync('git', ['-C', workspace, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Roots of the other worktrees of the repository `workspace` belongs to (excluding the one at
+ * `ownToplevelReal`). Empty when git is unavailable or there is only one worktree.
+ */
+function listOtherWorktreeRoots(workspace, ownToplevelReal) {
+  const out = runGit(workspace, ['worktree', 'list', '--porcelain']);
+  if (!out) return [];
+  const roots = [];
+  for (const line of out.split(/\r?\n/)) {
+    if (!line.startsWith('worktree ')) continue;
+    const root = canonicalPath(line.slice('worktree '.length));
+    if (!pathsEqual(root, ownToplevelReal)) roots.push(root);
+  }
+  return roots;
+}
+
+/**
+ * Whether an info/exclude entry written by updateGitExclude (`/<ws>/.orca-skills.json` or
+ * `/<ws>/<target dir>/<skill>`) still names something managed by orca-skill under `root`.
+ */
+function isExcludeEntryInUse(root, entry, libraryRoot) {
+  const rel = entry.slice(1);
+  if (rel === RECORD_FILENAME || rel.endsWith(`/${RECORD_FILENAME}`)) {
+    return fs.existsSync(path.join(root, rel));
+  }
+  const slash = rel.lastIndexOf('/');
+  if (slash < 0) return false;
+  const dirPart = rel.slice(0, slash);
+  const name = rel.slice(slash + 1);
+  for (const target of TARGETS) {
+    if (dirPart !== target.dir && !dirPart.endsWith(`/${target.dir}`)) continue;
+    const wsRel = dirPart.slice(0, dirPart.length - target.dir.length);
+    try {
+      if (inspectManagedTargetEntry(path.join(root, wsRel), libraryRoot, target, name).managed) return true;
+    } catch {
+      // unreadable entry: treat as not in use
+    }
+  }
+  return false;
+}
+
+function updateGitExclude(workspace, libraryRoot) {
+  const inside = runGit(workspace, ['rev-parse', '--is-inside-work-tree']);
+  if (inside !== 'true') {
+    return { updated: false, path: null, entries: [] };
+  }
+
+  const toplevelRaw = runGit(workspace, ['rev-parse', '--show-toplevel']);
+  const excludeRelOrAbs = runGit(workspace, ['rev-parse', '--git-path', 'info/exclude']);
+  if (!toplevelRaw || !excludeRelOrAbs) {
+    return { updated: false, path: null, entries: [] };
+  }
+
+  const excludePath = path.resolve(workspace, excludeRelOrAbs);
+  const toplevelReal = canonicalPath(toplevelRaw);
+  const workspaceReal = canonicalPath(workspace);
+  const relFromTop = path.relative(toplevelReal, workspaceReal);
+  if (relFromTop.startsWith('..') || path.isAbsolute(relFromTop)) {
+    return { updated: false, path: null, entries: [] };
+  }
+
+  const prefix = relFromTop ? `/${toPosixPath(relFromTop)}/` : '/';
+  const entries = [];
+
+  // Always list /.orca-skills.json when managing excludes
+  entries.push(`${prefix}${RECORD_FILENAME}`);
+
+  // Collect every managed entry (symlink or mirror dir) we own across all target folders
+  const ownedLinks = [];
+  for (const target of TARGETS) {
+    const dirPath = path.join(workspace, target.dir);
+    let dirents;
+    try {
+      dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const d of dirents) {
+      if (d.name.startsWith('.')) continue;
+      const check = inspectManagedTargetEntry(workspace, libraryRoot, target, d.name);
+      if (check.managed) {
+        ownedLinks.push(`${prefix}${target.dir}/${d.name}`);
+      }
+    }
+  }
+  ownedLinks.sort(cmpAscii);
+  entries.push(...ownedLinks);
+
+  // Read existing info/exclude (if any)
+  let existing = '';
+  let existingMode;
+  try {
+    const st = fs.statSync(excludePath);
+    existingMode = st.mode;
+    existing = fs.readFileSync(excludePath, 'utf8');
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  const lines = existing === '' ? [] : existing.split(/\r?\n/);
+  // Remove single trailing empty element produced by trailing newline
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  const beginIdx = lines.indexOf(GIT_EXCLUDE_BEGIN);
+  const endIdx = beginIdx >= 0 ? lines.indexOf(GIT_EXCLUDE_END, beginIdx + 1) : -1;
+
+  // Linked worktrees of one repository share a single info/exclude (`--git-path info/exclude`
+  // resolves to the common git dir), and the patterns are relative to each worktree's root. The
+  // block used to be rebuilt from *this* worktree only, so enabling a skill in worktree B dropped
+  // the entries worktree A needed, and A's symlinks and mirror copies showed up as untracked
+  // files that an agent's `git add -A` would commit (v1.0.0 review A#2). Entries from the old
+  // block are therefore kept while some worktree of the repository still has them.
+  if (beginIdx >= 0 && endIdx > beginIdx) {
+    const oldEntries = lines.slice(beginIdx + 1, endIdx);
+    const mine = new Set(entries);
+    const otherRoots = listOtherWorktreeRoots(workspace, toplevelReal);
+    const kept = [];
+    for (const entry of oldEntries) {
+      if (!entry.startsWith('/') || mine.has(entry)) continue;
+      if (otherRoots.some((root) => isExcludeEntryInUse(root, entry, libraryRoot))) {
+        kept.push(entry);
+      }
+    }
+    if (kept.length > 0) {
+      const all = [...new Set([...entries, ...kept])];
+      const records = all.filter((e) => e.endsWith(`/${RECORD_FILENAME}`)).sort(cmpAscii);
+      const links = all.filter((e) => !e.endsWith(`/${RECORD_FILENAME}`)).sort(cmpAscii);
+      entries.length = 0;
+      entries.push(...records, ...links);
+    }
+  }
+
+  const managedBlock = [GIT_EXCLUDE_BEGIN, ...entries, GIT_EXCLUDE_END].join('\n');
+
+  let nextContent;
+  if (beginIdx >= 0 && endIdx > beginIdx) {
+    const before = lines.slice(0, beginIdx);
+    const after = lines.slice(endIdx + 1);
+    const combined = [...before, managedBlock, ...after];
+    nextContent = combined.join('\n') + '\n';
+  } else {
+    const trimmed = [...lines];
+    while (trimmed.length > 0 && trimmed[trimmed.length - 1] === '') {
+      trimmed.pop();
+    }
+    if (trimmed.length > 0) {
+      nextContent = trimmed.join('\n') + '\n\n' + managedBlock + '\n';
+    } else {
+      nextContent = managedBlock + '\n';
+    }
+  }
+
+  fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+  writeFileAtomic(excludePath, nextContent, existingMode);
+
+  return { updated: true, path: excludePath, entries };
+}
+
+// ---------------------------------------------------------------------------
+// Command implementations
+// ---------------------------------------------------------------------------
+
+function cmdList({ workspace, library, home }) {
+  const rec = readRecord(workspace);
+  if (!rec.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'list',
+        workspace,
+        library,
+        targets: TARGETS,
+        agents: AGENTS,
+        globalCategories: [],
+        skills: [],
+        missingFromLibrary: [],
+        errors: [rec.error],
+      },
+    };
+  }
+
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'list',
+        workspace,
+        library,
+        targets: TARGETS,
+        agents: AGENTS,
+        globalCategories: [],
+        skills: [],
+        missingFromLibrary: [],
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  if (rec.exists) {
+    try {
+      registerWorkspace(library, workspace);
+    } catch {
+      // best-effort registry update during list
+    }
+  }
+
+  const enabledMap = rec.record.enabled;
+  const globalCategories = getGlobalCategoriesFromMeta(metaRes.data);
+  const libSkills = readLibrarySkills(library);
+  const sortedNames = Array.from(libSkills.keys()).sort(cmpAscii);
+
+  const skills = sortedNames.map((name) => {
+    const meta = libSkills.get(name);
+    const links = {};
+    for (const target of TARGETS) {
+      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name));
+    }
+    const globalLinks = {};
+    for (const gTarget of GLOBAL_TARGETS) {
+      globalLinks[gTarget.key] = serializeLinkInfo(inspectGlobalLink(home, library, gTarget, name));
+    }
+    const agents = enabledMap[name] ? [...enabledMap[name]] : [];
+    return {
+      name: meta.name,
+      displayName: meta.displayName,
+      description: meta.description,
+      path: meta.path,
+      tags: getSkillTagsFromMeta(metaRes.data, name),
+      fileCount: countRegularFiles(meta.path),
+      enabled: agents.length > 0,
+      agents,
+      global: isSkillGlobal(metaRes.data, name),
+      links,
+      globalLinks,
+    };
+  });
+
+  const missingFromLibrary = Object.keys(enabledMap)
+    .filter((name) => !libSkills.has(name))
+    .sort(cmpAscii)
+    .map((name) => {
+      const links = {};
+      for (const target of TARGETS) {
+        links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name));
+      }
+      return {
+        name,
+        enabled: true,
+        agents: [...enabledMap[name]],
+        links,
+      };
+    });
+
+  return {
+    exitCode: EXIT_CODES.OK,
+    payload: {
+      ok: true,
+      command: 'list',
+      workspace,
+      library,
+      targets: TARGETS,
+      agents: AGENTS,
+      globalCategories,
+      record: {
+        path: rec.path,
+        exists: rec.exists,
+        version: rec.record.version,
+        enabled: rec.record.enabled,
+      },
+      skills,
+      missingFromLibrary,
+      trashCount: countTrashEntries(library),
+      errors: [],
+    },
+  };
+}
+
+function chooseExitCode(errors) {
+  if (errors.length === 0) return EXIT_CODES.OK;
+  const codes = new Set(errors.map((e) => e.code));
+  for (const c of codes) {
+    if (
+      c === 'RECORD_READ_ERROR' ||
+      c === 'INVALID_RECORD' ||
+      c === 'INVALID_META' ||
+      c === 'INVALID_REGISTRY' ||
+      c === 'REMOVE_BLOCKED' ||
+      c === 'IO_ERROR' ||
+      c === 'GIT_EXCLUDE_ERROR' ||
+      c === 'WORKSPACE_ACCESS_ERROR'
+    ) {
+      return EXIT_CODES.FAILURE;
+    }
+  }
+  if (codes.has('SKILL_NOT_FOUND') || codes.has('SOURCE_NOT_FOUND') || codes.has('WORKSPACE_NOT_FOUND')) {
+    return EXIT_CODES.NOT_FOUND;
+  }
+  if (
+    codes.has('INVALID_NAME') ||
+    codes.has('INVALID_TAG') ||
+    codes.has('USAGE_ERROR') ||
+    codes.has('UNKNOWN_FLAG') ||
+    codes.has('CONFLICTING_FLAGS')
+  ) {
+    return EXIT_CODES.USAGE;
+  }
+  if (codes.has('LINK_CONFLICT') || codes.has('SKILL_IS_GLOBAL')) {
+    return EXIT_CODES.PARTIAL;
+  }
+  return EXIT_CODES.FAILURE;
+}
+
+function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) {
+  if (names.length === 0) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'enable',
+        workspace,
+        library,
+        targets: TARGETS,
+        results: [],
+        errors: [makeError('USAGE_ERROR', 'enable requires at least one skill name')],
+      },
+    };
+  }
+
+  let requestedAgents;
+  if (requestedAgentsInput !== undefined) {
+    const parsedAgents = parseAgentsFlag(requestedAgentsInput);
+    if (!parsedAgents.ok) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'enable',
+          workspace,
+          library,
+          targets: TARGETS,
+          results: [],
+          errors: [parsedAgents.error],
+        },
+      };
+    }
+    requestedAgents = parsedAgents.agents;
+  } else {
+    requestedAgents = [...ALL_AGENT_IDS];
+  }
+
+  const desiredDirs = new Set(dirsForAgents(requestedAgents));
+  // If a requested folder is an alias of another target folder, the entry has to be created in
+  // the primary folder (the alias then shows it too); see findTargetDirAlias.
+  for (const dir of [...desiredDirs]) {
+    const primaryDir = findTargetDirAlias(workspace, dir);
+    if (primaryDir !== null) desiredDirs.add(primaryDir);
+  }
+
+  const rec = readRecord(workspace);
+  if (!rec.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'enable',
+        workspace,
+        library,
+        targets: TARGETS,
+        results: [],
+        errors: [rec.error],
+      },
+    };
+  }
+
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'enable',
+        workspace,
+        library,
+        targets: TARGETS,
+        results: [],
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  const enabledMap = cloneEnabledMap(rec.record.enabled);
+  const errors = [];
+  const results = [];
+  const seen = new Set();
+  let mutatedRecord = false;
+
+  for (const name of names) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+
+    const prevAgents = enabledMap[name] ? [...enabledMap[name]] : [];
+
+    if (!isValidSkillName(name)) {
+      const err = makeError(
+        'INVALID_NAME',
+        `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
+        { name }
+      );
+      errors.push(err);
+      results.push({ name, ok: false, enabled: prevAgents.length > 0, agents: prevAgents, links: {} });
+      continue;
+    }
+
+    if (!hasValidSkillInLibrary(library, name)) {
+      const expectedDir = getExpectedSkillDir(library, name);
+      const err = makeError(
+        'SKILL_NOT_FOUND',
+        `Skill "${name}" not found in library (expected ${path.join(expectedDir, SKILL_FILENAME)})`,
+        { name, path: expectedDir }
+      );
+      errors.push(err);
+      results.push({ name, ok: false, enabled: prevAgents.length > 0, agents: prevAgents, links: {} });
+      continue;
+    }
+
+    if (isSkillGlobal(metaRes.data, name)) {
+      const err = makeError(
+        'SKILL_IS_GLOBAL',
+        `Skill "${name}" belongs to a global category and is managed globally; cannot enable per-workspace`,
+        { name }
+      );
+      errors.push(err);
+      results.push({ name, ok: false, enabled: prevAgents.length > 0, agents: prevAgents, links: {} });
+      continue;
+    }
+
+    const expectedTarget = canonicalPath(getExpectedSkillDir(library, name));
+    const links = {};
+    let skillHadError = false;
+
+    for (const target of TARGETS) {
+      const targetDirAbs = path.join(workspace, target.dir);
+      const info = inspectLink(workspace, library, target, name);
+
+      // Aliased folder: everything happens in its primary folder (findTargetDirAlias).
+      if (info.alias) {
+        links[target.dir] = serializeLinkInfo(info, 'shared');
+        continue;
+      }
+
+      if (desiredDirs.has(target.dir)) {
+        if (info.status === 'linked') {
+          links[target.dir] = serializeLinkInfo(info, 'unchanged');
+          continue;
+        }
+
+        if (info.status === 'missing') {
+          try {
+            if (target.mode === 'mirror') {
+              const created = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+              links[target.dir] = serializeLinkInfo(created, 'created');
+            } else {
+              fs.mkdirSync(targetDirAbs, { recursive: true });
+              fs.symlinkSync(expectedTarget, info.path, 'dir');
+              links[target.dir] = serializeLinkInfo(
+                { status: 'linked', owned: true, mode: 'symlink', path: info.path, target: expectedTarget },
+                'created'
+              );
+            }
+          } catch (err) {
+            skillHadError = true;
+            const isConflict = err && (err.code === 'EEXIST' || err.code === 'ENOTDIR');
+            const code = isConflict ? 'LINK_CONFLICT' : 'IO_ERROR';
+            errors.push(
+              makeError(code, `Failed to link ${name} at ${info.path}: ${err.message}`, {
+                name,
+                path: info.path,
+              })
+            );
+            links[target.dir] = serializeLinkInfo(
+              { status: 'conflict', owned: false, mode: target.mode, path: info.path, detail: err.message },
+              'conflict'
+            );
+          }
+          continue;
+        }
+
+        // Mirror re-sync / legacy symlink migration when owned & broken (never if userModified/conflict)
+        if (target.mode === 'mirror' && info.status === 'broken' && info.owned && !info.userModified) {
+          try {
+            const synced = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+            links[target.dir] = serializeLinkInfo(synced, 'created');
+          } catch (err) {
+            skillHadError = true;
+            errors.push(
+              makeError('IO_ERROR', `Failed to sync mirror for ${name} at ${info.path}: ${err.message}`, {
+                name,
+                path: info.path,
+              })
+            );
+            links[target.dir] = serializeLinkInfo(info, 'error');
+          }
+          continue;
+        }
+
+        // Conflict (real file/dir, user-modified mirror, or foreign symlink): NEVER touch
+        skillHadError = true;
+        errors.push(
+          makeError(
+            'LINK_CONFLICT',
+            `Conflict at ${info.path} (${info.detail || info.status}); left untouched`,
+            { name, path: info.path }
+          )
+        );
+        links[target.dir] = serializeLinkInfo(info, 'conflict');
+      } else {
+        // Target dir is NOT desired for this agent set: remove OUR own link/mirror if present
+        if (info.status === 'missing') {
+          links[target.dir] = serializeLinkInfo(info, 'absent');
+          continue;
+        }
+
+        if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
+          try {
+            removeManagedEntry(info.path, {
+              isMirror: target.mode === 'mirror',
+              legacySymlink: Boolean(info.legacySymlink),
+            });
+            links[target.dir] = serializeLinkInfo(
+              { status: 'missing', owned: false, mode: target.mode, path: info.path },
+              'removed'
+            );
+          } catch (err) {
+            skillHadError = true;
+            errors.push(
+              makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+                name,
+                path: info.path,
+              })
+            );
+            links[target.dir] = serializeLinkInfo(info, 'error');
+          }
+          continue;
+        }
+
+        if (info.userModified) {
+          skillHadError = true;
+          errors.push(
+            makeError(
+              'LINK_CONFLICT',
+              `Left user-modified mirror untouched at ${info.path} (${info.detail || info.status})`,
+              { name, path: info.path }
+            )
+          );
+          links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
+          continue;
+        }
+
+        // Unmanaged foreign entry in a non-desired target dir: leave untouched without error
+        links[target.dir] = serializeLinkInfo(info, 'unchanged');
+      }
+    }
+
+    enabledMap[name] = [...requestedAgents];
+    mutatedRecord = true;
+    results.push({ name, ok: !skillHadError, enabled: true, agents: [...requestedAgents], links });
+  }
+
+  let savedRecord = {
+    path: rec.path,
+    exists: rec.exists,
+    version: rec.record.version,
+    enabled: normalizeEnabledMap(enabledMap),
+  };
+  let gitExclude = { updated: false, path: null, entries: [] };
+
+  if (mutatedRecord) {
+    try {
+      savedRecord = writeRecord(workspace, enabledMap);
+    } catch (err) {
+      errors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
+    }
+    try {
+      registerWorkspace(library, workspace);
+    } catch {
+      // best-effort registry update
+    }
+    try {
+      gitExclude = updateGitExclude(workspace, library);
+    } catch (err) {
+      errors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude: ${err.message}`));
+    }
+  }
+
+  const exitCode = chooseExitCode(errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'enable',
+      workspace,
+      library,
+      targets: TARGETS,
+      results,
+      record: savedRecord,
+      gitExclude,
+      errors,
+    },
+  };
+}
+
+function cmdDisable({ workspace, library, names }) {
+  if (names.length === 0) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'disable',
+        workspace,
+        library,
+        targets: TARGETS,
+        results: [],
+        errors: [makeError('USAGE_ERROR', 'disable requires at least one skill name')],
+      },
+    };
+  }
+
+  const rec = readRecord(workspace);
+  if (!rec.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'disable',
+        workspace,
+        library,
+        targets: TARGETS,
+        results: [],
+        errors: [rec.error],
+      },
+    };
+  }
+
+  const enabledMap = cloneEnabledMap(rec.record.enabled);
+  const initialCount = Object.keys(enabledMap).length;
+  const errors = [];
+  const results = [];
+  const seen = new Set();
+  let processedAnyValid = false;
+
+  for (const name of names) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+
+    const prevAgents = enabledMap[name] ? [...enabledMap[name]] : [];
+
+    if (!isValidSkillName(name)) {
+      errors.push(
+        makeError(
+          'INVALID_NAME',
+          `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
+          { name }
+        )
+      );
+      results.push({ name, ok: false, wasEnabled: prevAgents.length > 0, enabled: prevAgents.length > 0, agents: prevAgents, links: {} });
+      continue;
+    }
+
+    processedAnyValid = true;
+    const wasEnabled = prevAgents.length > 0;
+    const links = {};
+    let skillHadError = false;
+
+    for (const target of TARGETS) {
+      const info = inspectLink(workspace, library, target, name);
+
+      // Aliased folder: its entry is removed through the primary folder (findTargetDirAlias).
+      if (info.alias) {
+        links[target.dir] = serializeLinkInfo(info, 'shared');
+        continue;
+      }
+
+      if (info.status === 'missing') {
+        links[target.dir] = serializeLinkInfo(info, 'absent');
+        continue;
+      }
+
+      // ONLY remove if it is OUR managed symlink or OUR unmodified mirror directory
+      if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
+        try {
+          removeManagedEntry(info.path, {
+            isMirror: target.mode === 'mirror',
+            legacySymlink: Boolean(info.legacySymlink),
+          });
+          links[target.dir] = serializeLinkInfo(
+            { status: 'missing', owned: false, mode: target.mode, path: info.path },
+            'removed'
+          );
+        } catch (err) {
+          skillHadError = true;
+          errors.push(
+            makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+              name,
+              path: info.path,
+            })
+          );
+          links[target.dir] = serializeLinkInfo(info, 'error');
+        }
+        continue;
+      }
+
+      // Real file/dir, user-modified mirror, or foreign symlink: NEVER touch, report it
+      skillHadError = true;
+      errors.push(
+        makeError(
+          'LINK_CONFLICT',
+          `Left non-managed entry untouched at ${info.path} (${info.detail || info.status})`,
+          { name, path: info.path }
+        )
+      );
+      links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
+    }
+
+    delete enabledMap[name];
+    results.push({ name, ok: !skillHadError, wasEnabled, enabled: false, agents: [], links });
+  }
+
+  let savedRecord = {
+    path: rec.path,
+    exists: rec.exists,
+    version: rec.record.version,
+    enabled: normalizeEnabledMap(enabledMap),
+  };
+  let gitExclude = { updated: false, path: null, entries: [] };
+
+  if (processedAnyValid) {
+    if (rec.exists || initialCount !== Object.keys(enabledMap).length) {
+      try {
+        savedRecord = writeRecord(workspace, enabledMap);
+      } catch (err) {
+        errors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
+      }
+      try {
+        registerWorkspace(library, workspace);
+      } catch {
+        // best-effort registry update
+      }
+    }
+    try {
+      gitExclude = updateGitExclude(workspace, library);
+    } catch (err) {
+      errors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude: ${err.message}`));
+    }
+  }
+
+  const exitCode = chooseExitCode(errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'disable',
+      workspace,
+      library,
+      targets: TARGETS,
+      results,
+      record: savedRecord,
+      gitExclude,
+      errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Import command (safe recursive scan + copy with limits and symlink guard)
+// ---------------------------------------------------------------------------
+
+export function isPathInside(rootReal, candidateReal, platform = process.platform) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const rootNorm = normalizePathForCompare(rootReal, platform);
+  const candNorm = normalizePathForCompare(candidateReal, platform);
+  if (candNorm === rootNorm) return true;
+  const prefix = rootNorm.endsWith(pathMod.sep) ? rootNorm : rootNorm + pathMod.sep;
+  return candNorm.startsWith(prefix);
+}
+
+/**
+ * Walk sourceDir without following symlinks outside sourceDir.
+ * Collects a flat plan of entries to create and validates counts, byte size,
+ * and symlink containment before touching destination.
+ */
+function scanImportSource(sourceReal) {
+  const entries = []; // { relPath, type: 'dir' | 'file' | 'symlink', mode, srcPath, linkTarget? }
+  let fileCount = 0;
+  let totalBytes = 0;
+
+  function walk(curDir, relPrefix) {
+    const dirents = fs.readdirSync(curDir, { withFileTypes: true });
+    // Deterministic ordering
+    dirents.sort((a, b) => cmpAscii(a.name, b.name));
+
+    for (const d of dirents) {
+      const srcPath = path.join(curDir, d.name);
+      const relPath = relPrefix ? path.join(relPrefix, d.name) : d.name;
+      const lst = fs.lstatSync(srcPath);
+
+      if (lst.isSymbolicLink()) {
+        const rawTarget = fs.readlinkSync(srcPath);
+        const lexicalTarget = path.resolve(path.dirname(srcPath), rawTarget);
+        const canonicalTarget = canonicalPath(lexicalTarget);
+
+        // First verify lexical/canonical resolution does not leave sourceReal
+        if (!isPathInside(sourceReal, canonicalTarget)) {
+          return {
+            ok: false,
+            error: makeError(
+              'SYMLINK_ESCAPE',
+              `Refusing import: symlink "${relPath}" points outside source directory (${rawTarget})`,
+              { path: srcPath }
+            ),
+          };
+        }
+
+        // If target exists, verify its realpath also stays inside sourceReal
+        try {
+          const realTarget = fs.realpathSync(srcPath);
+          if (!isPathInside(sourceReal, realTarget)) {
+            return {
+              ok: false,
+              error: makeError(
+                'SYMLINK_ESCAPE',
+                `Refusing import: symlink "${relPath}" resolves outside source directory (${rawTarget})`,
+                { path: srcPath }
+              ),
+            };
+          }
+          // Re-express as relative symlink inside the copied tree
+          const relTarget = path.relative(path.dirname(srcPath), realTarget);
+          fileCount++;
+          if (fileCount > IMPORT_MAX_FILES) {
+            return {
+              ok: false,
+              error: makeError(
+                'IMPORT_TOO_MANY_FILES',
+                `Refusing import: exceeds maximum of ${IMPORT_MAX_FILES} files`,
+                { path: sourceReal }
+              ),
+            };
+          }
+          entries.push({ relPath, type: 'symlink', srcPath, linkTarget: relTarget });
+        } catch {
+          // Dangling symlink pointing inside sourceReal: still reject broken symlinks or preserve?
+          // Preserve relative target if inside sourceReal, without following it.
+          const relTarget = path.relative(path.dirname(srcPath), canonicalTarget);
+          fileCount++;
+          if (fileCount > IMPORT_MAX_FILES) {
+            return {
+              ok: false,
+              error: makeError(
+                'IMPORT_TOO_MANY_FILES',
+                `Refusing import: exceeds maximum of ${IMPORT_MAX_FILES} files`,
+                { path: sourceReal }
+              ),
+            };
+          }
+          entries.push({ relPath, type: 'symlink', srcPath, linkTarget: relTarget });
+        }
+        continue;
+      }
+
+      if (lst.isDirectory()) {
+        entries.push({ relPath, type: 'dir', mode: lst.mode & 0o777, srcPath });
+        const sub = walk(srcPath, relPath);
+        if (!sub.ok) return sub;
+        continue;
+      }
+
+      if (lst.isFile()) {
+        fileCount++;
+        if (fileCount > IMPORT_MAX_FILES) {
+          return {
+            ok: false,
+            error: makeError(
+              'IMPORT_TOO_MANY_FILES',
+              `Refusing import: exceeds maximum of ${IMPORT_MAX_FILES} files`,
+              { path: sourceReal }
+            ),
+          };
+        }
+        totalBytes += lst.size;
+        if (totalBytes > IMPORT_MAX_BYTES) {
+          return {
+            ok: false,
+            error: makeError(
+              'IMPORT_TOO_LARGE',
+              `Refusing import: exceeds maximum size of ${IMPORT_MAX_BYTES} bytes (50 MiB)`,
+              { path: sourceReal }
+            ),
+          };
+        }
+        entries.push({ relPath, type: 'file', mode: lst.mode & 0o777, srcPath });
+        continue;
+      }
+
+      return {
+        ok: false,
+        error: makeError(
+          'UNSUPPORTED_FILE_TYPE',
+          `Refusing import: unsupported file type at "${relPath}"`,
+          { path: srcPath }
+        ),
+      };
+    }
+    return { ok: true };
+  }
+
+  const walkRes = walk(sourceReal, '');
+  if (!walkRes.ok) return walkRes;
+  return { ok: true, entries, fileCount, totalBytes };
+}
+
+function cmdImport({ workspace, library, home, sourcePath, explicitName, replace }) {
+  if (!sourcePath) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'import',
+        workspace,
+        library,
+        errors: [makeError('USAGE_ERROR', 'import requires a source folder path')],
+      },
+    };
+  }
+
+  const resolvedArg = path.resolve(expandHome(sourcePath));
+  let srcStat;
+  try {
+    srcStat = fs.statSync(resolvedArg);
+  } catch (err) {
+    const code = err && err.code === 'ENOENT' ? 'SOURCE_NOT_FOUND' : 'IO_ERROR';
+    const exitCode = code === 'SOURCE_NOT_FOUND' ? EXIT_CODES.NOT_FOUND : EXIT_CODES.FAILURE;
+    return {
+      exitCode,
+      payload: {
+        ok: false,
+        command: 'import',
+        workspace,
+        library,
+        source: resolvedArg,
+        errors: [makeError(code, `Source path not found or inaccessible: ${resolvedArg}`, { path: resolvedArg })],
+      },
+    };
+  }
+
+  if (!srcStat.isDirectory()) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'import',
+        workspace,
+        library,
+        source: resolvedArg,
+        errors: [makeError('INVALID_SOURCE', `Source path is not a directory: ${resolvedArg}`, { path: resolvedArg })],
+      },
+    };
+  }
+
+  const sourceReal = fs.realpathSync(resolvedArg);
+  const skillName = explicitName !== undefined ? explicitName : path.basename(sourceReal);
+
+  if (!isValidSkillName(skillName)) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'import',
+        workspace,
+        library,
+        name: skillName,
+        source: sourceReal,
+        errors: [
+          makeError(
+            'INVALID_NAME',
+            `Invalid skill name "${skillName}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
+            { name: skillName }
+          ),
+        ],
+      },
+    };
+  }
+
+  // Scan first (catches escaping SKILL.md symlink as well as limits)
+  const scan = scanImportSource(sourceReal);
+  if (!scan.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'import',
+        workspace,
+        library,
+        name: skillName,
+        source: sourceReal,
+        errors: [scan.error],
+      },
+    };
+  }
+
+  // Verify SKILL.md exists as a file inside sourceReal
+  const skillMdPath = path.join(sourceReal, SKILL_FILENAME);
+  let hasSkillMd = false;
+  try {
+    hasSkillMd = fs.statSync(skillMdPath).isFile();
+  } catch {
+    hasSkillMd = false;
+  }
+  if (!hasSkillMd) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'import',
+        workspace,
+        library,
+        name: skillName,
+        source: sourceReal,
+        errors: [
+          makeError('MISSING_SKILL_MD', `Source folder must contain ${SKILL_FILENAME}: ${sourceReal}`, {
+            name: skillName,
+            path: skillMdPath,
+          }),
+        ],
+      },
+    };
+  }
+
+  const libSkillsDir = getLibrarySkillsDir(library);
+  const destDir = path.join(libSkillsDir, skillName);
+
+  // Refuse importing a skill onto itself
+  if (fs.existsSync(destDir) && canonicalPath(destDir) === sourceReal) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'import',
+        workspace,
+        library,
+        name: skillName,
+        source: sourceReal,
+        destination: destDir,
+        errors: [
+          makeError('IMPORT_SAME_PATH', `Source and destination are the same directory: ${destDir}`, {
+            name: skillName,
+            path: destDir,
+          }),
+        ],
+      },
+    };
+  }
+
+  const destExists = (() => {
+    try {
+      fs.lstatSync(destDir);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  if (destExists && !replace) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'import',
+        workspace,
+        library,
+        name: skillName,
+        source: sourceReal,
+        destination: destDir,
+        errors: [
+          makeError(
+            'SKILL_ALREADY_EXISTS',
+            `Skill "${skillName}" already exists in library at ${destDir}; pass --replace to overwrite`,
+            { name: skillName, path: destDir }
+          ),
+        ],
+      },
+    };
+  }
+
+  fs.mkdirSync(libSkillsDir, { recursive: true });
+  const stagingDir = path.join(libSkillsDir, `.staging-${skillName}-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+
+  let trashedPath = null;
+  try {
+    fs.mkdirSync(stagingDir, { recursive: true });
+    for (const entry of scan.entries) {
+      const outPath = path.join(stagingDir, entry.relPath);
+      if (entry.type === 'dir') {
+        fs.mkdirSync(outPath, { recursive: true, mode: entry.mode });
+      } else if (entry.type === 'file') {
+        fs.copyFileSync(entry.srcPath, outPath);
+        try {
+          fs.chmodSync(outPath, entry.mode);
+        } catch {
+          // ignore chmod failures on filesystems that do not support it
+        }
+      } else if (entry.type === 'symlink') {
+        try {
+          fs.symlinkSync(entry.linkTarget, outPath);
+        } catch (symErr) {
+          if (!IS_WINDOWS || !symErr || (symErr.code !== 'EPERM' && symErr.code !== 'EACCES')) {
+            throw symErr;
+          }
+          const resolvedSrc = path.resolve(path.dirname(entry.srcPath), entry.linkTarget);
+          const targetStat = fs.statSync(resolvedSrc);
+          if (targetStat.isDirectory()) {
+            fs.symlinkSync(resolvedSrc, outPath, 'junction');
+          } else {
+            fs.copyFileSync(resolvedSrc, outPath);
+          }
+        }
+      }
+    }
+
+    let trashedId = null;
+    if (destExists) {
+      const ts = formatTimestamp();
+      const alloc = allocateTrashPath(library, skillName, ts);
+      const existingMetaRes = readLibraryMeta(library);
+      const prevSkillMeta =
+        existingMetaRes.ok &&
+        existingMetaRes.data.skills &&
+        Object.prototype.hasOwnProperty.call(existingMetaRes.data.skills, skillName)
+          ? existingMetaRes.data.skills[skillName]
+          : null;
+      renameSyncSafe(destDir, alloc.path);
+      trashedPath = alloc.path;
+      trashedId = alloc.id;
+      writeTrashMetaBestEffort(library, trashedId, {
+        name: skillName,
+        trashedAt: new Date().toISOString(),
+        reason: 'replace',
+        meta: prevSkillMeta,
+      });
+    }
+
+    try {
+      renameSyncSafe(stagingDir, destDir);
+    } catch (renameErr) {
+      // Roll back trash move if final rename fails
+      if (trashedPath && !fs.existsSync(destDir)) {
+        try {
+          renameSyncSafe(trashedPath, destDir);
+          if (trashedId) removeTrashMetaBestEffort(library, trashedId);
+        } catch {
+          // ignore rollback error
+        }
+      }
+      throw renameErr;
+    }
+  } catch (err) {
+    rmDirBestEffort(stagingDir);
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'import',
+        workspace,
+        library,
+        name: skillName,
+        source: sourceReal,
+        destination: destDir,
+        errors: [makeError('IO_ERROR', `Failed to import skill "${skillName}": ${err.message}`, { name: skillName, path: destDir })],
+      },
+    };
+  }
+
+  // (v1.0.0 review A#10) Replacing the library folder changes its inode; rebuild mirrors in every
+  // workspace where the skill is enabled instead of leaving them on the old copy.
+  const errors = destExists ? resyncReplacedSkill(library, home, skillName) : [];
+  const exitCode = chooseExitCode(errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'import',
+      workspace,
+      library,
+      name: skillName,
+      source: sourceReal,
+      destination: canonicalPath(destDir),
+      replaced: destExists,
+      trashedPath,
+      fileCount: scan.fileCount,
+      totalBytes: scan.totalBytes,
+      errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Install from GitHub
+// ---------------------------------------------------------------------------
+//
+// Two steps, so the panel can show what a repository holds before anything is installed:
+//   install <github-url>                 download into <lib>/.downloads/<token>/ and list the skills found
+//   install --from <token> [--replace] -- <name...>   import the chosen ones into the library
+// A download is kept for DOWNLOAD_TTL_MS; every install call prunes older ones.
+
+export const DOWNLOADS_DIRNAME = '.downloads';
+export const DOWNLOAD_TTL_MS = 60 * 60 * 1000;
+const GIT_TIMEOUT_MS = 120 * 1000;
+const INSTALL_SCAN_MAX_DEPTH = 8;
+const INSTALL_MAX_CANDIDATES = 200;
+const INSTALL_SKIP_DIRS = new Set(['.git', 'node_modules']);
+const GITHUB_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+const GIT_REF_RE = /^[A-Za-z0-9._\/-]+$/;
+const TOKEN_RE = /^[a-f0-9]{24}$/;
+
+/**
+ * Accepts https://github.com/<owner>/<repo>[.git][/tree|blob/<ref>[/<path>]] (scheme optional).
+ * The first segment after tree/blob is taken as the ref, so a branch name with "/" is not supported.
+ * A blob link to a file names the folder that holds it.
+ */
+export function parseGithubUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  let text = raw.trim();
+  if (/^(www\.)?github\.com\//i.test(text)) text = `https://${text}`;
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  const host = url.hostname.toLowerCase();
+  if (host !== 'github.com' && host !== 'www.github.com') return null;
+  let parts;
+  try {
+    parts = url.pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p));
+  } catch {
+    return null;
+  }
+  if (parts.length < 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, '');
+  if (!GITHUB_SEGMENT_RE.test(owner) || !GITHUB_SEGMENT_RE.test(repo) || repo === '.' || repo === '..') {
+    return null;
+  }
+  let ref = null;
+  let rest = [];
+  if (parts.length > 2) {
+    const kind = parts[2];
+    if ((kind !== 'tree' && kind !== 'blob') || parts.length < 4) return null;
+    ref = parts[3];
+    rest = parts.slice(4);
+    if (kind === 'blob') rest = rest.slice(0, -1);
+  }
+  if (ref !== null && (!GIT_REF_RE.test(ref) || ref.includes('..') || ref.startsWith('-'))) return null;
+  // Segments are decoded *after* splitting on "/", so `..%2F..%2Fsecret` arrives here as one
+  // segment "../../secret". Refusing "/" inside a decoded segment keeps the sub-path from walking
+  // out of the downloaded checkout (v1.0.0 review A#6 / D1).
+  if (rest.some((seg) => seg === '.' || seg === '..' || seg.includes('/') || /[\u0000-\u001F\\]/.test(seg))) {
+    return null;
+  }
+  const subPath = rest.join('/');
+  const canonical =
+    `https://github.com/${owner}/${repo}` + (ref ? `/tree/${ref}${subPath ? `/${subPath}` : ''}` : '');
+  return { owner, repo, ref, path: subPath, url: canonical };
+}
+
+function githubRemoteUrl(owner, repo) {
+  // Tests point this at a folder of bare repositories (file://...).
+  const base = (process.env.ORCA_SKILL_GITHUB_BASE || 'https://github.com').replace(/\/+$/, '');
+  return `${base}/${owner}/${repo}.git`;
+}
+
+function runGitCommand(args, cwd) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: GIT_TIMEOUT_MS,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      // Public repositories only: never wait for a password or use stored credentials.
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_ASKPASS: '',
+      SSH_ASKPASS: '',
+      GCM_INTERACTIVE: 'never',
+      // English messages, so failures can be recognized below.
+      LC_ALL: 'C',
+      LANGUAGE: '',
+    },
+  }).trim();
+}
+
+function gitFailureMessage(err) {
+  if (err && err.code === 'ENOENT') return 'git is not installed on the server';
+  if (err && err.signal === 'SIGTERM') return `git did not finish within ${GIT_TIMEOUT_MS / 1000} s`;
+  const stderr = err && typeof err.stderr === 'string' ? err.stderr.trim() : '';
+  const lines = stderr
+    .split(/\r?\n/)
+    .filter((l) => l.trim() && !/^(warning|hint):/i.test(l.trim()));
+  return lines.slice(-3).join('\n') || (err && err.message) || String(err);
+}
+
+function downloadGithubSource(source, checkoutDir) {
+  const remote = githubRemoteUrl(source.owner, source.repo);
+  const isSha = source.ref !== null && /^[0-9a-f]{40}$/i.test(source.ref);
+  const cloneArgs = ['-c', 'credential.helper=', 'clone', '--quiet', '--depth', '1', '--filter=blob:none', '--no-checkout'];
+  if (source.ref && !isSha) cloneArgs.push('--branch', source.ref);
+  cloneArgs.push('--', remote, checkoutDir);
+  runGitCommand(cloneArgs, path.dirname(checkoutDir));
+  let commitRef = 'HEAD';
+  if (isSha) {
+    runGitCommand(['-c', 'credential.helper=', 'fetch', '--quiet', '--depth', '1', 'origin', source.ref], checkoutDir);
+    commitRef = 'FETCH_HEAD';
+  }
+  const commit = runGitCommand(['rev-parse', commitRef], checkoutDir);
+  if (source.path) {
+    runGitCommand(['sparse-checkout', 'set', '--no-cone', `/${source.path}/`], checkoutDir);
+  }
+  runGitCommand(['-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', commit], checkoutDir);
+  return commit;
+}
+
+function pruneDownloads(libraryRoot, now = Date.now()) {
+  const root = path.join(libraryRoot, DOWNLOADS_DIRNAME);
+  let entries;
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path.join(root, entry.name);
+    try {
+      if (now - fs.lstatSync(full).mtimeMs > DOWNLOAD_TTL_MS) {
+        rmDirBestEffort(full);
+      }
+    } catch {
+      // best-effort cleanup
+    }
+  }
+}
+
+/** Folders under `scopeDir` that hold a SKILL.md; a skill folder is not searched further. */
+function findSkillFolders(scopeDir) {
+  const found = [];
+  let truncated = false;
+  function walk(dir, depth) {
+    if (found.length >= INSTALL_MAX_CANDIDATES) {
+      truncated = true;
+      return;
+    }
+    let st;
+    try {
+      st = fs.lstatSync(path.join(dir, SKILL_FILENAME));
+    } catch {
+      st = null;
+    }
+    if (st && st.isFile()) {
+      found.push(dir);
+      return;
+    }
+    if (depth >= INSTALL_SCAN_MAX_DEPTH) return;
+    let dirents;
+    try {
+      dirents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    dirents.sort((a, b) => cmpAscii(a.name, b.name));
+    for (const d of dirents) {
+      if (d.isDirectory() && !INSTALL_SKIP_DIRS.has(d.name)) walk(path.join(dir, d.name), depth + 1);
+    }
+  }
+  walk(scopeDir, 0);
+  return { folders: found, truncated };
+}
+
+function describeCandidates(checkoutDir, scopeDir, source, libraryRoot) {
+  const { folders, truncated } = findSkillFolders(scopeDir);
+  const seen = new Set();
+  const candidates = folders.map((dir) => {
+    const relPath = toPosixPath(path.relative(checkoutDir, dir));
+    let fm = { name: null, description: '' };
+    try {
+      fm = parseSkillFrontmatter(fs.readFileSync(path.join(dir, SKILL_FILENAME), 'utf8'));
+    } catch {
+      // unreadable SKILL.md: fall back to the folder name
+    }
+    const folderName = relPath ? path.posix.basename(relPath) : source.repo;
+    const name = fm.name && isValidSkillName(fm.name) ? fm.name : folderName;
+    const candidate = {
+      name,
+      displayName: fm.name || name,
+      // Kept short: the panel reads this reply back through a terminal.
+      description: (fm.description || '').slice(0, 300),
+      path: relPath,
+      fileCount: 0,
+      totalBytes: 0,
+      exists: false,
+      problem: null,
+    };
+    if (!isValidSkillName(name)) {
+      candidate.problem = makeError('INVALID_NAME', `"${name}" is not a valid skill name`, { name });
+      return candidate;
+    }
+    if (seen.has(name)) {
+      candidate.problem = makeError('DUPLICATE_NAME', `Another skill in this repository is also named "${name}"`, { name });
+      return candidate;
+    }
+    seen.add(name);
+    try {
+      fs.lstatSync(getExpectedSkillDir(libraryRoot, name));
+      candidate.exists = true;
+    } catch {
+      candidate.exists = false;
+    }
+    const scan = scanImportSource(fs.realpathSync(dir));
+    if (scan.ok) {
+      candidate.fileCount = scan.fileCount;
+      candidate.totalBytes = scan.totalBytes;
+    } else {
+      candidate.problem = scan.error;
+    }
+    return candidate;
+  });
+  return { candidates, truncated };
+}
+
+function installPayload(base, extra) {
+  return { ok: false, command: 'install', ...base, ...extra };
+}
+
+function cmdInstallScan({ workspace, library, url }) {
+  const base = { workspace, library, phase: 'scan' };
+  const source = parseGithubUrl(url);
+  if (!source) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: installPayload(base, {
+        errors: [
+          makeError(
+            'INVALID_URL',
+            `Not a GitHub repository link: ${JSON.stringify(url ?? '')}. Expected https://github.com/<owner>/<repo>[/tree/<ref>/<path>]`
+          ),
+        ],
+      }),
+    };
+  }
+
+  pruneDownloads(library);
+  const token = crypto.randomBytes(12).toString('hex');
+  const downloadDir = path.join(library, DOWNLOADS_DIRNAME, token);
+  const checkoutDir = path.join(downloadDir, 'checkout');
+  fs.mkdirSync(downloadDir, { recursive: true });
+
+  let commit;
+  try {
+    commit = downloadGithubSource(source, checkoutDir);
+  } catch (err) {
+    rmDirBestEffort(downloadDir);
+    const stderr = err && typeof err.stderr === 'string' ? err.stderr : '';
+    let code = 'DOWNLOAD_FAILED';
+    if (err && err.code === 'ENOENT') code = 'GIT_NOT_FOUND';
+    // GitHub answers a missing and a private repository alike: it asks for credentials.
+    else if (/could not read Username|Authentication failed|Repository not found|terminal prompts disabled/i.test(stderr)) {
+      code = 'REPO_NOT_FOUND';
+    } else if (/Remote branch .* not found|couldn't find remote ref|not our ref/i.test(stderr)) code = 'REF_NOT_FOUND';
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: installPayload(base, {
+        source: { ...source, commit: null },
+        errors: [makeError(code, `Could not download ${source.url}: ${gitFailureMessage(err)}`)],
+      }),
+    };
+  }
+
+  const fullSource = { ...source, commit };
+  const scopeDir = source.path ? path.join(checkoutDir, ...source.path.split('/')) : checkoutDir;
+  let scopeOk = false;
+  try {
+    // Second line of defence next to parseGithubUrl: the folder to scan must resolve inside the
+    // checkout (also catches a symlinked folder in the repository pointing elsewhere).
+    scopeOk =
+      fs.lstatSync(scopeDir).isDirectory() &&
+      isPathInside(canonicalPath(fs.realpathSync(checkoutDir)), canonicalPath(fs.realpathSync(scopeDir)));
+  } catch {
+    scopeOk = false;
+  }
+  if (!scopeOk) {
+    rmDirBestEffort(downloadDir);
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: installPayload(base, {
+        source: fullSource,
+        errors: [makeError('PATH_NOT_FOUND', `"${source.path}" is not a folder in ${source.owner}/${source.repo}`)],
+      }),
+    };
+  }
+
+  const { candidates, truncated } = describeCandidates(checkoutDir, scopeDir, source, library);
+  if (candidates.length === 0) {
+    rmDirBestEffort(downloadDir);
+  } else {
+    writeFileAtomic(
+      path.join(downloadDir, 'download.json'),
+      JSON.stringify({ version: 1, source: fullSource, candidates: candidates.map((c) => ({ name: c.name, path: c.path })) }, null, 2) + '\n'
+    );
+  }
+
+  return {
+    exitCode: EXIT_CODES.OK,
+    payload: {
+      ok: true,
+      command: 'install',
+      workspace,
+      library,
+      phase: 'scan',
+      token: candidates.length > 0 ? token : null,
+      source: fullSource,
+      candidates,
+      truncated,
+      errors: [],
+    },
+  };
+}
+
+/** After a skill is replaced, rebuild its copies (mirrors) wherever it is enabled. */
+function resyncReplacedSkill(library, home, name) {
+  const errors = [];
+  const reg = readWorkspaceRegistry(library);
+  if (reg.ok) {
+    for (const ws of reg.workspaces) {
+      const rec = readRecord(ws);
+      const agents = rec.ok ? rec.record.enabled[name] : null;
+      if (!Array.isArray(agents) || agents.length === 0) continue;
+      const res = cmdEnable({ workspace: ws, library, names: [name], agents: agents.join(',') });
+      errors.push(...(res.payload.errors || []));
+    }
+  } else {
+    errors.push(reg.error);
+  }
+  const meta = readLibraryMeta(library);
+  if (meta.ok && isSkillGlobal(meta.data, name)) {
+    errors.push(...syncGlobalSkills(library, home, meta.data).errors);
+  }
+  return errors;
+}
+
+function recordInstallSource(library, installedNames, source, at) {
+  const meta = readLibraryMeta(library);
+  if (!meta.ok) return [meta.error];
+  const nextData = { ...meta.data, version: META_VERSION, skills: { ...meta.data.skills } };
+  for (const { name, path: relPath } of installedNames) {
+    const existing =
+      nextData.skills[name] && typeof nextData.skills[name] === 'object' && !Array.isArray(nextData.skills[name])
+        ? nextData.skills[name]
+        : {};
+    nextData.skills[name] = {
+      ...existing,
+      source: {
+        type: 'github',
+        repo: `${source.owner}/${source.repo}`,
+        ref: source.ref,
+        path: relPath,
+        commit: source.commit,
+        url: source.url,
+        installedAt: at,
+      },
+    };
+  }
+  try {
+    writeLibraryMeta(library, nextData);
+    return [];
+  } catch (err) {
+    return [makeError('IO_ERROR', `Installed, but could not record the source: ${err.message}`)];
+  }
+}
+
+function cmdInstallFrom({ workspace, library, home, token, names, replace }) {
+  const base = { workspace, library, phase: 'install', installed: [], failed: [] };
+  if (!TOKEN_RE.test(token || '')) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: installPayload(base, { errors: [makeError('USAGE_ERROR', 'Invalid --from token')] }),
+    };
+  }
+  if (names.length === 0) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: installPayload(base, { errors: [makeError('USAGE_ERROR', 'install --from requires at least one skill name')] }),
+    };
+  }
+  const downloadDir = path.join(library, DOWNLOADS_DIRNAME, token);
+  let info;
+  try {
+    info = JSON.parse(fs.readFileSync(path.join(downloadDir, 'download.json'), 'utf8'));
+  } catch {
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: installPayload(base, {
+        errors: [makeError('DOWNLOAD_EXPIRED', 'The download is gone (it is kept for one hour). Check the link again.')],
+      }),
+    };
+  }
+
+  const checkoutDir = path.join(downloadDir, 'checkout');
+  const byName = new Map((info.candidates || []).map((c) => [c.name, c]));
+  const installed = [];
+  const failed = [];
+  const errors = [];
+  for (const name of [...new Set(names)]) {
+    const candidate = byName.get(name);
+    if (!candidate) {
+      const error = makeError('NOT_IN_DOWNLOAD', `"${name}" was not found in this download`, { name });
+      failed.push({ name, error });
+      errors.push(error);
+      continue;
+    }
+    const sourcePath = candidate.path ? path.join(checkoutDir, ...candidate.path.split('/')) : checkoutDir;
+    const res = cmdImport({ workspace, library, home, sourcePath, explicitName: name, replace });
+    if (res.payload.ok || res.payload.replaced) {
+      // A resync failure after a successful replace still counts as installed (v1.0.0 review A#10).
+      if (!res.payload.ok) errors.push(...(res.payload.errors || []));
+      installed.push({
+        name,
+        path: candidate.path,
+        replaced: res.payload.replaced,
+        trashedPath: res.payload.trashedPath,
+        fileCount: res.payload.fileCount,
+      });
+    } else {
+      const error = res.payload.errors[0] || makeError('IO_ERROR', `Failed to install "${name}"`, { name });
+      failed.push({ name, error });
+      errors.push(error);
+    }
+  }
+
+  if (installed.length > 0) {
+    errors.push(...recordInstallSource(library, installed, info.source, new Date().toISOString()));
+  }
+  rmDirBestEffort(downloadDir);
+
+  const exitCode =
+    failed.length === 0 ? (errors.length === 0 ? EXIT_CODES.OK : EXIT_CODES.PARTIAL) : installed.length > 0 ? EXIT_CODES.PARTIAL : EXIT_CODES.FAILURE;
+  return {
+    exitCode,
+    payload: {
+      ok: failed.length === 0,
+      command: 'install',
+      workspace,
+      library,
+      phase: 'install',
+      source: info.source,
+      installed,
+      failed,
+      errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Doctor command
+// ---------------------------------------------------------------------------
+
+function scanDoctorIssues(workspace, library, record) {
+  const libSkills = readLibrarySkills(library);
+  const enabledMap = record.enabled || {};
+  const enabledNames = Object.keys(enabledMap).sort(cmpAscii);
+  const enabledSet = new Set(enabledNames);
+  const issues = [];
+
+  // 1. Check every skill listed in record.enabled
+  for (const name of enabledNames) {
+    const inLibrary = libSkills.has(name);
+    const desiredDirs = new Set(dirsForAgents(enabledMap[name]));
+
+    if (!inLibrary) {
+      issues.push({
+        type: 'missing_from_library',
+        code: 'SKILL_MISSING_FROM_LIBRARY',
+        name,
+        path: getExpectedSkillDir(library, name),
+        message: `Skill "${name}" is enabled in ${RECORD_FILENAME} but missing from library`,
+        fixable: false,
+      });
+    }
+
+    for (const target of TARGETS) {
+      const info = inspectLink(workspace, library, target, name);
+      // Aliased folders mirror their primary folder, which is checked on its own.
+      if (info.alias) continue;
+      const modeFields = { mode: target.mode };
+      if (info.hardlinked !== undefined) modeFields.hardlinked = info.hardlinked;
+
+      if (desiredDirs.has(target.dir)) {
+        if (inLibrary) {
+          if (info.status === 'linked') continue;
+          if (info.status === 'missing') {
+            issues.push({
+              type: 'missing_link',
+              code: 'MISSING_LINK',
+              name,
+              target: target.dir,
+              ...modeFields,
+              path: info.path,
+              message: `Skill "${name}" is enabled in record but link is missing at ${info.path}`,
+              fixable: true,
+            });
+          } else if (info.status === 'broken') {
+            issues.push({
+              type: 'broken_link',
+              code: 'BROKEN_LINK',
+              name,
+              target: target.dir,
+              ...modeFields,
+              path: info.path,
+              detail: info.detail,
+              message: `Broken ${target.mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
+              fixable: Boolean(info.owned && !info.userModified),
+              inRecord: true,
+            });
+          } else if (info.status === 'conflict') {
+            issues.push({
+              type: 'conflict',
+              code: 'LINK_CONFLICT',
+              name,
+              target: target.dir,
+              ...modeFields,
+              path: info.path,
+              detail: info.detail,
+              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
+              fixable: false,
+            });
+          }
+        } else {
+          // Skill missing from library: report dangling/broken/conflict links if any
+          if (info.status === 'broken') {
+            issues.push({
+              type: 'broken_link',
+              code: 'BROKEN_LINK',
+              name,
+              target: target.dir,
+              ...modeFields,
+              path: info.path,
+              detail: info.detail,
+              message: `Broken ${target.mode} for removed skill "${name}" at ${info.path}`,
+              fixable: false,
+            });
+          } else if (info.status === 'conflict') {
+            issues.push({
+              type: 'conflict',
+              code: 'LINK_CONFLICT',
+              name,
+              target: target.dir,
+              ...modeFields,
+              path: info.path,
+              detail: info.detail,
+              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
+              fixable: false,
+            });
+          }
+        }
+      } else {
+        // Target dir is not desired for this skill's agent set: flag stray managed entries we own
+        if (info.status === 'missing') continue;
+        if (info.userModified) {
+          issues.push({
+            type: 'conflict',
+            code: 'LINK_CONFLICT',
+            name,
+            target: target.dir,
+            ...modeFields,
+            path: info.path,
+            detail: info.detail || 'mirror modified by user',
+            message: `Unneeded mirror for "${name}" at ${info.path} was modified by user; left untouched`,
+            fixable: false,
+          });
+        } else if (info.owned && info.status === 'broken') {
+          issues.push({
+            type: 'broken_link',
+            code: 'BROKEN_LINK',
+            name,
+            target: target.dir,
+            ...modeFields,
+            path: info.path,
+            detail: info.detail,
+            message: `Broken unneeded library ${target.mode} at ${info.path}`,
+            fixable: true,
+            inRecord: false,
+          });
+        } else if (info.owned && info.status === 'linked') {
+          issues.push({
+            type: 'unrecorded_link',
+            code: 'UNRECORDED_LINK',
+            name,
+            target: target.dir,
+            ...modeFields,
+            path: info.path,
+            message: `Library ${target.mode} at ${info.path} is not enabled for this target in ${RECORD_FILENAME}`,
+            fixable: true,
+            inRecord: false,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Scan target directories for OUR managed entries (symlinks or mirrors) not listed in record.enabled
+  for (const target of TARGETS) {
+    const dirPath = path.join(workspace, target.dir);
+    let dirents;
+    try {
+      dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    dirents.sort((a, b) => cmpAscii(a.name, b.name));
+
+    for (const d of dirents) {
+      if (d.name.startsWith('.')) continue;
+      if (enabledSet.has(d.name)) continue;
+      const check = inspectManagedTargetEntry(workspace, library, target, d.name);
+      if (!check.managed) continue;
+
+      const modeFields = { mode: target.mode };
+      if (check.hardlinked !== undefined) modeFields.hardlinked = check.hardlinked;
+
+      if (check.userModified) {
+        issues.push({
+          type: 'conflict',
+          code: 'LINK_CONFLICT',
+          name: d.name,
+          target: target.dir,
+          ...modeFields,
+          path: check.path,
+          detail: check.detail || 'mirror modified by user',
+          message: `Unrecorded mirror at ${check.path} was modified by user; left untouched`,
+          fixable: false,
+        });
+      } else if (check.broken) {
+        issues.push({
+          type: 'broken_link',
+          code: 'BROKEN_LINK',
+          name: d.name,
+          target: target.dir,
+          ...modeFields,
+          path: check.path,
+          detail: check.detail,
+          message: `Broken unrecorded library ${target.mode} at ${check.path}`,
+          fixable: true,
+          inRecord: false,
+        });
+      } else {
+        issues.push({
+          type: 'unrecorded_link',
+          code: 'UNRECORDED_LINK',
+          name: d.name,
+          target: target.dir,
+          ...modeFields,
+          path: check.path,
+          message: `Library ${target.mode} at ${check.path} is not listed in ${RECORD_FILENAME}`,
+          fixable: true,
+          inRecord: false,
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
+function scanGlobalDoctorIssues(library, home, metaData) {
+  const libSkills = readLibrarySkills(library);
+  const desiredNames = Array.from(libSkills.keys())
+    .filter((name) => isSkillGlobal(metaData, name))
+    .sort(cmpAscii);
+  const desiredSet = new Set(desiredNames);
+  const issues = [];
+
+  // 1. Check desired global skills across the 3 global dirs
+  for (const name of desiredNames) {
+    for (const gTarget of GLOBAL_TARGETS) {
+      const info = inspectGlobalLink(home, library, gTarget, name);
+      const modeFields = { mode: gTarget.mode };
+      if (info.hardlinked !== undefined) modeFields.hardlinked = info.hardlinked;
+
+      if (info.status === 'linked') continue;
+      if (info.status === 'missing') {
+        issues.push({
+          type: 'missing_link',
+          code: 'MISSING_LINK',
+          scope: 'global',
+          name,
+          target: gTarget.key,
+          ...modeFields,
+          path: info.path,
+          message: `Global skill "${name}" is missing link at ${info.path}`,
+          fixable: true,
+        });
+      } else if (info.status === 'broken') {
+        issues.push({
+          type: 'broken_link',
+          code: 'BROKEN_LINK',
+          scope: 'global',
+          name,
+          target: gTarget.key,
+          ...modeFields,
+          path: info.path,
+          detail: info.detail,
+          message: `Broken global ${gTarget.mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
+          fixable: Boolean(info.owned && !info.userModified),
+        });
+      } else if (info.status === 'conflict') {
+        issues.push({
+          type: 'conflict',
+          code: 'LINK_CONFLICT',
+          scope: 'global',
+          name,
+          target: gTarget.key,
+          ...modeFields,
+          path: info.path,
+          detail: info.detail,
+          message: `Global conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
+          fixable: false,
+        });
+      }
+    }
+  }
+
+  // 2. Scan global dirs for OUR managed entries that are not desired (never touch/flag foreign entries)
+  for (const gTarget of GLOBAL_TARGETS) {
+    const dirPath = path.join(home, gTarget.relDir);
+    let dirents;
+    try {
+      dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    dirents.sort((a, b) => cmpAscii(a.name, b.name));
+
+    for (const d of dirents) {
+      if (d.name.startsWith('.')) continue;
+      if (desiredSet.has(d.name)) continue;
+
+      const check = inspectManagedTargetEntry(
+        home,
+        library,
+        { dir: gTarget.relDir, mode: gTarget.mode },
+        d.name
+      );
+      if (!check.managed) continue;
+
+      const modeFields = { mode: gTarget.mode };
+      if (check.hardlinked !== undefined) modeFields.hardlinked = check.hardlinked;
+
+      if (check.userModified) {
+        issues.push({
+          type: 'conflict',
+          code: 'LINK_CONFLICT',
+          scope: 'global',
+          name: d.name,
+          target: gTarget.key,
+          ...modeFields,
+          path: check.path,
+          detail: check.detail || 'mirror modified by user',
+          message: `Global mirror at ${check.path} is no longer global and was modified by user; left untouched`,
+          fixable: false,
+        });
+      } else if (check.broken) {
+        issues.push({
+          type: 'broken_link',
+          code: 'BROKEN_LINK',
+          scope: 'global',
+          name: d.name,
+          target: gTarget.key,
+          ...modeFields,
+          path: check.path,
+          detail: check.detail,
+          message: `Broken stale global library ${gTarget.mode} at ${check.path}`,
+          fixable: true,
+        });
+      } else {
+        issues.push({
+          type: 'unrecorded_link',
+          code: 'UNRECORDED_LINK',
+          scope: 'global',
+          name: d.name,
+          target: gTarget.key,
+          ...modeFields,
+          path: check.path,
+          message: `Global library ${gTarget.mode} at ${check.path} is not in any global category`,
+          fixable: true,
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
+function cmdDoctor({ workspace, library, home, fix }) {
+  let rec = readRecord(workspace);
+  if (!rec.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'doctor',
+        workspace,
+        library,
+        fix,
+        healthy: false,
+        targets: TARGETS,
+        issues: [],
+        fixed: [],
+        errors: [rec.error],
+      },
+    };
+  }
+
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'doctor',
+        workspace,
+        library,
+        fix,
+        healthy: false,
+        targets: TARGETS,
+        issues: [],
+        fixed: [],
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  const fixed = [];
+  const runtimeErrors = [];
+  let gitExclude = { updated: false, path: null, entries: [] };
+  let globalSyncResult = null;
+
+  if (fix) {
+    // Run global sync first (also cleans now-global skills from registered workspaces + current workspace if recorded)
+    globalSyncResult = syncGlobalSkills(library, home, metaRes.data, {
+      extraWorkspaces: rec.exists ? [workspace] : [],
+    });
+    for (const item of globalSyncResult.linked) {
+      fixed.push({
+        action: 'created_link',
+        scope: 'global',
+        name: item.name,
+        target: item.dir,
+        mode: item.mode,
+        ...(item.hardlinked !== undefined ? { hardlinked: item.hardlinked } : {}),
+        path: item.path,
+      });
+    }
+    for (const item of globalSyncResult.removed) {
+      fixed.push({
+        action: 'removed_link',
+        scope: 'global',
+        name: item.name,
+        target: item.dir,
+        mode: item.mode,
+        path: item.path,
+      });
+    }
+    for (const err of globalSyncResult.errors) {
+      if (err.code !== 'LINK_CONFLICT') {
+        runtimeErrors.push(err);
+      }
+    }
+
+    // Re-read record in case global sync cleaned now-global skills from this workspace
+    const refreshedRec = readRecord(workspace);
+    if (refreshedRec.ok) {
+      rec = refreshedRec;
+    } else {
+      runtimeErrors.push(refreshedRec.error);
+    }
+
+    const initialIssues = scanDoctorIssues(workspace, library, rec.record);
+    for (const issue of initialIssues) {
+      if (!issue.fixable) continue;
+      const target = getTargetByDir(issue.target);
+      if (!target) continue;
+
+      if (issue.type === 'missing_link') {
+        const expectedTarget = canonicalPath(getExpectedSkillDir(library, issue.name));
+        try {
+          if (target.mode === 'mirror') {
+            const created = buildAndInstallMirror(path.dirname(issue.path), issue.name, expectedTarget);
+            fixed.push({
+              action: 'created_link',
+              name: issue.name,
+              target: issue.target,
+              mode: 'mirror',
+              hardlinked: created.hardlinked,
+              path: issue.path,
+            });
+          } else {
+            fs.mkdirSync(path.dirname(issue.path), { recursive: true });
+            fs.symlinkSync(expectedTarget, issue.path, 'dir');
+            fixed.push({
+              action: 'created_link',
+              name: issue.name,
+              target: issue.target,
+              mode: 'symlink',
+              path: issue.path,
+            });
+          }
+        } catch (err) {
+          runtimeErrors.push(makeError('IO_ERROR', `Failed to create ${target.mode} ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+        }
+      } else if (issue.type === 'broken_link' && issue.inRecord) {
+        // Re-sync mirror or migrate legacy symlink for an enabled skill
+        const expectedTarget = canonicalPath(getExpectedSkillDir(library, issue.name));
+        const info = inspectLink(workspace, library, target, issue.name);
+        if (target.mode === 'mirror' && info.owned && !info.userModified) {
+          try {
+            const synced = buildAndInstallMirror(path.dirname(issue.path), issue.name, expectedTarget);
+            fixed.push({
+              action: 'recreated_link',
+              name: issue.name,
+              target: issue.target,
+              mode: 'mirror',
+              hardlinked: synced.hardlinked,
+              path: issue.path,
+            });
+          } catch (err) {
+            runtimeErrors.push(makeError('IO_ERROR', `Failed to sync mirror ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+          }
+        }
+      } else if (issue.type === 'unrecorded_link' || issue.type === 'broken_link') {
+        // Double-check it is still managed and unmodified before removing
+        const check = inspectManagedTargetEntry(workspace, library, target, issue.name);
+        if (check.managed && !check.userModified) {
+          try {
+            removeManagedEntry(issue.path, { isMirror: check.isMirror, legacySymlink: check.legacySymlink });
+            fixed.push({
+              action: 'removed_link',
+              name: issue.name,
+              target: issue.target,
+              mode: target.mode,
+              path: issue.path,
+            });
+          } catch (err) {
+            runtimeErrors.push(makeError('IO_ERROR', `Failed to remove ${target.mode} ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+          }
+        }
+      }
+    }
+
+    try {
+      registerWorkspace(library, workspace);
+    } catch {
+      // best-effort registry update
+    }
+
+    try {
+      gitExclude = updateGitExclude(workspace, library);
+    } catch (err) {
+      runtimeErrors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude: ${err.message}`));
+    }
+  }
+
+  const remainingIssues = [
+    ...scanDoctorIssues(workspace, library, rec.record),
+    ...scanGlobalDoctorIssues(library, home, metaRes.data),
+  ];
+  const errors = [
+    ...runtimeErrors,
+    ...remainingIssues.map((iss) =>
+      makeError(iss.code, iss.message, { name: iss.name, path: iss.path })
+    ),
+  ];
+
+  const healthy = remainingIssues.length === 0 && runtimeErrors.length === 0;
+  const exitCode =
+    runtimeErrors.length > 0
+      ? EXIT_CODES.FAILURE
+      : remainingIssues.length > 0
+        ? EXIT_CODES.PARTIAL
+        : EXIT_CODES.OK;
+
+  const payload = {
+    ok: healthy,
+    command: 'doctor',
+    workspace,
+    library,
+    fix,
+    healthy,
+    targets: TARGETS,
+    record: {
+      path: rec.path,
+      exists: rec.exists,
+      version: rec.record.version,
+      enabled: rec.record.enabled,
+    },
+    issues: remainingIssues.map(({ code: _code, inRecord: _inRecord, ...rest }) => rest),
+    fixed,
+    gitExclude,
+    errors,
+  };
+  if (globalSyncResult) {
+    payload.globalSync = {
+      globalCategories: globalSyncResult.globalCategories,
+      linked: globalSyncResult.linked,
+      removed: globalSyncResult.removed,
+      conflicts: globalSyncResult.conflicts,
+      workspacesCleaned: globalSyncResult.workspacesCleaned,
+    };
+  }
+
+  return {
+    exitCode,
+    payload,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Global command
+// ---------------------------------------------------------------------------
+
+function cmdGlobal({ workspace, library, home, args }) {
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'global',
+        action: args[0] || 'status',
+        workspace,
+        library,
+        home,
+        globalCategories: [],
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  // `orca-skill global [--json | --frame <nonce>]`
+  if (args.length === 0) {
+    const globalCategories = getGlobalCategoriesFromMeta(metaRes.data);
+    const libSkills = readLibrarySkills(library);
+    const desiredNames = Array.from(libSkills.keys())
+      .filter((name) => isSkillGlobal(metaRes.data, name))
+      .sort(cmpAscii);
+
+    const conflicts = [];
+    const skills = desiredNames.map((name) => {
+      const links = {};
+      for (const gTarget of GLOBAL_TARGETS) {
+        const info = inspectGlobalLink(home, library, gTarget, name);
+        links[gTarget.key] = serializeLinkInfo(info);
+        if (info.status === 'conflict') {
+          conflicts.push({
+            name,
+            dir: gTarget.key,
+            path: info.path,
+            detail: info.detail || 'conflict',
+          });
+        }
+      }
+      return {
+        name,
+        tags: getSkillTagsFromMeta(metaRes.data, name),
+        links,
+      };
+    });
+
+    return {
+      exitCode: EXIT_CODES.OK,
+      payload: {
+        ok: true,
+        command: 'global',
+        action: 'status',
+        workspace,
+        library,
+        home,
+        globalCategories,
+        skills,
+        conflicts,
+        errors: [],
+      },
+    };
+  }
+
+  const sub = args[0];
+
+  // `orca-skill global sync`
+  if (sub === 'sync') {
+    if (args.length !== 1) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'global',
+          action: 'sync',
+          workspace,
+          library,
+          home,
+          globalCategories: getGlobalCategoriesFromMeta(metaRes.data),
+          linked: [],
+          removed: [],
+          conflicts: [],
+          workspacesCleaned: [],
+          errors: [makeError('USAGE_ERROR', 'global sync does not accept extra arguments')],
+        },
+      };
+    }
+
+    const syncRes = syncGlobalSkills(library, home, metaRes.data);
+    const exitCode = chooseExitCode(syncRes.errors);
+    return {
+      exitCode,
+      payload: {
+        ok: exitCode === EXIT_CODES.OK,
+        command: 'global',
+        action: 'sync',
+        workspace,
+        library,
+        home,
+        globalCategories: syncRes.globalCategories,
+        linked: syncRes.linked,
+        removed: syncRes.removed,
+        conflicts: syncRes.conflicts,
+        workspacesCleaned: syncRes.workspacesCleaned,
+        errors: syncRes.errors,
+      },
+    };
+  }
+
+  // `orca-skill global set <category> on|off`
+  if (sub === 'set') {
+    if (args.length !== 3) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'global',
+          action: 'set',
+          workspace,
+          library,
+          home,
+          globalCategories: getGlobalCategoriesFromMeta(metaRes.data),
+          linked: [],
+          removed: [],
+          conflicts: [],
+          workspacesCleaned: [],
+          errors: [makeError('USAGE_ERROR', 'Usage: global set <category> on|off')],
+        },
+      };
+    }
+
+    const rawCategory = args[1];
+    const mode = args[2];
+    if (mode !== 'on' && mode !== 'off') {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'global',
+          action: 'set',
+          workspace,
+          library,
+          home,
+          globalCategories: getGlobalCategoriesFromMeta(metaRes.data),
+          linked: [],
+          removed: [],
+          conflicts: [],
+          workspacesCleaned: [],
+          errors: [makeError('USAGE_ERROR', `Invalid mode "${mode}": expected "on" or "off"`)],
+        },
+      };
+    }
+
+    const catCheck = validateSingleTag(rawCategory);
+    if (!catCheck.ok) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'global',
+          action: 'set',
+          workspace,
+          library,
+          home,
+          globalCategories: getGlobalCategoriesFromMeta(metaRes.data),
+          linked: [],
+          removed: [],
+          conflicts: [],
+          workspacesCleaned: [],
+          errors: [catCheck.error],
+        },
+      };
+    }
+
+    const category = catCheck.tag;
+    const currentCats = getGlobalCategoriesFromMeta(metaRes.data);
+    let nextCats;
+    if (mode === 'on') {
+      nextCats = currentCats.includes(category) ? [...currentCats] : [...currentCats, category];
+    } else {
+      nextCats = currentCats.filter((c) => c !== category);
+    }
+
+    const nextData = {
+      ...metaRes.data,
+      version: META_VERSION,
+      globalCategories: nextCats,
+      skills: { ...metaRes.data.skills },
+    };
+
+    try {
+      writeLibraryMeta(library, nextData);
+    } catch (err) {
+      return {
+        exitCode: EXIT_CODES.FAILURE,
+        payload: {
+          ok: false,
+          command: 'global',
+          action: 'set',
+          category,
+          enabled: mode === 'on',
+          workspace,
+          library,
+          home,
+          globalCategories: currentCats,
+          linked: [],
+          removed: [],
+          conflicts: [],
+          workspacesCleaned: [],
+          errors: [makeError('IO_ERROR', `Failed to write ${getMetaPath(library)}: ${err.message}`, { path: getMetaPath(library) })],
+        },
+      };
+    }
+
+    const syncRes = syncGlobalSkills(library, home, nextData);
+    const exitCode = chooseExitCode(syncRes.errors);
+    return {
+      exitCode,
+      payload: {
+        ok: exitCode === EXIT_CODES.OK,
+        command: 'global',
+        action: 'set',
+        category,
+        enabled: mode === 'on',
+        workspace,
+        library,
+        home,
+        globalCategories: syncRes.globalCategories,
+        linked: syncRes.linked,
+        removed: syncRes.removed,
+        conflicts: syncRes.conflicts,
+        workspacesCleaned: syncRes.workspacesCleaned,
+        errors: syncRes.errors,
+      },
+    };
+  }
+
+  return {
+    exitCode: EXIT_CODES.USAGE,
+    payload: {
+      ok: false,
+      command: 'global',
+      action: sub,
+      workspace,
+      library,
+      home,
+      globalCategories: getGlobalCategoriesFromMeta(metaRes.data),
+      errors: [makeError('USAGE_ERROR', `Unknown global subcommand "${sub}". Expected: global, global set <category> on|off, or global sync`)],
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Tags command
+// ---------------------------------------------------------------------------
+
+function cmdTags({ workspace, library, home, args }) {
+  if (args.length === 0) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name: null,
+        tags: [],
+        errors: [makeError('USAGE_ERROR', 'tags requires a skill name')],
+      },
+    };
+  }
+
+  const name = args[0];
+  const rawTags = args.slice(1);
+
+  if (!isValidSkillName(name)) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [
+          makeError(
+            'INVALID_NAME',
+            `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
+            { name }
+          ),
+        ],
+      },
+    };
+  }
+
+  if (!hasValidSkillInLibrary(library, name)) {
+    const expectedDir = getExpectedSkillDir(library, name);
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [
+          makeError(
+            'SKILL_NOT_FOUND',
+            `Skill "${name}" not found in library (expected ${path.join(expectedDir, SKILL_FILENAME)})`,
+            { name, path: expectedDir }
+          ),
+        ],
+      },
+    };
+  }
+
+  const tagRes = validateAndNormalizeTags(rawTags);
+  if (!tagRes.ok) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [makeError(tagRes.error.code, tagRes.error.message, { name })],
+      },
+    };
+  }
+
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  const nextData = { ...metaRes.data, version: META_VERSION, skills: { ...metaRes.data.skills } };
+  const existingSkillMeta =
+    nextData.skills[name] && typeof nextData.skills[name] === 'object' && !Array.isArray(nextData.skills[name])
+      ? { ...nextData.skills[name] }
+      : {};
+
+  if (tagRes.tags.length === 0) {
+    delete existingSkillMeta.tags;
+    if (Object.keys(existingSkillMeta).length === 0) {
+      delete nextData.skills[name];
+    } else {
+      nextData.skills[name] = { ...existingSkillMeta, tags: [] };
+    }
+  } else {
+    nextData.skills[name] = { ...existingSkillMeta, tags: tagRes.tags };
+  }
+
+  try {
+    writeLibraryMeta(library, nextData);
+  } catch (err) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'tags',
+        workspace,
+        library,
+        name,
+        tags: [],
+        errors: [makeError('IO_ERROR', `Failed to write ${getMetaPath(library)}: ${err.message}`, { name, path: getMetaPath(library) })],
+      },
+    };
+  }
+
+  const syncRes = syncGlobalSkills(library, home, nextData);
+  const exitCode = chooseExitCode(syncRes.errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'tags',
+      workspace,
+      library,
+      name,
+      tags: tagRes.tags,
+      globalSync: {
+        globalCategories: syncRes.globalCategories,
+        linked: syncRes.linked,
+        removed: syncRes.removed,
+        conflicts: syncRes.conflicts,
+        workspacesCleaned: syncRes.workspacesCleaned,
+      },
+      errors: syncRes.errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Remove command
+// ---------------------------------------------------------------------------
+
+function cmdRemove({ workspace, library, home, name, dryRun }) {
+  if (!name) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name: null,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [makeError('USAGE_ERROR', 'remove requires a skill name')],
+      },
+    };
+  }
+
+  if (!isValidSkillName(name)) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [
+          makeError(
+            'INVALID_NAME',
+            `Invalid skill name "${name}": must match ${SKILL_NAME_RE} without path separators or "..", and must not be a reserved name (Object.prototype keys such as toString, Windows device names such as CON, or a trailing ".")`,
+            { name }
+          ),
+        ],
+      },
+    };
+  }
+
+  if (!hasValidSkillInLibrary(library, name)) {
+    const expectedDir = getExpectedSkillDir(library, name);
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [
+          makeError(
+            'SKILL_NOT_FOUND',
+            `Skill "${name}" not found in library (expected ${path.join(expectedDir, SKILL_FILENAME)})`,
+            { name, path: expectedDir }
+          ),
+        ],
+      },
+    };
+  }
+
+  // (v1.0.0 review A#8) Validate meta.json before touching anything: remove later runs
+  // global sync from this metadata, and a silent fallback would strip every global link.
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  // Precheck reads must not prune workspaces.json if removal ends up blocked (v1.0.0 review A#7).
+  const regRes = readWorkspaceRegistry(library, { pruneWrite: false });
+  if (!regRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: [],
+        trashedTo: null,
+        errors: [regRes.error],
+      },
+    };
+  }
+
+  // Affected workspaces = registry U current workspace
+  const affectedSet = new Set(regRes.workspaces);
+  affectedSet.add(canonicalPath(workspace));
+  const affectedWorkspaces = Array.from(affectedSet).sort(cmpAscii);
+
+  const wsReports = [];
+  const blockingWorkspaces = [];
+  const wsPlans = [];
+
+  // (v1.0.0 review A#7) Read-only precheck over every affected workspace before any
+  // mutation, so a blocker in one workspace leaves all the others untouched too.
+  for (const wsPath of affectedWorkspaces) {
+    let wsIsDir = false;
+    try {
+      wsIsDir = fs.statSync(wsPath).isDirectory();
+    } catch {
+      wsIsDir = false;
+    }
+    if (!wsIsDir) {
+      wsReports.push({ path: wsPath, present: false, action: 'missing' });
+      continue;
+    }
+
+    const rec = readRecord(wsPath);
+    if (!rec.ok) {
+      wsReports.push({ path: wsPath, present: false, action: 'error', errors: [rec.error] });
+      blockingWorkspaces.push({ path: wsPath, errors: [rec.error] });
+      continue;
+    }
+
+    const targetInfos = TARGETS.map((target) => ({
+      target,
+      info: inspectLink(wsPath, library, target, name),
+    }));
+    const inRecord = Object.prototype.hasOwnProperty.call(rec.record.enabled, name);
+    const hasOurEntry = targetInfos.some(({ info }) => info.owned || info.userModified);
+    const present = inRecord || hasOurEntry;
+
+    if (!present) {
+      wsReports.push({ path: wsPath, present: false, action: 'not_present' });
+      continue;
+    }
+
+    const modErrors = targetInfos
+      .filter(({ info }) => info.userModified)
+      .map(({ info }) =>
+        makeError(
+          'LINK_CONFLICT',
+          `Mirror modified by user at ${info.path} (${info.detail || 'mirror modified by user'})`,
+          { name, path: info.path }
+        )
+      );
+    if (modErrors.length > 0) {
+      wsReports.push({ path: wsPath, present: true, action: 'error', errors: modErrors });
+      blockingWorkspaces.push({ path: wsPath, errors: modErrors });
+    } else {
+      const report = { path: wsPath, present: true, action: 'would_disable' };
+      wsReports.push(report);
+      wsPlans.push({ wsPath, rec, inRecord, targetInfos, report });
+    }
+  }
+
+  // Also precheck our managed global entries for <name> before mutating anything
+  const globalTargetInfos = GLOBAL_TARGETS.map((gTarget) => ({
+    gTarget,
+    info: inspectGlobalLink(home, library, gTarget, name),
+  }));
+  const globalBlockingErrors = [];
+  const globalRemoved = [];
+
+  if (blockingWorkspaces.length === 0) {
+    // Check if any global mirror is user-modified before removing any global link
+    for (const { info } of globalTargetInfos) {
+      if (info.userModified) {
+        globalBlockingErrors.push(
+          makeError(
+            'LINK_CONFLICT',
+            dryRun
+              ? `Global mirror modified by user at ${info.path} (${info.detail || 'mirror modified by user'})`
+              : `Left user-modified global mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
+            { name, path: info.path }
+          )
+        );
+      }
+    }
+  }
+
+  const blockedResult = () => {
+    const errors =
+      blockingWorkspaces.length > 0
+        ? [
+            makeError(
+              'REMOVE_BLOCKED',
+              `Cannot remove skill "${name}": cleanup blocked in workspace ${blockingWorkspaces[0].path}`,
+              { name, path: blockingWorkspaces[0].path }
+            ),
+          ]
+        : [
+            makeError(
+              'REMOVE_BLOCKED',
+              `Cannot remove skill "${name}": global cleanup blocked at ${globalBlockingErrors[0].path}`,
+              { name, path: globalBlockingErrors[0].path }
+            ),
+          ];
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun,
+        workspaces: wsReports,
+        trashedTo: null,
+        errors,
+      },
+    };
+  };
+
+  if (blockingWorkspaces.length > 0 || globalBlockingErrors.length > 0) {
+    return blockedResult();
+  }
+
+  if (dryRun) {
+    return {
+      exitCode: EXIT_CODES.OK,
+      payload: {
+        ok: true,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun: true,
+        workspaces: wsReports,
+        trashedTo: null,
+        errors: [],
+      },
+    };
+  }
+
+  // Prune stale workspace registry entries only after prechecks pass (v1.0.0 review A#7).
+  if (regRes.pruned.length > 0) {
+    readWorkspaceRegistry(library, { pruneWrite: true });
+  }
+
+  // Real run: perform disable logic in each prechecked workspace
+  for (const plan of wsPlans) {
+    const { wsPath, rec, inRecord, targetInfos, report } = plan;
+    const wsBlockingErrors = [];
+    for (const { target, info } of targetInfos) {
+      if (info.status === 'missing') continue;
+
+      if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
+        try {
+          removeManagedEntry(info.path, {
+            isMirror: target.mode === 'mirror',
+            legacySymlink: Boolean(info.legacySymlink),
+          });
+        } catch (err) {
+          wsBlockingErrors.push(
+            makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+              name,
+              path: info.path,
+            })
+          );
+        }
+        continue;
+      }
+
+      if (info.userModified) {
+        wsBlockingErrors.push(
+          makeError(
+            'LINK_CONFLICT',
+            `Left user-modified mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
+            { name, path: info.path }
+          )
+        );
+        continue;
+      }
+
+      // Conflicts that are NOT ours (unmanaged real dir/file or foreign symlink) do NOT block and are left untouched
+    }
+
+    if (rec.exists || inRecord) {
+      try {
+        const nextEnabled = cloneEnabledMap(rec.record.enabled);
+        delete nextEnabled[name];
+        writeRecord(wsPath, nextEnabled);
+      } catch (err) {
+        wsBlockingErrors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
+      }
+    }
+
+    try {
+      updateGitExclude(wsPath, library);
+    } catch (err) {
+      wsBlockingErrors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude: ${err.message}`));
+    }
+
+    if (wsBlockingErrors.length > 0) {
+      report.action = 'error';
+      report.errors = wsBlockingErrors;
+      blockingWorkspaces.push({ path: wsPath, errors: wsBlockingErrors });
+      break;
+    }
+
+    report.action = 'disabled';
+  }
+
+  if (blockingWorkspaces.length === 0 && globalBlockingErrors.length === 0) {
+    for (const { gTarget, info } of globalTargetInfos) {
+      if (info.status === 'missing') continue;
+      if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
+        try {
+          removeManagedEntry(info.path, {
+            isMirror: gTarget.mode === 'mirror',
+            legacySymlink: Boolean(info.legacySymlink),
+          });
+          globalRemoved.push({ name, dir: gTarget.key, mode: gTarget.mode, path: info.path });
+        } catch (err) {
+          globalBlockingErrors.push(
+            makeError('IO_ERROR', `Failed to remove global managed entry ${info.path}: ${err.message}`, {
+              name,
+              path: info.path,
+            })
+          );
+        }
+      }
+      // Foreign/unmanaged entries in global dirs do NOT block and are left untouched
+    }
+  }
+
+  if (blockingWorkspaces.length > 0 || globalBlockingErrors.length > 0) {
+    return blockedResult();
+  }
+
+  // Capture existing metadata before trashing so trash restore can bring back tags & source
+  const prevSkillMeta =
+    metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, name)
+      ? metaRes.data.skills[name]
+      : null;
+
+  // Move <lib>/skills/<name> to <lib>/.trash/<name>-<YYYYMMDDTHHMMSSZ> (rename; never rm)
+  const skillDir = getExpectedSkillDir(library, name);
+  let trashedTo = null;
+  try {
+    const ts = formatTimestamp();
+    const alloc = allocateTrashPath(library, name, ts);
+    renameSyncSafe(skillDir, alloc.path);
+    trashedTo = canonicalPath(alloc.path);
+    writeTrashMetaBestEffort(library, alloc.id, {
+      name,
+      trashedAt: new Date().toISOString(),
+      reason: 'remove',
+      meta: prevSkillMeta,
+    });
+  } catch (err) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'remove',
+        workspace,
+        library,
+        name,
+        dryRun: false,
+        workspaces: wsReports,
+        trashedTo: null,
+        errors: [makeError('IO_ERROR', `Failed to move "${name}" to trash: ${err.message}`, { name, path: skillDir })],
+      },
+    };
+  }
+
+  // Delete skill entry from meta.json (preserving other skills, globalCategories, and unknown keys).
+  // metaRes was validated before any mutation (v1.0.0 review A#8).
+  let latestMetaData = metaRes.data;
+  if (metaRes.exists && metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, name)) {
+    const nextData = { ...metaRes.data, version: META_VERSION, skills: { ...metaRes.data.skills } };
+    delete nextData.skills[name];
+    try {
+      writeLibraryMeta(library, nextData);
+      latestMetaData = nextData;
+    } catch (err) {
+      return {
+        exitCode: EXIT_CODES.FAILURE,
+        payload: {
+          ok: false,
+          command: 'remove',
+          workspace,
+          library,
+          name,
+          dryRun: false,
+          workspaces: wsReports,
+          trashedTo,
+          errors: [makeError('IO_ERROR', `Skill trashed to ${trashedTo} but failed updating meta.json: ${err.message}`, { name, path: getMetaPath(library) })],
+        },
+      };
+    }
+  }
+
+  // Automatically run global sync afterwards
+  const syncRes = syncGlobalSkills(library, home, latestMetaData);
+  const exitCode = chooseExitCode(syncRes.errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'remove',
+      workspace,
+      library,
+      name,
+      dryRun: false,
+      workspaces: wsReports,
+      trashedTo,
+      globalRemoved,
+      globalSync: {
+        globalCategories: syncRes.globalCategories,
+        linked: syncRes.linked,
+        removed: syncRes.removed,
+        conflicts: syncRes.conflicts,
+        workspacesCleaned: syncRes.workspacesCleaned,
+      },
+      errors: syncRes.errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Trash command (list / restore / delete / empty)
+// ---------------------------------------------------------------------------
+
+function cmdTrash({ workspace, library, home, args, replace }) {
+  const action = args.length > 0 ? args[0] : 'list';
+  const validActions = new Set(['list', 'restore', 'delete', 'empty']);
+  if (!validActions.has(action)) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        errors: [
+          makeError(
+            'USAGE_ERROR',
+            `Unknown trash subcommand "${action}". Expected one of: list, restore, delete, empty`
+          ),
+        ],
+      },
+    };
+  }
+
+  if (action !== 'restore' && replace) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        errors: [makeError('USAGE_ERROR', '--replace is only valid with trash restore')],
+      },
+    };
+  }
+
+  if (action === 'list') {
+    if (args.length > 1) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'trash',
+          action: 'list',
+          workspace,
+          library,
+          items: [],
+          errors: [makeError('USAGE_ERROR', 'trash list does not accept extra arguments')],
+        },
+      };
+    }
+    const items = readTrashEntries(library);
+    return {
+      exitCode: EXIT_CODES.OK,
+      payload: {
+        ok: true,
+        command: 'trash',
+        action: 'list',
+        workspace,
+        library,
+        items,
+        errors: [],
+      },
+    };
+  }
+
+  if (action === 'empty') {
+    if (args.length > 1) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'trash',
+          action: 'empty',
+          workspace,
+          library,
+          deletedCount: 0,
+          deletedIds: [],
+          errors: [makeError('USAGE_ERROR', 'trash empty does not accept extra arguments')],
+        },
+      };
+    }
+    const trashRoot = getTrashRoot(library);
+    const deletedIds = [];
+    const errors = [];
+    let entries = [];
+    try {
+      entries = fs.readdirSync(trashRoot, { withFileTypes: true });
+    } catch (err) {
+      if (!err || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) {
+        errors.push(makeError('IO_ERROR', `Failed to read trash directory: ${err.message}`, { path: trashRoot }));
+      }
+    }
+
+    for (const entry of entries) {
+      const id = entry.name;
+      if (!isValidTrashId(id)) continue;
+      const entryDir = path.join(trashRoot, id);
+      if (!isValidTrashSkillDir(entryDir)) continue;
+      try {
+        safeRemoveDirectory(entryDir);
+        removeTrashMetaBestEffort(library, id);
+        deletedIds.push(id);
+      } catch (err) {
+        errors.push(makeError('IO_ERROR', `Failed to permanently delete "${id}": ${err.message}`, { name: id, path: entryDir }));
+      }
+    }
+
+    // Clean up orphaned metadata sidecars if any remain
+    const metaDir = getTrashMetaDir(library);
+    try {
+      if (fs.existsSync(metaDir)) {
+        for (const f of fs.readdirSync(metaDir)) {
+          if (!f.endsWith('.json')) continue;
+          const id = f.slice(0, -5);
+          if (!fs.existsSync(path.join(trashRoot, id))) {
+            removeTrashMetaBestEffort(library, id);
+          }
+        }
+      }
+    } catch {
+      // ignore metadata cleanup errors
+    }
+
+    deletedIds.sort(cmpAscii);
+    const exitCode = errors.length === 0 ? EXIT_CODES.OK : deletedIds.length > 0 ? EXIT_CODES.PARTIAL : EXIT_CODES.FAILURE;
+    return {
+      exitCode,
+      payload: {
+        ok: errors.length === 0,
+        command: 'trash',
+        action: 'empty',
+        workspace,
+        library,
+        deletedCount: deletedIds.length,
+        deletedIds,
+        errors,
+      },
+    };
+  }
+
+  // restore or delete requires an exact trash entry id
+  if (args.length !== 2) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        id: args[1] || null,
+        errors: [makeError('USAGE_ERROR', `trash ${action} requires exactly one trash entry id`)],
+      },
+    };
+  }
+
+  const id = args[1];
+  if (!isValidTrashId(id)) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        id,
+        errors: [
+          makeError(
+            'INVALID_NAME',
+            `Invalid trash id "${id}": must match ${SKILL_NAME_RE} without path separators or ".."`,
+            { name: id }
+          ),
+        ],
+      },
+    };
+  }
+
+  const trashRoot = getTrashRoot(library);
+  const entryDir = path.join(trashRoot, id);
+  if (!isValidTrashSkillDir(entryDir)) {
+    return {
+      exitCode: EXIT_CODES.NOT_FOUND,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action,
+        workspace,
+        library,
+        id,
+        errors: [
+          makeError('TRASH_NOT_FOUND', `Trash entry "${id}" was not found`, { name: id, path: entryDir }),
+        ],
+      },
+    };
+  }
+
+  const sidecar = readTrashMeta(library, id);
+  const fallback = parseTrashIdFallback(id);
+  const targetName = sidecar && isValidSkillName(sidecar.name) ? sidecar.name : fallback.name;
+
+  if (action === 'delete') {
+    try {
+      safeRemoveDirectory(entryDir);
+      removeTrashMetaBestEffort(library, id);
+    } catch (err) {
+      return {
+        exitCode: EXIT_CODES.FAILURE,
+        payload: {
+          ok: false,
+          command: 'trash',
+          action: 'delete',
+          workspace,
+          library,
+          id,
+          name: isValidSkillName(targetName) ? targetName : null,
+          errors: [makeError('IO_ERROR', `Failed to permanently delete "${id}": ${err.message}`, { name: id, path: entryDir })],
+        },
+      };
+    }
+    return {
+      exitCode: EXIT_CODES.OK,
+      payload: {
+        ok: true,
+        command: 'trash',
+        action: 'delete',
+        workspace,
+        library,
+        id,
+        name: isValidSkillName(targetName) ? targetName : null,
+        errors: [],
+      },
+    };
+  }
+
+  // action === 'restore'
+  if (!isValidSkillName(targetName)) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: null,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [makeError('INVALID_NAME', `Cannot restore trash entry "${id}": invalid target skill name "${targetName}"`, { name: id })],
+      },
+    };
+  }
+
+  // (v1.0.0 review A#8) Validate meta.json before moving anything: restore used to move the
+  // entry and delete its sidecar first, then fail and lose the saved tags.
+  const metaRes = readLibraryMeta(library);
+  if (!metaRes.ok) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: targetName,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [metaRes.error],
+      },
+    };
+  }
+
+  const skillsDir = getLibrarySkillsDir(library);
+  const destDir = getExpectedSkillDir(library, targetName);
+  const destExists = fs.existsSync(destDir);
+  if (destExists && !replace) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: targetName,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [
+          makeError(
+            'SKILL_EXISTS',
+            `Skill "${targetName}" already exists in library (pass --replace to overwrite)`,
+            { name: targetName, path: destDir }
+          ),
+        ],
+      },
+    };
+  }
+
+  let trashedPath = null;
+  let replacedTrashId = null;
+  try {
+    fs.mkdirSync(skillsDir, { recursive: true });
+    if (destExists) {
+      const ts = formatTimestamp();
+      const alloc = allocateTrashPath(library, targetName, ts, entryDir);
+      const prevMeta =
+        metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, targetName)
+          ? metaRes.data.skills[targetName]
+          : null;
+      renameSyncSafe(destDir, alloc.path);
+      trashedPath = canonicalPath(alloc.path);
+      replacedTrashId = alloc.id;
+      writeTrashMetaBestEffort(library, replacedTrashId, {
+        name: targetName,
+        trashedAt: new Date().toISOString(),
+        reason: 'replace',
+        meta: prevMeta,
+      });
+    }
+
+    try {
+      renameSyncSafe(entryDir, destDir);
+    } catch (renameErr) {
+      if (trashedPath && !fs.existsSync(destDir)) {
+        try {
+          renameSyncSafe(trashedPath, destDir);
+          if (replacedTrashId) removeTrashMetaBestEffort(library, replacedTrashId);
+        } catch {
+          // ignore rollback error
+        }
+      }
+      throw renameErr;
+    }
+  } catch (err) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: targetName,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [makeError('IO_ERROR', `Failed to restore "${targetName}": ${err.message}`, { name: targetName, path: destDir })],
+      },
+    };
+  }
+
+  removeTrashMetaBestEffort(library, id);
+
+  // Restore saved skill metadata (tags, source, etc.) if present in sidecar
+  const errors = [];
+  let restoredTags = [];
+  const savedMeta =
+    sidecar && sidecar.meta && typeof sidecar.meta === 'object' && !Array.isArray(sidecar.meta)
+      ? sidecar.meta
+      : null;
+
+  // metaRes was validated before the move (v1.0.0 review A#8)
+  let latestMetaData = metaRes.data;
+  if (savedMeta) {
+    const nextData = {
+      ...metaRes.data,
+      version: META_VERSION,
+      skills: {
+        ...metaRes.data.skills,
+        [targetName]: savedMeta,
+      },
+    };
+    try {
+      writeLibraryMeta(library, nextData);
+      latestMetaData = nextData;
+      restoredTags = getSkillTagsFromMeta(nextData, targetName);
+    } catch (err) {
+      errors.push(
+        makeError('IO_ERROR', `Restored "${targetName}" but failed updating meta.json: ${err.message}`, {
+          name: targetName,
+          path: getMetaPath(library),
+        })
+      );
+    }
+  } else if (destExists) {
+    // Legacy trash item without sidecar replaced an existing skill: do not silently carry over
+    // the replaced skill's tags/source onto the restored legacy copy (the replaced copy's meta is preserved in its own trash sidecar).
+    if (metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, targetName)) {
+      const nextData = {
+        ...metaRes.data,
+        version: META_VERSION,
+        skills: { ...metaRes.data.skills },
+      };
+      delete nextData.skills[targetName];
+      try {
+        writeLibraryMeta(library, nextData);
+        latestMetaData = nextData;
+      } catch (err) {
+        errors.push(
+          makeError('IO_ERROR', `Restored "${targetName}" but failed clearing replaced metadata: ${err.message}`, {
+            name: targetName,
+            path: getMetaPath(library),
+          })
+        );
+      }
+    }
+    restoredTags = [];
+  } else {
+    restoredTags = getSkillTagsFromMeta(metaRes.data, targetName);
+  }
+
+  if (destExists) {
+    errors.push(...resyncReplacedSkill(library, home, targetName));
+  } else if (isSkillGlobal(latestMetaData, targetName)) {
+    const syncRes = syncGlobalSkills(library, home, latestMetaData);
+    errors.push(...syncRes.errors);
+  }
+
+  const exitCode = chooseExitCode(errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'trash',
+      action: 'restore',
+      workspace,
+      library,
+      id,
+      name: targetName,
+      replaced: destExists,
+      trashedPath,
+      tags: restoredTags,
+      errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Resync command (rebuild mirror copies after external library sync)
+// ---------------------------------------------------------------------------
+
+function cmdResync({ workspace, library, home, names }) {
+  const libSkills = readLibrarySkills(library);
+  const targets = names && names.length > 0 ? [...new Set(names)] : Array.from(libSkills.keys()).sort(cmpAscii);
+  const invalid = targets.filter((n) => !isValidSkillName(n));
+  if (invalid.length > 0) {
+    return {
+      exitCode: EXIT_CODES.USAGE,
+      payload: {
+        ok: false,
+        command: 'resync',
+        workspace,
+        library,
+        synced: [],
+        errors: invalid.map((n) => makeError('INVALID_NAME', `Invalid skill name "${n}"`, { name: n })),
+      },
+    };
+  }
+
+  const synced = [];
+  const errors = [];
+  for (const name of targets) {
+    if (!libSkills.has(name)) {
+      errors.push(makeError('SKILL_NOT_FOUND', `Skill "${name}" not found in library`, { name }));
+      continue;
+    }
+    const errs = resyncReplacedSkill(library, home, name);
+    errors.push(...errs);
+    synced.push(name);
+  }
+
+  const exitCode = chooseExitCode(errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'resync',
+      workspace,
+      library,
+      synced,
+      errors,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Argument parsing
+// ---------------------------------------------------------------------------
+
+function parseArgs(argv) {
+  const opts = {
+    command: null,
+    positionals: [],
+    workspace: null,
+    library: null,
+    json: false,
+    frame: null,
+    gzip: false,
+    name: undefined,
+    agents: undefined,
+    from: undefined,
+    replace: false,
+    fix: false,
+    dryRun: false,
+    help: false,
+    version: false,
+    parseErrors: [],
+  };
+
+  let stopFlags = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (stopFlags) {
+      if (opts.command === null) opts.command = arg;
+      else opts.positionals.push(arg);
+      continue;
+    }
+
+    if (arg === '--') {
+      stopFlags = true;
+      continue;
+    }
+
+    if (arg === '-h' || arg === '--help') {
+      opts.help = true;
+      continue;
+    }
+    if (arg === '-v' || arg === '--version') {
+      opts.version = true;
+      continue;
+    }
+    if (arg === '--json') {
+      opts.json = true;
+      continue;
+    }
+    if (arg === '--gzip') {
+      opts.gzip = true;
+      continue;
+    }
+    if (arg === '--replace') {
+      opts.replace = true;
+      continue;
+    }
+    if (arg === '--fix') {
+      opts.fix = true;
+      continue;
+    }
+    if (arg === '--dry-run') {
+      opts.dryRun = true;
+      continue;
+    }
+
+    const readValue = (flagName) => {
+      if (arg.startsWith(`${flagName}=`)) {
+        return arg.slice(flagName.length + 1);
+      }
+      if (i + 1 >= argv.length) {
+        opts.parseErrors.push(makeError('USAGE_ERROR', `Flag ${flagName} requires a value`));
+        return null;
+      }
+      i++;
+      return argv[i];
+    };
+
+    if (arg === '--workspace' || arg.startsWith('--workspace=')) {
+      opts.workspace = readValue('--workspace');
+      continue;
+    }
+    if (arg === '--library' || arg.startsWith('--library=')) {
+      opts.library = readValue('--library');
+      continue;
+    }
+    if (arg === '--frame' || arg.startsWith('--frame=')) {
+      const nonce = readValue('--frame');
+      if (nonce !== null) {
+        if (!NONCE_RE.test(nonce)) {
+          opts.parseErrors.push(
+            makeError('USAGE_ERROR', `Invalid --frame nonce "${nonce}": must match ${NONCE_RE}`)
+          );
+        } else {
+          opts.frame = nonce;
+        }
+      }
+      continue;
+    }
+    if (arg === '--name' || arg.startsWith('--name=')) {
+      opts.name = readValue('--name');
+      continue;
+    }
+    if (arg === '--agents' || arg.startsWith('--agents=')) {
+      opts.agents = readValue('--agents');
+      continue;
+    }
+    if (arg === '--from' || arg.startsWith('--from=')) {
+      opts.from = readValue('--from');
+      continue;
+    }
+
+    if (arg.startsWith('-')) {
+      opts.parseErrors.push(makeError('UNKNOWN_FLAG', `Unknown flag: ${arg}`));
+      continue;
+    }
+
+    if (opts.command === null) {
+      opts.command = arg;
+    } else {
+      opts.positionals.push(arg);
+    }
+  }
+
+  if (opts.json && opts.frame !== null) {
+    opts.parseErrors.push(makeError('CONFLICTING_FLAGS', 'Cannot combine --json and --frame'));
+  }
+
+  return opts;
+}
+
+// ---------------------------------------------------------------------------
+// Output formatting (human / --json / --frame)
+// ---------------------------------------------------------------------------
+
+function formatUsageText() {
+  const targetList = TARGETS.map((t) => `${t.dir} [${t.mode}] (${t.agents.join(', ')})`).join(', ');
+  const globalList = GLOBAL_TARGETS.map((t) => `${t.key} [${t.mode}] (${t.agents.join(', ')})`).join(', ');
+  return [
+    `orca-skill ${CLI_VERSION} — manage workspace & global skill links/mirrors across AI agents`,
+    '',
+    'Usage:',
+    '  orca-skill [global-options] <command> [args]',
+    '',
+    'Commands:',
+    '  list                                          List library skills, workspace & global status',
+    '  enable <name...> [--agents <a,b,...>]         Enable skill(s) for exact agent set (default: all)',
+    '  disable <name...>                             Disable skill(s) in the workspace',
+    '  global                                        Show global categories and global skill links',
+    '  global set <category> on|off                  Toggle a global category and sync',
+    '  global sync                                   Reconcile global dirs and clean workspaces',
+    '  import <path> [--name <n>] [--replace]        Import a skill folder into the library',
+    '  install <github-url>                          Download a GitHub repo/folder and list the skills in it',
+    '  install --from <token> [--replace] -- <name...>  Install skills listed by the previous step',
+    '  doctor [--fix]                                Check (and optionally fix) workspace & global links',
+    '  tags <name> [--] [tag...]                     Set (or clear) tags for a library skill (auto-syncs global)',
+    '  remove <name> [--dry-run]                     Disable across workspaces & global dirs and trash skill',
+    '  trash [list]                                  List skills currently in the library recycle bin',
+    '  trash restore [--replace] <id>                Restore a skill (and its tags) from the recycle bin',
+    '  trash delete <id>                             Permanently delete a skill from the recycle bin',
+    '  trash empty                                   Permanently delete all skills from the recycle bin',
+    '  resync [name...]                              Rebuild mirrors in registered workspaces & global dirs',
+    '',
+    'Global options:',
+    '  --workspace <path>                            Target workspace directory (default: cwd)',
+    '  --library <path>                              Override ORCA_SKILL_LIBRARY (~/.orca-skill-library)',
+    '  --json                                        Output single JSON document on stdout',
+    '  --frame <nonce>                               Output base64-framed JSON (<=64 char lines)',
+    '  --gzip                                        With --frame: gzip the JSON before base64 (about 6x fewer lines)',
+    '  -h, --help                                    Show this help message',
+    '  -v, --version                                 Show version',
+    '',
+    `Agents:         ${ALL_AGENT_IDS.join(', ')}`,
+    `Project dirs:   ${targetList}`,
+    `Global dirs:    ${globalList}`,
+    'Exit codes: 0 ok, 1 usage error, 2 partial/conflicts, 3 not found, 4 other failure',
+  ].join('\n');
+}
+
+function formatHuman(payload) {
+  const lines = [];
+  const cmd = payload.command;
+
+  if (cmd === 'list') {
+    lines.push(`Workspace: ${payload.workspace}`);
+    lines.push(`Library:   ${payload.library}`);
+    if (payload.globalCategories && payload.globalCategories.length > 0) {
+      lines.push(`Global:    ${payload.globalCategories.join(', ')}`);
+    }
+    if (payload.skills.length === 0) {
+      lines.push('No skills in library.');
+    } else {
+      for (const s of payload.skills) {
+        const mark = s.global ? '[glb]' : s.enabled ? '[on] ' : '[off]';
+        const linkSummary = TARGETS.map((t) => `${t.id}:${s.links[t.dir].status}`).join(' ');
+        const tagSummary = s.tags && s.tags.length > 0 ? ` [${s.tags.join(', ')}]` : '';
+        const desc = s.description ? ` — ${s.description}` : '';
+        lines.push(`${mark} ${s.name} (${linkSummary})${tagSummary}${desc}`);
+      }
+    }
+    if (payload.missingFromLibrary && payload.missingFromLibrary.length > 0) {
+      lines.push('');
+      lines.push('Enabled in record but missing from library:');
+      for (const m of payload.missingFromLibrary) {
+        const linkSummary = TARGETS.map((t) => `${t.id}:${m.links[t.dir].status}`).join(' ');
+        lines.push(`  ! ${m.name} (${linkSummary})`);
+      }
+    }
+  } else if (cmd === 'enable' || cmd === 'disable') {
+    for (const r of payload.results || []) {
+      const linkSummary = TARGETS.map((t) => {
+        const l = r.links[t.dir];
+        return l ? `${t.id}:${l.action || l.status}` : `${t.id}:-`;
+      }).join(' ');
+      const state = r.ok ? 'ok' : 'partial/error';
+      lines.push(`${cmd} ${r.name}: ${state} (${linkSummary})`);
+    }
+  } else if (cmd === 'global') {
+    const cats = payload.globalCategories && payload.globalCategories.length > 0
+      ? payload.globalCategories.join(', ')
+      : '(none)';
+    if (payload.action === 'status') {
+      lines.push(`Global categories: ${cats}`);
+      if (!payload.skills || payload.skills.length === 0) {
+        lines.push('No global skills.');
+      } else {
+        for (const s of payload.skills) {
+          const linkSummary = GLOBAL_TARGETS.map((t) => `${t.id}:${s.links[t.key].status}`).join(' ');
+          const tagSummary = s.tags && s.tags.length > 0 ? ` [${s.tags.join(', ')}]` : '';
+          lines.push(`  * ${s.name} (${linkSummary})${tagSummary}`);
+        }
+      }
+      if (payload.conflicts && payload.conflicts.length > 0) {
+        lines.push(`Conflicts (${payload.conflicts.length}):`);
+        for (const c of payload.conflicts) {
+          lines.push(`  - ${c.name} at ${c.dir} (${c.detail || 'conflict'})`);
+        }
+      }
+    } else {
+      const header =
+        payload.action === 'set' && payload.category !== undefined
+          ? `global set "${payload.category}" ${payload.enabled ? 'on' : 'off'}`
+          : 'global sync';
+      lines.push(
+        `${header}: categories=[${cats}] linked=${(payload.linked || []).length} removed=${(payload.removed || []).length} conflicts=${(payload.conflicts || []).length} workspacesCleaned=${(payload.workspacesCleaned || []).length}`
+      );
+    }
+  } else if (cmd === 'import') {
+    if (payload.ok) {
+      const replacedMsg = payload.replaced ? ` (previous copy moved to ${payload.trashedPath})` : '';
+      lines.push(
+        `Imported "${payload.name}" -> ${payload.destination} (${payload.fileCount} files, ${payload.totalBytes} bytes)${replacedMsg}`
+      );
+    }
+  } else if (cmd === 'install') {
+    if (payload.phase === 'scan' && payload.ok) {
+      const src = payload.source;
+      lines.push(`Source: ${src.url} @ ${String(src.commit).slice(0, 12)}`);
+      if (payload.candidates.length === 0) {
+        lines.push('No SKILL.md found.');
+      } else {
+        for (const c of payload.candidates) {
+          const flag = c.problem ? ` [${c.problem.code}]` : c.exists ? ' [exists]' : '';
+          lines.push(`  - ${c.name}${flag}  ${c.path || '.'}  (${c.fileCount} files)`);
+        }
+        lines.push(`Install with: orca-skill install --from ${payload.token} -- <name...>`);
+      }
+    } else if (payload.phase === 'install') {
+      for (const item of payload.installed || []) {
+        lines.push(`Installed "${item.name}"${item.replaced ? ' (replaced; previous copy in .trash)' : ''}`);
+      }
+    }
+  } else if (cmd === 'doctor') {
+    if (payload.fixed && payload.fixed.length > 0) {
+      lines.push(`Fixed (${payload.fixed.length}):`);
+      for (const f of payload.fixed) {
+        lines.push(`  - ${f.action}: ${f.path}`);
+      }
+    }
+    if (payload.issues && payload.issues.length > 0) {
+      lines.push(`Issues (${payload.issues.length}):`);
+      for (const iss of payload.issues) {
+        lines.push(`  - [${iss.type}] ${iss.message}`);
+      }
+    } else if (payload.ok) {
+      lines.push('Doctor: all checks passed.');
+    }
+  } else if (cmd === 'tags') {
+    if (payload.ok) {
+      const tagStr = payload.tags && payload.tags.length > 0 ? payload.tags.join(', ') : '(none)';
+      lines.push(`tags ${payload.name}: ${tagStr}`);
+    }
+  } else if (cmd === 'remove') {
+    if (payload.dryRun && payload.ok) {
+      const presentWs = (payload.workspaces || []).filter((w) => w.present);
+      lines.push(`remove ${payload.name} (dry-run): would disable in ${presentWs.length} workspace(s)`);
+      for (const w of payload.workspaces || []) {
+        lines.push(`  - [${w.action}] ${w.path}`);
+      }
+    } else if (!payload.dryRun && payload.ok) {
+      const disabledCount = (payload.workspaces || []).filter((w) => w.action === 'disabled').length;
+      lines.push(`Removed "${payload.name}" -> ${payload.trashedTo} (disabled in ${disabledCount} workspace(s))`);
+    } else if (payload.workspaces && payload.workspaces.length > 0) {
+      for (const w of payload.workspaces) {
+        lines.push(`  - [${w.action}] ${w.path}`);
+      }
+    }
+  } else if (cmd === 'trash') {
+    if (payload.action === 'list') {
+      if (!payload.items || payload.items.length === 0) {
+        lines.push('Trash is empty.');
+      } else {
+        lines.push(`Trash (${payload.items.length}):`);
+        for (const item of payload.items) {
+          const tagSummary = item.tags && item.tags.length > 0 ? ` [${item.tags.join(', ')}]` : '';
+          const conflictMark = item.existsInLibrary ? ' [exists in library]' : '';
+          lines.push(`  - ${item.id} (${item.name}, ${item.trashedAt})${tagSummary}${conflictMark}`);
+        }
+      }
+    } else if (payload.action === 'restore' && payload.ok) {
+      const rep = payload.replaced ? ' (replaced existing copy; previous copy moved to trash)' : '';
+      lines.push(`Restored "${payload.name}" from ${payload.id}${rep}`);
+    } else if (payload.action === 'delete' && payload.ok) {
+      lines.push(`Permanently deleted "${payload.id}" from trash.`);
+    } else if (payload.action === 'empty' && payload.ok) {
+      lines.push(`Emptied trash (${payload.deletedCount} item(s) permanently deleted).`);
+    }
+  } else if (cmd === 'resync') {
+    lines.push(`Resynced ${(payload.synced || []).length} skill(s).`);
+  }
+
+  if (payload.errors && payload.errors.length > 0) {
+    // Avoid duplicating doctor issues already printed above
+    if (cmd !== 'doctor') {
+      for (const err of payload.errors) {
+        lines.push(`Error [${err.code}]: ${err.message}`);
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function encodeFramedOutput(payload, nonce, exitCode, gzip = false) {
+  const json = Buffer.from(JSON.stringify(payload), 'utf8');
+  // A gzipped body starts with 1f 8b, which plain JSON never does, so readers can tell them apart.
+  const b64 = (gzip ? zlib.gzipSync(json, { level: 9 }) : json).toString('base64');
+  const chunks = b64.match(/.{1,64}/g) || [];
+  return [`ORCA-SKILL-BEGIN ${nonce}`, ...chunks, `ORCA-SKILL-END ${nonce} ${exitCode}`].join('\n') + '\n';
+}
+
+// While `runCliCaptured` runs, output goes to a buffer instead of the process streams.
+let outputSink = null;
+
+function writeStdout(text) {
+  if (outputSink) outputSink.stdout += text;
+  else process.stdout.write(text);
+}
+
+function writeStderr(text) {
+  if (outputSink) outputSink.stderr += text;
+  else process.stderr.write(text);
+}
+
+/**
+ * Runs the CLI inside the calling process and returns what it would have printed. The Loadout
+ * worker uses it for quick commands, so a refresh costs no new Node process (slow on Windows).
+ */
+export function runCliCaptured(argv) {
+  const outer = outputSink;
+  outputSink = { stdout: '', stderr: '' };
+  try {
+    const exitCode = runCli(argv);
+    return { exitCode, stdout: outputSink.stdout, stderr: outputSink.stderr };
+  } finally {
+    outputSink = outer;
+  }
+}
+
+function emitOutput(opts, payload, exitCode) {
+  if (opts.frame !== null) {
+    // Single write to stdout; nothing on stderr so PTY stream stays intact
+    writeStdout(encodeFramedOutput(payload, opts.frame, exitCode, opts.gzip));
+    return;
+  }
+  if (opts.json) {
+    writeStdout(JSON.stringify(payload, null, 2) + '\n');
+    return;
+  }
+  const text = formatHuman(payload);
+  if (text.length > 0) {
+    if (exitCode === EXIT_CODES.OK || exitCode === EXIT_CODES.PARTIAL) {
+      writeStdout(text + '\n');
+    } else {
+      writeStderr(text + '\n');
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Main CLI entrypoint
+// ---------------------------------------------------------------------------
+
+export function runCli(argv) {
+  const opts = parseArgs(argv);
+  const library = resolveLibraryRoot(opts.library);
+  const home = resolveHomeDir();
+
+  if (opts.help && opts.frame === null && !opts.json) {
+    writeStdout(formatUsageText() + '\n');
+    return EXIT_CODES.OK;
+  }
+  if (opts.version && opts.frame === null && !opts.json) {
+    writeStdout(`${CLI_VERSION}\n`);
+    return EXIT_CODES.OK;
+  }
+
+  const fallbackWorkspace = opts.workspace ? path.resolve(expandHome(opts.workspace)) : process.cwd();
+
+  if (opts.parseErrors.length > 0) {
+    const payload = {
+      ok: false,
+      command: opts.command || null,
+      workspace: fallbackWorkspace,
+      library,
+      errors: opts.parseErrors,
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+
+  if (!opts.command) {
+    if (!opts.json && opts.frame === null) {
+      writeStdout(formatUsageText() + '\n');
+      return EXIT_CODES.USAGE;
+    }
+    const payload = {
+      ok: false,
+      command: null,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', 'Missing command. Expected one of: list, enable, disable, global, import, install, doctor, tags, remove, trash, resync')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+
+  const validCommands = new Set(['list', 'enable', 'disable', 'global', 'import', 'install', 'doctor', 'tags', 'remove', 'trash', 'resync']);
+  if (!validCommands.has(opts.command)) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [
+        makeError(
+          'UNKNOWN_COMMAND',
+          `Unknown command "${opts.command}". Expected one of: list, enable, disable, global, import, install, doctor, tags, remove, trash, resync`
+        ),
+      ],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+
+  // Validate command-specific flags
+  if (
+    (opts.command !== 'import' && opts.name !== undefined) ||
+    (opts.command !== 'import' && opts.command !== 'install' && opts.command !== 'trash' && opts.replace)
+  ) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--name is only valid with import; --replace only with import, install, and trash restore')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if (opts.command !== 'install' && opts.from !== undefined) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--from is only valid with the install command')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if (opts.command === 'install' && opts.from === undefined && (opts.positionals.length !== 1 || opts.replace)) {
+    const payload = {
+      ok: false,
+      command: 'install',
+      workspace: fallbackWorkspace,
+      library,
+      errors: [
+        makeError(
+          'USAGE_ERROR',
+          'install takes one GitHub link; to install from a download use install --from <token> [--replace] -- <name...>'
+        ),
+      ],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if (opts.command !== 'enable' && opts.agents !== undefined) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--agents is only valid with the enable command')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if (opts.command !== 'doctor' && opts.fix) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--fix is only valid with the doctor command')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if (opts.command !== 'remove' && opts.dryRun) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--dry-run is only valid with the remove command')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if ((opts.command === 'list' || opts.command === 'doctor') && opts.positionals.length > 0) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', `${opts.command} does not accept positional arguments`)],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if (opts.command === 'import' && opts.positionals.length > 1) {
+    const payload = {
+      ok: false,
+      command: 'import',
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', 'import accepts exactly one source path')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  if (opts.command === 'remove' && opts.positionals.length > 1) {
+    const payload = {
+      ok: false,
+      command: 'remove',
+      workspace: fallbackWorkspace,
+      library,
+      name: opts.positionals[0] || null,
+      dryRun: opts.dryRun,
+      workspaces: [],
+      trashedTo: null,
+      errors: [makeError('USAGE_ERROR', 'remove accepts exactly one skill name')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+
+  // Resolve workspace (required for workspace commands; best-effort for import/tags/global/trash)
+  let workspace;
+  if (
+    (opts.command === 'import' ||
+      opts.command === 'install' ||
+      opts.command === 'tags' ||
+      opts.command === 'global' ||
+      opts.command === 'trash' ||
+      opts.command === 'resync') &&
+    !opts.workspace
+  ) {
+    workspace = canonicalPath(process.cwd());
+  } else {
+    const wsRes = resolveWorkspaceDir(opts.workspace);
+    if (!wsRes.ok) {
+      const payload = {
+        ok: false,
+        command: opts.command,
+        workspace: fallbackWorkspace,
+        library,
+        errors: [wsRes.error],
+      };
+      emitOutput(opts, payload, wsRes.exitCode);
+      return wsRes.exitCode;
+    }
+    workspace = wsRes.workspace;
+  }
+
+  let result;
+  try {
+    if (opts.command === 'list') {
+      result = withCanonicalCache(() => cmdList({ workspace, library, home }));
+    } else if (opts.command === 'enable') {
+      result = cmdEnable({ workspace, library, names: opts.positionals, agents: opts.agents });
+    } else if (opts.command === 'disable') {
+      result = cmdDisable({ workspace, library, names: opts.positionals });
+    } else if (opts.command === 'global') {
+      result = cmdGlobal({ workspace, library, home, args: opts.positionals });
+    } else if (opts.command === 'import') {
+      result = cmdImport({
+        workspace,
+        library,
+        home,
+        sourcePath: opts.positionals[0],
+        explicitName: opts.name,
+        replace: opts.replace,
+      });
+    } else if (opts.command === 'install') {
+      result =
+        opts.from !== undefined
+          ? cmdInstallFrom({ workspace, library, home, token: opts.from, names: opts.positionals, replace: opts.replace })
+          : cmdInstallScan({ workspace, library, url: opts.positionals[0] });
+    } else if (opts.command === 'doctor') {
+      result = cmdDoctor({ workspace, library, home, fix: opts.fix });
+    } else if (opts.command === 'tags') {
+      result = cmdTags({ workspace, library, home, args: opts.positionals });
+    } else if (opts.command === 'remove') {
+      result = cmdRemove({
+        workspace,
+        library,
+        home,
+        name: opts.positionals[0],
+        dryRun: opts.dryRun,
+      });
+    } else if (opts.command === 'trash') {
+      result = cmdTrash({
+        workspace,
+        library,
+        home,
+        args: opts.positionals,
+        replace: opts.replace,
+      });
+    } else if (opts.command === 'resync') {
+      result = cmdResync({
+        workspace,
+        library,
+        home,
+        names: opts.positionals,
+      });
+    }
+  } catch (err) {
+    result = {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: opts.command,
+        workspace,
+        library,
+        errors: [makeError('INTERNAL_ERROR', err && err.message ? err.message : String(err))],
+      },
+    };
+  }
+
+  emitOutput(opts, result.payload, result.exitCode);
+  return result.exitCode;
+}
+
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return pathsEqual(realpathSyncNative(process.argv[1]), realpathSyncNative(fileURLToPath(import.meta.url)));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  process.exitCode = runCli(process.argv.slice(2));
+}

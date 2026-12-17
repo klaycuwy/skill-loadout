@@ -9,7 +9,7 @@ import { cancelledError, errorMessageOf, SkillSyncError } from './errors'
 import type { CliRunOptions, CliRunOutcome } from './orcaCli'
 import type { OrcaSkillResult, TargetInfo } from './protocol'
 import { createSerialQueue, type SerialQueue } from './remote'
-import { findPluginRepoRoot, type FindRepoOptions } from './selfUpdate'
+import { defaultModuleDir, findPluginRepoRoot, type FindRepoOptions } from './selfUpdate'
 import { buildSkillArgv, type SkillCommand } from './skills'
 
 const MAX_OUTPUT_CHARS = 16 * 1024 * 1024
@@ -227,7 +227,17 @@ export function resolveLocalCliScript(options: ResolveLocalCliOptions = {}): str
     )
   }
 
-  // 1. Installed local copy under <library>/bin/orca-skill.mjs (or orca-skill)
+  // 1. The copy shipped inside this plugin (`<plugin>/cli/orca-skill.mjs`, kept identical to the
+  // repository's `cli/orca-skill.mjs`). A catalog install has only the plugin folder, so this is
+  // the one it can use; it also always matches the panel's protocol, so it wins over a library
+  // copy that an older install-local.ps1 may have left behind.
+  const moduleDir = options.moduleDir === undefined ? defaultModuleDir() : options.moduleDir
+  if (moduleDir) {
+    const shipped = paths.join(moduleDir, '..', 'cli', 'orca-skill.mjs')
+    if (isFile(shipped)) return shipped
+  }
+
+  // 2. Installed local copy under <library>/bin/orca-skill.mjs (or orca-skill)
   const envLib = envValue(env, 'ORCA_SKILL_LIBRARY', platform)?.trim()
   const home = getHomeDir(env, platform)
   const libraryDir = envLib
@@ -244,7 +254,7 @@ export function resolveLocalCliScript(options: ResolveLocalCliOptions = {}): str
     }
   }
 
-  // 2. Bundled CLI inside the local Skill Loadout plugin repository checkout
+  // 3. CLI inside the local Skill Loadout plugin repository checkout
   // (findPluginRepoRoot only checks explicit pluginRepoPath, moduleDir, and USERPROFILE/HOME;
   // it never walks process.cwd(), so an untrusted workspace cannot supply the CLI: v1.0.0 review D4)
   try {
@@ -264,7 +274,7 @@ export function resolveLocalCliScript(options: ResolveLocalCliOptions = {}): str
 
   throw new SkillSyncError(
     'local_cli_not_installed',
-    'Could not find local cli/orca-skill.mjs. Run scripts/install-local.ps1 or set "Plugin repo path" in Skill Loadout settings.'
+    'Could not find orca-skill.mjs: neither the copy shipped in the plugin nor a library or repository copy. Reinstall Skill Loadout or set "Plugin repo path" in its settings.'
   )
 }
 

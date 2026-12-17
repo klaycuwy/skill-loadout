@@ -13,7 +13,7 @@ import { createActivate, type WorkerDeps } from './worker'
 import { pathFromWorkspaceId } from './target'
 import { resetTerminalSweepForTests } from './remote'
 
-const PATH = "/home/klaycuwy/orca/projects/bob's orca skill"
+const PATH = "/home/alice/projects/bob's orca skill"
 const REPO = '429bc7e6-4094-491c-b608-ec89900df349'
 const ID = `${REPO}::${PATH}`
 const LIST = { ok: true, command: 'list', skills: [{ name: 'alpha', enabled: false }], errors: [] }
@@ -82,15 +82,15 @@ test('skills.list sends the documented argument arrays and returns the decoded J
   const nonce = /--frame '([0-9a-f]{24})'/.exec(command)?.[1] ?? ''
   assert.equal(
     command,
-    `"$HOME/.orca-skill-library/bin/orca-skill" list --workspace '/home/klaycuwy/orca/projects/bob'\\''s orca skill' --frame '${nonce}' --gzip; printf '%s_%s:%d\\n' OSK_DONE ${nonce} $?`
+    `"$HOME/.orca-skill-library/bin/orca-skill" list --workspace '/home/alice/projects/bob'\\''s orca skill' --frame '${nonce}' --gzip; printf '%s_%s:%d\\n' OSK_DONE ${nonce} $?`
   )
   const env = ['--environment', 'env-1']
   assert.deepEqual(fake.calls, [
     ['environment', 'list', '--json'],
-    ['terminal', 'create', ...env, '--worktree', `id:${ID}`, '--title', 'skill-sync', '--command', command, '--json'],
+    ['terminal', 'create', ...env, '--worktree', `id:${ID}`, '--title', 'skill-loadout', '--command', command, '--json'],
     ['terminal', 'read', ...env, '--terminal', 'term_1', '--cursor', '0', '--limit', '2000', '--json'],
     ['terminal', 'close', ...env, '--terminal', 'term_1', '--tab', '--json'],
-    // The first run in a workspace also looks for `skill-sync` tabs a past run left open.
+    // The first run in a workspace also looks for `skill-loadout` tabs a past run left open.
     ['terminal', 'list', ...env, '--worktree', `id:${ID}`, '--include-visual-layouts', '--json']
   ])
   assert.deepEqual(worker.refusals, [])
@@ -317,7 +317,7 @@ test('no focused workspace, and an id without a path, are clear errors', async (
 
 test('a new identity: workspace looks up its path on the server once, and opens it by identity', async () => {
   const NEW = 'identity:wt2:local:ea867836-034f-4dcc-acc8-6dd44557009a'
-  const NEW_PATH = '/home/klaycuwy/orca/workspaces/orca skill/new one'
+  const NEW_PATH = '/home/alice/workspaces/orca skill/new one'
   const { fake, worker } = await start(
     { ...answers(LIST), worktreePaths: { [NEW]: NEW_PATH } },
     { focused: NEW }

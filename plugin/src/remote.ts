@@ -38,7 +38,12 @@ export type RemoteOutput = {
   truncated: boolean
 }
 
-export const TERMINAL_TITLE = 'skill-sync'
+export const TERMINAL_TITLE = 'skill-loadout'
+/**
+ * Titles of our own short-lived tabs, for the leftover sweep: `skill-sync` is what versions
+ * before v1.1.0 used, and a tab one of them left open should still be cleaned up.
+ */
+const OWN_TERMINAL_TITLES: readonly unknown[] = [TERMINAL_TITLE, 'skill-sync']
 export const DEFAULT_POLL_INTERVAL_MS = 300
 
 const SENTINEL_PREFIX = 'OSK_DONE'
@@ -52,7 +57,7 @@ const CONNECT_RETRY_DELAYS_MS = [1_500, 3_000, 5_000]
 const CLOSE_RETRY_DELAYS_MS = [1_000, 2_500]
 const LIST_TIMEOUT_MS = 15_000
 /**
- * At most one sweep for leftover `skill-sync` tabs per workspace in this window. Over a slow
+ * At most one sweep for leftover `skill-loadout` tabs per workspace in this window. Over a slow
  * relayed link each `orca` call costs seconds, so this stays rare: in practice once per worker.
  */
 const SWEEP_INTERVAL_MS = 30 * 60_000
@@ -296,7 +301,7 @@ async function runNow(
     // `--tab` removes the whole tab: closing only the pane leaves an empty tab on a paired client,
     // which then keeps trying to reconnect to the terminal that is gone.
     // Never pass the caller's AbortSignal: switching workspaces aborts the request, and cleanup
-    // must still retry through transient relay/timeout failures so no `skill-sync` tab is left open.
+    // must still retry through transient relay/timeout failures so no `skill-loadout` tab is left open.
     closeTerminalInBackground(environmentArgs, handle, options)
     sweepLeftoverTerminals(target, environmentArgs, options, false)
   }
@@ -331,7 +336,7 @@ async function closeTerminal(
     } catch (err: unknown) {
       const rejected = err instanceof SkillSyncError && err.rejected
       if (rejected || attempt >= retryDelays.length) {
-        options.log?.(`skill-sync: could not close terminal ${handle}: ${errorMessageOf(err)}`)
+        options.log?.(`skill-loadout: could not close terminal ${handle}: ${errorMessageOf(err)}`)
         return
       }
       await sleep(retryDelays[attempt])
@@ -361,7 +366,7 @@ function terminalHandlesIn(node: unknown, out: string[]): void {
   }
 }
 
-/** Handles of every terminal pane inside a tab titled `skill-sync`. */
+/** Handles of every terminal pane inside a tab titled `skill-loadout` (or the older `skill-sync`). */
 export function skillSyncTabHandles(layouts: unknown): string[] {
   const handles: string[] = []
   const visitTabs = (node: unknown): void => {
@@ -373,7 +378,7 @@ export function skillSyncTabHandles(layouts: unknown): string[] {
     const n = node as Record<string, unknown>
     if (Array.isArray(n.tabs)) {
       for (const tab of n.tabs as Record<string, unknown>[]) {
-        if (tab && tab.title === TERMINAL_TITLE) terminalHandlesIn(tab.panes, handles)
+        if (tab && OWN_TERMINAL_TITLES.includes(tab.title)) terminalHandlesIn(tab.panes, handles)
       }
     }
     for (const [key, value] of Object.entries(n)) {
@@ -385,7 +390,7 @@ export function skillSyncTabHandles(layouts: unknown): string[] {
 }
 
 /**
- * Closes `skill-sync` tabs a past run left behind (a create that timed out after the server
+ * Closes `skill-loadout` / `skill-sync` tabs a past run left behind (a create that timed out after the server
  * had opened the terminal, a close that never got through, a worker that was restarted).
  * Only tabs whose command has finished, or that have been quiet for minutes, are closed, so a
  * run from another client of the same server is never cut short. Never throws.
@@ -425,11 +430,11 @@ function sweepLeftoverTerminals(
       const quietSince = typeof info?.lastOutputAt === 'number' ? info.lastOutputAt : null
       const stale = quietSince !== null && Date.now() - quietSince > SWEEP_STALE_MS
       if (!finished && !stale) continue
-      options.log?.(`skill-sync: closing leftover terminal ${handle}`)
+      options.log?.(`skill-loadout: closing leftover terminal ${handle}`)
       await closeTerminal(environmentArgs, handle, options)
     }
   })().catch((err: unknown) => {
-    options.log?.(`skill-sync: could not sweep leftover terminals: ${errorMessageOf(err)}`)
+    options.log?.(`skill-loadout: could not sweep leftover terminals: ${errorMessageOf(err)}`)
   })
 }
 

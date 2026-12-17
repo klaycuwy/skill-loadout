@@ -24,7 +24,7 @@ import {
   type ResolveNodeOptions
 } from './localCli'
 import { createSerialQueue } from './remote'
-import { checkUpdate, runUpdate, type SelfUpdateOptions } from './selfUpdate'
+import { checkUpdate, getInstallInfo, runUpdate, type SelfUpdateOptions } from './selfUpdate'
 import {
   runSkillCommand,
   validateAgentIds,
@@ -150,7 +150,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           try {
             return await runner(args, options)
           } finally {
-            // `orca plugin logs skill-sync` shows where a slow request spent its time.
+            // `orca plugin logs klaycuwy.skill-loadout` shows where a slow request spent its time.
             orca.log(`orca ${args.slice(0, 2).join(' ')}: ${Date.now() - startedAt} ms`)
           }
         })
@@ -379,6 +379,15 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
       }
     }
 
+    // How this copy was installed: the panel hides its git self-update for a catalog install,
+    // which Orca updates itself. Never throws; a probe failure means "assume a dev clone".
+    orca.panels.handle('plugin.info', () => {
+      try {
+        return getInstallInfo(deps.selfUpdateOptions)
+      } catch {
+        return { selfUpdate: true, version: null }
+      }
+    })
     orca.panels.handle('plugin.checkUpdate', (_input, { signal }) =>
       handlePluginAction<CheckUpdateResult>(checkUpdate, signal)
     )

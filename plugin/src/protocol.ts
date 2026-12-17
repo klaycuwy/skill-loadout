@@ -240,6 +240,12 @@ export type CheckUpdateResult = {
   dirty: boolean
 }
 
+/** Answer of `plugin.info`; see `InstallInfo` in selfUpdate.ts. */
+export type PluginInfo = {
+  selfUpdate: boolean
+  version: string | null
+}
+
 export type UpdateCommit = {
   hash: string
   subject: string
@@ -297,6 +303,7 @@ declare module 'orca' {
       input: { token: string; names: string[]; replace?: boolean; workspaceId?: string }
       output: SkillsResponse<InstallResult>
     }
+    'plugin.info': { input: undefined; output: PluginInfo }
     'plugin.checkUpdate': { input: undefined; output: PluginActionResponse<CheckUpdateResult> }
     'plugin.update': { input: undefined; output: PluginActionResponse<UpdateResult> }
   }

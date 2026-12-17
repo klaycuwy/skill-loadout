@@ -9,6 +9,7 @@ import {
   type ListResult,
   type OrcaSkillResult,
   type PluginActionResponse,
+  type PluginInfo,
   type RemoveResult,
   type SkillsResponse,
   type TargetInfo,
@@ -1540,6 +1541,11 @@ export class PanelController {
   }
 
   private async initUpdateCheck(): Promise<void> {
+    // A catalog install is updated by Orca itself: skip the git check entirely.
+    const info = await this.loadPluginInfo()
+    if (this.signal.aborted || this.disposed) return
+    if (info && !info.selfUpdate) return
+
     let cached = this.state.updateCheck
     if (!cached && this.bridge.storage) {
       try {
@@ -1558,8 +1564,31 @@ export class PanelController {
     }
   }
 
+  /**
+   * Asks the worker how this copy was installed. An older worker without `plugin.info` (or any
+   * odd answer) leaves `pluginInfo` null, which keeps the git self-update as before.
+   */
+  private async loadPluginInfo(): Promise<PluginInfo | null> {
+    try {
+      const res = (await this.bridge.plugin.request('plugin.info', undefined, {
+        signal: this.signal,
+        timeoutMs: 10_000
+      })) as Partial<PluginInfo> | null
+      if (!res || typeof res.selfUpdate !== 'boolean') return null
+      const info: PluginInfo = {
+        selfUpdate: res.selfUpdate,
+        version: typeof res.version === 'string' ? res.version : null
+      }
+      if (!this.signal.aborted && !this.disposed) this.patchState({ pluginInfo: info })
+      return info
+    } catch {
+      return null
+    }
+  }
+
   async checkPluginUpdate(options?: { silent?: boolean }): Promise<void> {
     if (this.state.updateChecking || this.state.updateBusy) return
+    if (this.state.pluginInfo?.selfUpdate === false) return
     const silent = options?.silent === true
     this.patchState({
       updateChecking: true,
@@ -1619,6 +1648,7 @@ export class PanelController {
 
   async updatePlugin(): Promise<void> {
     if (this.state.updateBusy || this.state.updateChecking) return
+    if (this.state.pluginInfo?.selfUpdate === false) return
     this.patchState({
       updateBusy: true,
       updateState: { kind: 'idle' }

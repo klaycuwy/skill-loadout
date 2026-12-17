@@ -287,3 +287,20 @@ test('quick commands run in-process and answer exactly as a separate Node proces
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// v1.1.0: a catalog install has only the plugin folder, so the CLI copy shipped inside it
+// (<plugin>/cli/orca-skill.mjs) is found first, ahead of an older library copy.
+test('resolveLocalCliScript prefers the CLI shipped inside the plugin folder', () => {
+  const pluginDir = 'C:\\Users\\alice\\AppData\\Roaming\\orca\\plugins\\klaycuwy.skill-loadout'
+  const shipped = `${pluginDir}\\cli\\orca-skill.mjs`
+  const installed = 'C:\\Users\\alice\\.orca-skill-library\\bin\\orca-skill.mjs'
+  assert.equal(
+    resolveLocalCliScript({
+      platform: 'win32',
+      env: { USERPROFILE: 'C:\\Users\\alice' },
+      moduleDir: `${pluginDir}\\src`,
+      isFile: (p) => p === shipped || p === installed
+    }),
+    shipped
+  )
+})

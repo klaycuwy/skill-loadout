@@ -235,12 +235,14 @@ test('skill-sync tabs are found inside split panes', () => {
           { type: 'group', tabs: [{ title: 'skill-sync', panes: { type: 'split', children: [
             { type: 'terminal', handle: 'a' }, { type: 'terminal', handle: 'b' }
           ] } }] },
-          { type: 'group', tabs: [{ title: 'bash', panes: { type: 'terminal', handle: 'c' } }] }
+          { type: 'group', tabs: [{ title: 'bash', panes: { type: 'terminal', handle: 'c' } }] },
+          // v1.1.0 renamed the tab; both the new and the old title are ours.
+          { type: 'group', tabs: [{ title: 'skill-loadout', panes: { type: 'terminal', handle: 'd' } }] }
         ]
       }
     }
   ])
-  assert.deepEqual(handles, ['a', 'b'])
+  assert.deepEqual(handles, ['a', 'b', 'd'])
 })
 
 test('abort during terminal create still learns the handle and closes it', async () => {

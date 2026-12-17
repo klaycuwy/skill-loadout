@@ -1,16 +1,53 @@
 # Skill Loadout
 
-Orca `trusted-worker` plugin (current release v1.0.0) that turns shared skills on or off for the
-focused workspace.
+在 Orca 侧边栏里按 Workspace 开关 skill：**Claude Code、Codex、Antigravity、CodeBuddy 共用一套 skill 库**，
+打开一个 skill，四个智能体同时生效；只影响当前 Workspace，不影响其他 Workspace。界面为中文。
+
+Turn shared skills on or off per workspace for Claude Code, Codex, Antigravity and CodeBuddy at once.
+The panel UI is in Chinese.
+
+## 功能
+
+- 按 Workspace 开关 skill，也可以只给指定的智能体启用
+- 按分类管理 skill，整类设为"全局"后对所有项目生效
+- 面板右上角 ＋ 从公开 GitHub 仓库检测并安装 skill
+- 删除的 skill 进回收站，可以还原
+- 远程 Linux/macOS 服务器 Workspace 和 Windows 本机 Workspace 都支持
+
+## 安装后还要做什么
+
+- **Windows 本机 Workspace**：装好即可用（插件自带 CLI），需要本机有 Node.js 20+。
+- **远程服务器 Workspace**：先在服务器上安装 `orca-skill` 命令行工具（需要 Node.js 20+）：
+
+  ```sh
+  git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
+  bash ~/skill-loadout/scripts/install-server.sh
+  ```
+
+skill 库在 `~/.orca-skill-library/skills/`（Windows 为 `%USERPROFILE%\.orca-skill-library\skills\`），
+每个 skill 一个文件夹，里面要有 `SKILL.md`。完整说明见
+[安装与使用](https://github.com/klaycuwy/skill-loadout/blob/main/docs/INSTALL.md)。
+
+## 权限
+
+这是"完全访问"类插件（`trusted-worker`）：它在你的电脑上运行自己的代码，用来调用本机 `orca` 命令
+（远程 Workspace）或本机 Node.js（Windows 本机 Workspace）。它只读写 skill 库、各 Workspace 里的
+`.claude/skills`、`.agents/skills`、`.agent/skills`、`.codebuddy/skills` 和 `.orca-skills.json`，
+以及你设为全局的分类对应的用户级 skill 目录。
+
+---
+
+## How it works (for developers)
 
 The worker runs on your desktop client and picks one of two execution paths:
 
 - **Remote Linux/macOS server workspace**: it starts your local `orca` command (never a shell), opens
   a short-lived terminal in the workspace with `orca terminal create`, runs the server's
-  `orca-skill` CLI ([protocol](../docs/cli-protocol.md)) with `--frame <nonce> --gzip`, reads the
+  `orca-skill` CLI ([protocol](https://github.com/klaycuwy/skill-loadout/blob/main/docs/cli-protocol.md)) with `--frame <nonce> --gzip`, reads the
   reply with `orca terminal read --cursor/--limit`, and closes the tab with
   `orca terminal close --terminal <handle> --tab`.
-- **Local Windows workspace**: it invokes this repository's `cli/orca-skill.mjs` directly with
+- **Local Windows workspace**: it invokes the CLI copy shipped in this folder (`cli/orca-skill.mjs`,
+  kept identical to the repository's `cli/orca-skill.mjs` by `scripts/bundle-cli.mjs`) directly with
   `--json` (quick commands such as `list`/`enable`/`disable`/`tags`/`global`/`doctor`/`remove`/`trash`
   run in the worker process; `install` runs in a Node child process). No terminal tab and no shell
   are used. Node.js 20+ is required on the local machine.
@@ -22,11 +59,11 @@ The worker runs on your desktop client and picks one of two execution paths:
 | Server environment | More than one server is saved in `orca environment list`. |
 | Orca CLI path | The local `orca` (`orca.exe` on Windows) is not found automatically. When empty, `ORCA_CLI_COMMAND` is tried next, then `PATH` and the default install location. |
 | Server orca-skill path | orca-skill is not at `~/.orca-skill-library/bin/orca-skill`. The manifest default is that literal path; clearing the setting also falls back to it. A leading `~/` or `$HOME/` is expanded by the server shell. |
-| Plugin repo path | The local `skill-loadout` git clone is not found automatically (used for local Windows CLI lookup and self-update). |
+| Plugin repo path | Development installs only: the local `skill-loadout` git clone is not found automatically (used for self-update and as a fallback CLI location). |
 
 ## Requests
 
-The worker declares 17 panel requests (types in [`src/protocol.ts`](./src/protocol.ts)):
+The worker declares 18 panel requests (types in [`src/protocol.ts`](./src/protocol.ts)):
 
 `skills.target`, `skills.list`, `skills.enable {names, workspaceId?}`,
 `skills.disable {names, workspaceId?}`, `skills.setAgents {name, agents, workspaceId?}`,
@@ -35,7 +72,7 @@ The worker declares 17 panel requests (types in [`src/protocol.ts`](./src/protoc
 `skills.trashList {workspaceId?}`, `skills.trashRestore {id, replace?, workspaceId?}`,
 `skills.trashDelete {id, workspaceId?}`, `skills.trashEmpty {workspaceId?}`,
 `skills.installScan {url, workspaceId?}`,
-`skills.install {token, names, replace?, workspaceId?}`, `plugin.checkUpdate`, `plugin.update`.
+`skills.install {token, names, replace?, workspaceId?}`, `plugin.info`, `plugin.checkUpdate`, `plugin.update`.
 
 - Library-level requests (`setTags`, `setGlobalCategory`, `remove`, `doctor`, `installScan`,
   `install`, and all `trash*` requests) also carry the `workspaceId` shown in the panel; if the
@@ -47,6 +84,11 @@ The worker declares 17 panel requests (types in [`src/protocol.ts`](./src/protoc
 
 ## Self-update
 
+`plugin.info` reports `{ selfUpdate, version }`. A copy Orca installed from its plugin catalog (or a
+folder) is not inside a git clone: `selfUpdate` is false, the panel shows only the version, and
+`plugin.checkUpdate` / `plugin.update` refuse with `plugin_managed_by_orca`. Orca updates it.
+
+For a development install (`orca plugin dev load ./plugin` from a clone),
 `plugin.checkUpdate` / `plugin.update` use local `git`. The repository root is found from the
 `Plugin repo path` setting, by walking up from the plugin module directory, then
 `%USERPROFILE%\skill-loadout` / `~/skill-loadout` (with fallback to legacy `orca-skill-sync`); `process.cwd()` is never searched.
@@ -73,6 +115,8 @@ The worker declares 17 panel requests (types in [`src/protocol.ts`](./src/protoc
 ```sh
 orca plugin validate . --json
 orca plugin check . --json
-orca plugin test . --json
+orca plugin test . --json   # includes a check that cli/orca-skill.mjs matches ../cli/orca-skill.mjs
+node ../scripts/bundle-cli.mjs   # after changing ../cli/orca-skill.mjs
+node scripts/preview.mjs && node scripts/store-images.mjs   # regenerate assets/store/* (catalog cover, screenshots, icon)
 node scripts/e2e-local.mjs   # on the server: drives the real `orca` CLI against temp folders
 ```

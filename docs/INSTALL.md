@@ -2,8 +2,8 @@
 
 Skill Loadout 分两部分：
 
-- **CLI `orca-skill`**（v1.0.0，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux/macOS 服务器装在服务器上；Windows 本机插件会自动直接调用仓库里的 `cli/orca-skill.mjs`）。
-- **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区通过本地 `orca` 命令执行服务器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行 `cli/orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用硬链接/复制镜像模式，无需管理员权限或开发者模式）。
+- **CLI `orca-skill`**（v1.1.0，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux/macOS 服务器需要在服务器上安装；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
+- **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区通过本地 `orca` 命令执行服务器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行插件自带的 `orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用硬链接/复制镜像模式，无需管理员权限或开发者模式）。
 
 按下面顺序做一遍即可。示例中的 `/服务器上的/工作区/路径`、`user@your-server` 和 `alice` 都是占位符。CLI 示例使用安装脚本的默认完整路径 `~/.orca-skill-library/bin/orca-skill`（脚本不会自动把它加入 `PATH`）；如果想直接输入 `orca-skill`，请自行把 `~/.orca-skill-library/bin` 加入 `PATH`（Windows 本机把 `%USERPROFILE%\.orca-skill-library\bin` 加入 `PATH`），或继续使用下面的完整路径。
 
@@ -35,7 +35,7 @@ Skill Loadout 分两部分：
    ```
    Library:   /home/你的用户名/.orca-skill-library
    Installed: /home/你的用户名/.orca-skill-library/bin/orca-skill
-   Smoke check: ok (1.0.0)
+   Smoke check: ok (1.1.0)
    ```
 
    脚本会创建 `~/.orca-skill-library/bin` 和 `~/.orca-skill-library/skills`，把 CLI 复制到 `~/.orca-skill-library/bin/orca-skill`（权限 0755），并检查 Node.js 版本（需要 Node.js 20+）。重复运行是安全的。脚本不会修改 `PATH`；下面所有 CLI 示例都使用完整路径。
@@ -83,7 +83,25 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 ---
 
-## 三、本地插件（Windows PowerShell）
+## 三、本地插件
+
+### 方式 A：从 Orca 插件市场安装（推荐）
+
+1. Orca 里打开 **设置 → 插件**，搜索 **Skill Loadout** 并安装；或在终端执行：
+
+   ```powershell
+   orca plugin install klaycuwy.skill-loadout
+   ```
+
+   第一次安装会返回 `approval_required`，列出插件要的权限（在本机运行自己的代码、读取工作区、自己的存储与设置），并打印一条带 `--approve <指纹>` 的命令。确认无误后执行那条命令。在设置页安装时，按界面提示确认即可。
+
+2. 打开面板：Orca 右侧边栏的面板列表里选 **Skill Loadout**。
+
+3. 更新：由 Orca 自动完成（默认开启"自动更新插件"），面板底部只显示当前版本号，不再显示"检查更新"按钮。
+
+插件已经自带 CLI，**Windows 本机工作区装好即可用**；**远程服务器工作区**还需要先按第一节在服务器上安装 `orca-skill`。
+
+### 方式 B：从仓库以开发插件方式加载（参与开发时用）
 
 1. 打开 PowerShell，克隆仓库（第一次），默认放在 `C:\Users\alice\skill-loadout`：
 
@@ -91,33 +109,20 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
    git clone https://github.com/klaycuwy/skill-loadout.git C:\Users\alice\skill-loadout
    ```
 
-   已经有这个目录时，只更新：
-
-   ```powershell
-   cd C:\Users\alice\skill-loadout
-   git pull
-   ```
-
-2. 以开发插件方式加载 `plugin` 文件夹：
+2. 加载 `plugin` 文件夹：
 
    ```powershell
    cd C:\Users\alice\skill-loadout
    orca plugin dev load ./plugin --json
    ```
 
-   第一次加载会返回 `approval_required`，并列出插件要的权限（读取工作区、自己的存储与设置），同时打印一条带 `--approve <指纹>` 的命令。确认无误后执行那条命令，例如：
+   第一次加载同样会返回 `approval_required`，确认后执行它打印的 `--approve <指纹>` 命令：
 
    ```powershell
    orca plugin dev load ./plugin --approve <指纹>
    ```
 
-3. 打开面板：Orca 右侧边栏的面板列表里选 **Skill Loadout**，或直接执行：
-
-   ```powershell
-   orca plugin open skill-sync
-   ```
-
-4. 以后更新插件：
+3. 以后更新：面板底部的更新按钮会 `git pull` 并重新加载；也可以手动：
 
    ```powershell
    cd C:\Users\alice\skill-loadout
@@ -127,13 +132,17 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
    如果改了插件清单或权限，需要按提示重新 `--approve` 一次。
 
+> **从 v1.0.0 及更早版本升级**：v1.1.0 把插件 ID 从 `skill-sync` 改成了 `skill-loadout`，Orca 会把它当成一个新插件。
+> 更新代码后请先 `orca plugin dev unload ./plugin`，再按上面第 2 步重新 `dev load` 并 `--approve`；之前在插件设置里填过的值（如 Server environment、Plugin repo path）需要重新填一次。
+> 改用方式 A 时，先 `dev unload` 旧的开发插件，避免出现两个 Skill Loadout 面板。
+
 ---
 
 ## 三之二、Windows 本机工作区使用与同步服务器 Skill 库
 
 Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记的项目）：
 
-- **开箱即用**：插件会自动查找你本机仓库里的 `cli\orca-skill.mjs`（或 `%USERPROFILE%\.orca-skill-library\bin\orca-skill.mjs`），在 Windows 本机使用独立的技能库 `%USERPROFILE%\.orca-skill-library\skills\`，所有目标目录均采用安全的硬链接/复制镜像模式，无需管理员权限。需要本机安装 Node.js 20+。插件不会从当前工作目录向上查找插件仓库（避免被工作区里的伪造仓库欺骗）；找不到仓库时请在插件设置 **Plugin repo path** 填写本机仓库目录。
+- **开箱即用**：插件优先使用自己自带的 `cli\orca-skill.mjs`（其次是 `%USERPROFILE%\.orca-skill-library\bin\orca-skill.mjs`、本机仓库里的 `cli\orca-skill.mjs`），在 Windows 本机使用独立的技能库 `%USERPROFILE%\.orca-skill-library\skills\`，所有目标目录均采用安全的硬链接/复制镜像模式，无需管理员权限。需要本机安装 Node.js 20+。插件不会从当前工作目录向上查找插件仓库（避免被工作区里的伪造仓库欺骗）；插件自带的 CLI 缺失时（插件文件损坏），重新安装插件，或在插件设置 **Plugin repo path** 填写本机仓库目录。
 - **可选：安装本机 `orca-skill` 命令**（方便在 PowerShell 直接手动调用）：
 
   ```powershell
@@ -219,7 +228,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 | Server environment | 本地保存了多个服务器环境时才需要，填 `orca environment list` 里的名称或 id；本机填 `my-server`。只有一个服务器时留空即可。 |
 | Orca CLI path | 自动找不到本地 `orca.exe` 时，填它的完整路径（通常在 `C:\Users\alice\AppData\Local\Programs\orca\resources\bin\orca.exe`）。留空时还会尝试环境变量 `ORCA_CLI_COMMAND`，再查 `PATH` 和默认安装位置。 |
 | Server orca-skill path | 服务器上的 CLI 不在默认位置时填；默认是 `~/.orca-skill-library/bin/orca-skill`（清空也回退此路径）。支持 `~/` 或 `$HOME/` 开头，由服务器 shell 展开。 |
-| Plugin repo path | Windows 本机工作区或自更新找不到本机 `skill-loadout` 仓库时填仓库目录（例如 `C:\Users\alice\skill-loadout`）。留空时按插件目录、`%USERPROFILE%\skill-loadout`、`~/skill-loadout`（并兼容旧名 `orca-skill-sync`）自动查找。 |
+| Plugin repo path | 只对开发插件（方式 B）有用：自更新或备用 CLI 查找找不到本机 `skill-loadout` 仓库时填仓库目录（例如 `C:\Users\alice\skill-loadout`）。留空时按插件目录、`%USERPROFILE%\skill-loadout`、`~/skill-loadout`（并兼容旧名 `orca-skill-sync`）自动查找。 |
 
 改完设置后重开面板或点一次 **刷新**。
 
@@ -234,7 +243,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 | `no_focused_workspace` / 未选中 Workspace | Orca 当前没有聚焦的工作区；先打开一个工作区，再刷新。 |
 | `workspace_path_unknown` / 找不到 Workspace 的文件夹 | 服务器没有返回该工作区的文件夹路径；稍等几秒刷新，或确认工作区仍在服务器上存在。 |
 | `server_cli_not_installed` / 服务器未安装同步工具 | 服务器上找不到 `orca-skill` 或 `node`；回到第一节重装，并在服务器上确认 `~/.orca-skill-library/bin/orca-skill --help` 能输出帮助。 |
-| `local_cli_not_installed` / 本机未找到 orca-skill 脚本 | 本机未找到 `cli/orca-skill.mjs`；请运行 `scripts/install-local.ps1`，或在插件设置 `Plugin repo path` 中填写本机仓库路径。 |
+| `local_cli_not_installed` / 本机未找到 orca-skill 脚本 | 插件自带的 `cli/orca-skill.mjs` 不见了（插件文件损坏）；在 Orca 里重新安装插件，或在插件设置 `Plugin repo path` 中填写本机仓库路径。 |
 | `node_not_found` / 本机未找到 Node.js | 本机未找到 Node.js 20+；请安装 Node.js 并重启 Orca。 |
 | `local_command_failed` / 本机同步工具执行失败 | 本机 `orca-skill` 子进程失败或输出不是有效 JSON；展开详细信息查看日志。 |
 | `environment_ambiguous` / 检测到多个服务器环境 | 本地存了多个服务器；在插件设置 Server environment 里填 `my-server`。 |
@@ -271,7 +280,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 
 ## 七、卸载
 
-- **本地插件**：
+- **本地插件**：从插件市场安装的，在 Orca **设置 → 插件** 里卸载，或执行 `orca plugin uninstall klaycuwy.skill-loadout`；以开发插件方式加载的：
 
   ```powershell
   orca plugin dev unload C:\Users\alice\skill-loadout\plugin
