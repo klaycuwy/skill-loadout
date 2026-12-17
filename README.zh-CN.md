@@ -1,0 +1,189 @@
+<div align="center">
+
+<img src="plugin/assets/store/icon.png" width="96" alt="Skill Loadout 图标">
+
+# Skill Loadout（技能装配）
+
+**一套 skill 库，Claude Code、Codex、Antigravity、CodeBuddy 同时生效；在 Orca 里按工作区开关，互不影响。**
+
+[English](README.md) · 简体中文
+
+![version](https://img.shields.io/badge/version-1.1.0-a78bfa)
+![license](https://img.shields.io/badge/license-MIT-blue)
+![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.259-6d28d9)
+![node](https://img.shields.io/badge/Node.js-20%2B-339933)
+![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20macOS%20%7C%20Windows-555)
+
+<img src="plugin/assets/store/cover.png" alt="Skill Loadout 面板：一套 skill 库，四个智能体同时生效" width="860">
+
+</div>
+
+## 为什么做这个
+
+每个编程智能体都在自己的目录里找 skill：Claude Code 看 `.claude/skills`，Codex 看 `.agents/skills`，
+Antigravity 看 `.agent/skills`，CodeBuddy 看 `.codebuddy/skills`。手动维护四份副本很麻烦；全塞进全局目录，
+又会让每个项目都加载所有 skill。
+
+Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里**按工作区挑选每个智能体能用哪些 skill**。
+在一个工作区里打开某个 skill，不会影响其他工作区，也不会改动你电脑上的全局配置。
+
+## 功能一览
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 按工作区开关 skill
+
+- 点一下，四个智能体同时启用
+- 也可以只点某个智能体的图标，单独给它启用
+- 只影响当前聚焦的工作区
+- 支持远程 Linux/macOS 服务器和 Windows 本机工作区
+- 深色、浅色主题都适配
+
+</td>
+<td width="50%"><img src="plugin/assets/store/screenshot-toggle.png" alt="按工作区开关 skill"></td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 贴 GitHub 链接安装
+
+- 面板右上角 **＋**，粘贴公开仓库或其中某个文件夹的链接
+- 自动找出里面所有带 `SKILL.md` 的 skill，勾选安装
+- 同名 skill 会提示，旧版本进回收站
+- 超过大小上限的 skill 不会安装
+
+</td>
+<td width="50%"><img src="plugin/assets/store/screenshot-install.png" alt="贴 GitHub 链接安装 skill"></td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 分类管理与全局 skill
+
+- 给 skill 打分类，按分类筛选；右键改名、拖动排序
+- 把整个分类设为**全局**：所有项目、所有智能体都能用
+- 同名冲突、失效链接直接在卡片上提示
+- **体检**按钮检查问题，能自动修的一键修复
+
+</td>
+<td width="50%"><img src="plugin/assets/store/screenshot-global.png" alt="分类管理与全局 skill"></td>
+</tr>
+</table>
+
+另外还有：**回收站**（删除或被覆盖的 skill 连同分类一起暂存，可随时还原），以及通过 SSH 在服务器和
+Windows 本机之间**双向同步** skill 库。
+
+## 工作原理
+
+<img src="docs/images/how-it-works.zh-CN.png" alt="Skill Loadout 工作原理" width="100%">
+
+- skill 库在 `~/.orca-skill-library/skills/`（Windows 为 `%USERPROFILE%\.orca-skill-library\skills\`），
+  每个 skill 一个文件夹，里面要有 `SKILL.md`。
+- 命令行工具 `orca-skill`（Node.js 20+，零依赖）负责在工作区里为各个智能体建立链接，并把开关记录写进该工作区的
+  `.orca-skills.json`。
+- Orca 插件就是界面：**远程服务器工作区**通过本机 `orca` 命令在服务器上执行 `orca-skill`；**Windows 本机工作区**
+  直接运行插件自带的那份 CLI，不开终端标签页。
+
+| 工作区里的目录 | 对应智能体 | 方式 |
+|---|---|---|
+| `.claude/skills` | Claude Code | 指向库的软链接 |
+| `.agents/skills` | Codex、Antigravity | 镜像（硬链接/复制） |
+| `.agent/skills` | 仅 Antigravity | 镜像 |
+| `.codebuddy/skills` | CodeBuddy | 软链接 |
+
+Windows 本机工作区全部使用镜像模式，不需要管理员权限或开发者模式。不是本工具创建的目录，它绝不会覆盖或删除。
+
+## 快速开始
+
+### 1. 安装插件
+
+Orca 里打开 **设置 → 插件**，搜索 **Skill Loadout** 安装；或在终端执行：
+
+```sh
+orca plugin install klaycuwy.skill-loadout
+```
+
+按提示确认权限后，在右侧边栏打开 **Skill Loadout** 面板。
+
+### 2a. Windows 本机工作区
+
+不用再装别的：插件自带 CLI，本机有 **Node.js 20+** 即可。
+
+### 2b. 远程 Linux/macOS 服务器工作区
+
+在服务器上装一次 CLI（需要 Node.js 20+）：
+
+```sh
+git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
+bash ~/skill-loadout/scripts/install-server.sh
+```
+
+### 3. 添加 skill
+
+用面板右上角 **＋** 从 GitHub 安装，或者直接把 skill 文件夹复制进库：
+
+```sh
+cp -r /path/to/my-skill ~/.orca-skill-library/skills/
+```
+
+然后在面板里打开需要的 skill。**新建对话一定生效**；已经打开的对话大多需要重开。
+
+完整的安装说明、插件设置和错误码对照：[docs/INSTALL.md](docs/INSTALL.md)。
+
+## 命令行速查
+
+面板能做的事命令行都能做，适合脚本和终端里用：
+
+```sh
+orca-skill --workspace <路径> list                           # 库里的 skill 和开关状态
+orca-skill --workspace <路径> enable my-skill                # 四个智能体都启用
+orca-skill --workspace <路径> enable my-skill --agents claude,codex
+orca-skill --workspace <路径> disable my-skill
+orca-skill install https://github.com/<owner>/<repo>          # 检测仓库里的 skill
+orca-skill tags my-skill "01 开发协作"                        # 设置分类
+orca-skill global set "01 开发协作" on                        # 把分类设为全局
+orca-skill doctor --fix                                      # 检查并修复链接
+orca-skill remove my-skill                                   # 移入回收站
+orca-skill trash restore <id>                                # 从回收站还原
+```
+
+安装脚本把 CLI 放在 `~/.orca-skill-library/bin/orca-skill`，不会改 `PATH`。所有命令都支持 `--json`，
+完整协议见 [docs/cli-protocol.md](docs/cli-protocol.md)。
+
+## 服务器 ↔ Windows 同步
+
+```powershell
+# 服务器 → 本机 Windows
+powershell -ExecutionPolicy Bypass -File scripts\sync-from-server.ps1 -Server user@your-server
+# 本机 Windows → 服务器
+powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server user@your-server
+```
+
+源端覆盖目标端，被覆盖的旧版本进目标端回收站。常用参数：`-DryRun`（只预览）、`-AddOnly`（只补缺）、
+`-SyncGlobal`（连全局分类一起同步）、`-Prune`（清理源端已删除的 skill）。
+
+## 仓库结构
+
+```
+cli/          orca-skill 命令行（单文件、零依赖）及测试
+plugin/       Orca 插件：面板界面、worker、自带的一份 CLI
+scripts/      服务器/Windows 安装脚本、同步脚本、图片生成脚本
+docs/         安装指南、方案设计、CLI 协议
+```
+
+## 开发
+
+```sh
+node --test 'cli/test/*.test.mjs'      # CLI 测试
+orca plugin test plugin --json         # 插件测试（需要本机有 orca CLI）
+node scripts/bundle-cli.mjs            # 改完 CLI 后同步到 plugin/cli
+node scripts/readme-images.mjs         # 重新生成 docs/images 里的示意图
+```
+
+更多：[方案与架构](docs/PLAN.md) · [插件实现说明](plugin/README.md)
+
+## 许可证
+
+[MIT](LICENSE)。各智能体图标归其所有者，仅用于标注对应的启用按钮。

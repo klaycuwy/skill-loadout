@@ -1,32 +1,194 @@
-# Skill Loadout（技能装配，v1.1.0）
+<div align="center">
 
-在 Orca 的同一个工作区里，让 Claude Code、Codex、Antigravity、CodeBuddy 共用一套 skill：
-在侧边栏面板里开关某个 skill，四个智能体同步生效；只影响当前工作区，不影响其他工作区，也不影响本地电脑。
+<img src="plugin/assets/store/icon.png" width="96" alt="Skill Loadout icon">
 
-## 两个部分
+# Skill Loadout
 
-- **CLI `orca-skill`**（`cli/orca-skill.mjs`，Node.js 20+，零依赖）
-  管理 `~/.orca-skill-library/skills/` 里的共享库，按工作区在 `.claude/skills`、`.agents/skills`、`.agent/skills`、`.codebuddy/skills`
-  下建立或删除指向库的软链接/硬链接镜像（Windows 本机工作区统一使用硬链接/复制镜像模式，无需管理员权限），并把开关记录写进该工作区的 `.orca-skills.json`。可以用 `install <GitHub 链接>` 从公开 GitHub 仓库检测并安装 skill（面板右上角的 ＋）。支持用 `enable <name> --agents claude,antigravity,codebuddy,codex` 仅对指定智能体启用（单独选 Antigravity 时写入 `.agent/skills`），支持用 `global set <分类> on|off` / `global sync` 将整个分类同步到用户级全局目录（`~/.claude/skills`、`~/.codebuddy/skills`、`~/.agents/skills`），以及完整的 **Skill 回收站**（`remove` 删除后自动暂存到 `~/.orca-skill-library/.trash/` 并保留原分类，`trash list|restore|delete|empty` 支持随时还原或彻底清理），同时绝不触碰非本工具管理的已有目录。
-- **本地 Orca 插件**（`plugin/`，`trusted-worker`，可从 Orca 插件市场安装：`klaycuwy.skill-loadout`）
-  在 Orca 客户端提供 **Skill Loadout** 面板：对远程 Linux/macOS 服务器工作区通过本地 `orca` 命令执行服务器上的 `orca-skill`；对 **Windows 本机工作区**直接在本机以 Node 子进程/同进程调用插件自带的 `cli/orca-skill.mjs`（与仓库根目录的 `cli/orca-skill.mjs` 保持一致，改完 CLI 后运行 `node scripts/bundle-cli.mjs` 同步） 管理本机 `%USERPROFILE%\.orca-skill-library` 技能库（无需打开终端标签页）；面板右上角提供带数量角标的回收站入口，可一键查看、还原或彻底删除已删 skill；并配套 `scripts/sync-from-server.ps1` 与 `scripts/sync-to-server.ps1` 支持服务器 ↔ 本机双向同步 skills 与分类。
+**One skill library for Claude Code, Codex, Antigravity and CodeBuddy, switched on and off per workspace in Orca.**
 
-## 文档
+English · [简体中文](README.zh-CN.md)
 
-- [安装与使用（中文，含 Windows 本地插件）](docs/INSTALL.md)
-- [方案与架构](docs/PLAN.md)
-- [CLI 与插件协议](docs/cli-protocol.md)
+![version](https://img.shields.io/badge/version-1.1.0-a78bfa)
+![license](https://img.shields.io/badge/license-MIT-blue)
+![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.259-6d28d9)
+![node](https://img.shields.io/badge/Node.js-20%2B-339933)
+![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20macOS%20%7C%20Windows-555)
 
-## 运行测试
+<img src="plugin/assets/store/cover.png" alt="Skill Loadout panel: one skill library, four agents" width="860">
+
+</div>
+
+## Why
+
+Every coding agent looks for skills in its own folder: `.claude/skills` for Claude Code, `.agents/skills` for
+Codex, `.agent/skills` for Antigravity, `.codebuddy/skills` for CodeBuddy. Keeping four copies in sync by hand is
+tedious, and putting everything in the global folders means every project gets every skill.
+
+Skill Loadout keeps **one shared library** and lets you **pick, per workspace, which skills each agent sees**,
+from a panel in the Orca sidebar. Turning a skill on in one workspace never changes another workspace or your
+own machine's global setup.
+
+## Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### Toggle skills per workspace
+
+- One click turns a skill on for all four agents
+- Or tap a single agent logo to enable it only there
+- Only the focused workspace changes
+- Remote Linux/macOS servers and local Windows workspaces
+- Dark and light themes
+
+</td>
+<td width="50%"><img src="plugin/assets/store/screenshot-toggle.png" alt="Toggle skills per workspace"></td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Install from a GitHub link
+
+- Paste a public repo or folder link with the **＋** button
+- Every `SKILL.md` in it is found and listed
+- Skills that already exist are flagged; the old copy goes to the recycle bin
+- Skills over the size limit are skipped
+
+</td>
+<td width="50%"><img src="plugin/assets/store/screenshot-install.png" alt="Install skills from a GitHub link"></td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Categories and global skills
+
+- Tag skills with categories and filter by them
+- Make a whole category **global**: every project, every agent
+- Name conflicts and broken links show up right on the card
+- The **health check** finds problems and fixes what it can
+
+</td>
+<td width="50%"><img src="plugin/assets/store/screenshot-global.png" alt="Categories and global skills"></td>
+</tr>
+</table>
+
+Also included: a **recycle bin** (deleted or replaced skills can be restored with their categories), and
+**two-way sync** of the library between a server and a Windows machine over SSH.
+
+> The panel UI is in Chinese.
+
+## How it works
+
+<img src="docs/images/how-it-works.en.png" alt="How Skill Loadout works" width="100%">
+
+- The library lives in `~/.orca-skill-library/skills/` (Windows: `%USERPROFILE%\.orca-skill-library\skills\`),
+  one folder per skill with a `SKILL.md` inside.
+- The `orca-skill` CLI (Node.js 20+, zero dependencies) creates the per-agent links in the workspace and records
+  what is on in the workspace's `.orca-skills.json`.
+- The Orca plugin is the UI. For a **remote server workspace** it runs `orca-skill` on the server through your
+  local `orca` command; for a **local Windows workspace** it runs the copy of the CLI bundled with the plugin.
+
+| Folder in the workspace | Agent | Kind |
+|---|---|---|
+| `.claude/skills` | Claude Code | symlink to the library |
+| `.agents/skills` | Codex, Antigravity | mirror (hard links / copy) |
+| `.agent/skills` | Antigravity only | mirror |
+| `.codebuddy/skills` | CodeBuddy | symlink |
+
+On a local Windows workspace every folder uses mirror mode, so no admin rights or Developer Mode are needed.
+Skill Loadout never overwrites or deletes a folder it did not create.
+
+## Quick start
+
+### 1. Install the plugin
+
+In Orca open **Settings → Plugins**, search for **Skill Loadout** and install it, or run:
 
 ```sh
-# CLI 单元测试（在仓库根目录）
-node --test 'cli/test/*.test.mjs'
-
-# 插件测试（需要本机装有 orca CLI）
-orca plugin test plugin --json
+orca plugin install klaycuwy.skill-loadout
 ```
 
-## 许可证
+Approve the permissions it asks for, then open **Skill Loadout** from the right sidebar.
 
-[MIT](LICENSE)
+### 2a. Local Windows workspace
+
+Nothing else to install: the plugin ships its own CLI. You only need **Node.js 20+** on the machine.
+
+### 2b. Remote Linux/macOS server workspace
+
+Install the CLI on the server once (Node.js 20+ required):
+
+```sh
+git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
+bash ~/skill-loadout/scripts/install-server.sh
+```
+
+### 3. Add skills
+
+Use the **＋** button in the panel to install from GitHub, or copy skill folders into the library:
+
+```sh
+cp -r /path/to/my-skill ~/.orca-skill-library/skills/
+```
+
+Then switch skills on in the panel. **New conversations pick up the change**; already open ones usually need
+to be restarted.
+
+Full guide, settings and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md) (Chinese).
+
+## CLI at a glance
+
+The panel does everything below; the CLI is there for scripts and terminals.
+
+```sh
+orca-skill --workspace <path> list                           # library + on/off state
+orca-skill --workspace <path> enable my-skill                # all four agents
+orca-skill --workspace <path> enable my-skill --agents claude,codex
+orca-skill --workspace <path> disable my-skill
+orca-skill install https://github.com/<owner>/<repo>          # scan a repo for skills
+orca-skill tags my-skill "01 Dev"                            # set categories
+orca-skill global set "01 Dev" on                            # make a category global
+orca-skill doctor --fix                                      # check and repair links
+orca-skill remove my-skill                                   # move to the recycle bin
+orca-skill trash restore <id>                                # bring it back
+```
+
+The installer puts the CLI at `~/.orca-skill-library/bin/orca-skill` and does not change `PATH`.
+Every command takes `--json`. See [docs/cli-protocol.md](docs/cli-protocol.md) for the full protocol.
+
+## Sync between a server and Windows
+
+```powershell
+# server → this Windows machine
+powershell -ExecutionPolicy Bypass -File scripts\sync-from-server.ps1 -Server user@your-server
+# this Windows machine → server
+powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server user@your-server
+```
+
+The source overwrites the target; replaced skills go to the target's recycle bin. Useful flags: `-DryRun`,
+`-AddOnly`, `-SyncGlobal`, `-Prune`.
+
+## Repository layout
+
+```
+cli/          orca-skill CLI (single file, zero dependencies) and its tests
+plugin/       Orca plugin: panel UI, worker, bundled copy of the CLI
+scripts/      server/Windows installers, sync scripts, image generators
+docs/         install guide, design notes, CLI protocol
+```
+
+## Development
+
+```sh
+node --test 'cli/test/*.test.mjs'      # CLI tests
+orca plugin test plugin --json         # plugin tests (needs the orca CLI)
+node scripts/bundle-cli.mjs            # copy cli/orca-skill.mjs into plugin/cli after changing the CLI
+node scripts/readme-images.mjs         # rebuild the diagrams in docs/images
+```
+
+More: [design and architecture](docs/PLAN.md) · [plugin internals](plugin/README.md)
+
+## License
+
+[MIT](LICENSE). Agent logos belong to their owners and are used only to label the per-agent buttons.
