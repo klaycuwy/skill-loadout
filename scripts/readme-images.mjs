@@ -40,6 +40,8 @@ const TEXT = {
     wsA: 'Workspace A (focused)',
     wsB: 'Workspace B',
     wsBNote: 'Has its own switches. Untouched.',
+    record: '.orca-skills.json',
+    recordNote: 'Each workspace keeps its own on/off record',
     global: 'Global categories',
     globalNote: 'A whole category for every project',
     symlink: 'symlink',
@@ -58,6 +60,8 @@ const TEXT = {
     wsA: '工作区 A（当前聚焦）',
     wsB: '工作区 B',
     wsBNote: '有自己的开关记录，不受影响',
+    record: '.orca-skills.json',
+    recordNote: '每个工作区各自记录开了哪些 skill',
     global: '全局分类',
     globalNote: '整个分类对所有项目生效',
     symlink: '软链接',
@@ -77,9 +81,18 @@ const html = (t) => `<!doctype html><html lang="${t.lang}"><head><meta charset="
     padding: 44px 56px;
   }
   code, .mono { font-family: "JetBrains Mono", "DejaVu Sans Mono", Consolas, monospace; }
-  h1 { font-size: 30px; font-weight: 700; margin-bottom: 30px; }
+  h1 { font-size: 30px; font-weight: 700; margin-bottom: 30px; text-align: center; }
   h1 span { color: #c4b5fd; }
-  .grid { position: relative; display: grid; grid-template-columns: 330px 330px 430px; gap: 84px; align-items: center; }
+  .grid { position: relative; display: grid; grid-template-columns: 330px 330px 430px; gap: 84px; align-items: stretch; justify-content: center; }
+  /* Library fills the full height with its chips centered, so its arrow leaves from the middle. */
+  .lib { display: flex; flex-direction: column; justify-content: center; }
+  /* Middle and right columns: three rows whose outer two are the same height, so the centre box sits
+     exactly on the horizontal midline. */
+  .col { display: grid; grid-template-rows: 1fr auto 1fr; gap: 22px; }
+  .col > .box { display: flex; flex-direction: column; justify-content: center; }
+  /* In the middle column the panel and the record hug the CLI instead of filling their rows. */
+  .col:nth-child(2) > .box:first-child { align-self: end; }
+  .col:nth-child(2) > .box:last-child { align-self: start; }
   .box { background: rgba(255,255,255,.035); border: 1px solid #34343c; border-radius: 16px; padding: 18px 20px; }
   .box h3 { font-size: 19px; font-weight: 700; margin-bottom: 4px; }
   .note { font-size: 14px; color: #a1a1aa; line-height: 1.5; }
@@ -87,8 +100,6 @@ const html = (t) => `<!doctype html><html lang="${t.lang}"><head><meta charset="
   .chip { display: flex; align-items: center; gap: 10px; font-size: 15px; padding: 9px 12px; border-radius: 10px;
     background: #1d1d25; border: 1px solid #2e2e38; margin-top: 8px; }
   .chip::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c, #a78bfa); }
-  .col { display: flex; flex-direction: column; gap: 22px; }
-  .mid { justify-content: center; }
   .accent { border-color: #7c6bd6; background: rgba(167,139,250,.08); }
   .row { display: grid; grid-template-columns: 150px 1fr; align-items: center; gap: 10px; padding: 8px 0;
     border-top: 1px dashed #2e2e38; font-size: 14px; }
@@ -102,7 +113,7 @@ const html = (t) => `<!doctype html><html lang="${t.lang}"><head><meta charset="
 </style></head><body>
   <h1><span>●</span> ${t.title}</h1>
   <div class="grid">
-    <div class="box">
+    <div class="box lib">
       <h3>${t.library}</h3>
       <div class="note">${t.libraryNote}</div>
       <div class="path mono">~/.orca-skill-library/skills/</div>
@@ -110,7 +121,7 @@ const html = (t) => `<!doctype html><html lang="${t.lang}"><head><meta charset="
       <div class="note" style="margin-top:12px">${t.more}</div>
     </div>
 
-    <div class="col mid">
+    <div class="col">
       <div class="box accent" id="panel">
         <h3>${t.panel}</h3>
         <div class="note">${t.panelNote}</div>
@@ -120,9 +131,18 @@ const html = (t) => `<!doctype html><html lang="${t.lang}"><head><meta charset="
         <h3 class="mono">${t.cli}</h3>
         <div class="note">${t.cliNote}</div>
       </div>
+      <div class="box" id="record">
+        <h3 class="mono">${t.record}</h3>
+        <div class="note">${t.recordNote}</div>
+      </div>
     </div>
 
     <div class="col">
+      <div class="box">
+        <h3>${t.global}</h3>
+        <div class="note">${t.globalNote}</div>
+        <div class="path mono" style="margin-bottom:0">~/.claude/skills · ~/.agents/skills · ~/.codebuddy/skills</div>
+      </div>
       <div class="box accent">
         <h3>${t.wsA}</h3>
         <div style="margin-top:8px">
@@ -130,17 +150,11 @@ const html = (t) => `<!doctype html><html lang="${t.lang}"><head><meta charset="
           <div class="row"><div><code>.agents/skills</code><small>${t.mirror}</small></div><div class="agents">${logo('codex')} Codex ${logo('antigravity')} Antigravity</div></div>
           <div class="row"><div><code>.agent/skills</code><small>${t.mirror}</small></div><div class="agents">${logo('antigravity')} Antigravity</div></div>
           <div class="row"><div><code>.codebuddy/skills</code><small>${t.symlink}</small></div><div class="agents">${logo('codebuddy')} CodeBuddy</div></div>
-          <div class="row"><div><code>.orca-skills.json</code></div><div class="note">✓ / ✗</div></div>
         </div>
       </div>
       <div class="box muted-box">
         <h3>${t.wsB}</h3>
         <div class="note">${t.wsBNote}</div>
-      </div>
-      <div class="box">
-        <h3>${t.global}</h3>
-        <div class="note">${t.globalNote}</div>
-        <div class="path mono" style="margin-bottom:0">~/.claude/skills · ~/.agents/skills · ~/.codebuddy/skills</div>
       </div>
     </div>
 
@@ -153,15 +167,17 @@ const html = (t) => `<!doctype html><html lang="${t.lang}"><head><meta charset="
   const svg = document.getElementById('arrows')
   const r = (el) => { const b = el.getBoundingClientRect(); return { l: b.left - grid.left, r: b.right - grid.left, t: b.top - grid.top, b: b.bottom - grid.top, cx: (b.left + b.right) / 2 - grid.left, cy: (b.top + b.bottom) / 2 - grid.top } }
   const [lib] = document.querySelectorAll('.grid > .box')
-  const panel = r(document.getElementById('panel')), cli = r(document.getElementById('cli')), L = r(lib)
+  const panel = r(document.getElementById('panel')), cli = r(document.getElementById('cli')), rec = r(document.getElementById('record')), L = r(lib)
   const right = [...document.querySelectorAll('.grid > .col:last-of-type > .box')].map(r)
   const line = (d, dashed) => svg.insertAdjacentHTML('beforeend', '<path d="' + d + '" fill="none" stroke="#a78bfa" stroke-width="2"' + (dashed ? ' stroke-dasharray="6 6" opacity=".55"' : '') + ' marker-end="url(#m)"/>')
   line('M' + panel.cx + ' ' + panel.b + ' L' + panel.cx + ' ' + (cli.t - 2))
-  // Library → CLI: straight across at the CLI's height (the library box is tall enough to cover it).
+  line('M' + cli.cx + ' ' + cli.b + ' L' + cli.cx + ' ' + (rec.t - 2))
+  // Library → CLI: straight across the midline.
   line('M' + L.r + ' ' + cli.cy + ' L' + (cli.l - 2) + ' ' + cli.cy)
   right.forEach((box, i) => {
     const x1 = cli.r, y1 = cli.cy, x2 = box.l - 2, y2 = box.cy
-    line('M' + x1 + ' ' + y1 + ' C' + (x1 + 50) + ' ' + y1 + ' ' + (x2 - 50) + ' ' + y2 + ' ' + x2 + ' ' + y2, i === 1)
+    // Order is global, workspace A, workspace B; B is dashed because nothing changes there.
+    line('M' + x1 + ' ' + y1 + ' C' + (x1 + 50) + ' ' + y1 + ' ' + (x2 - 50) + ' ' + y2 + ' ' + x2 + ' ' + y2, i === 2)
   })
 </script>
 </body></html>`

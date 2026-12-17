@@ -14,7 +14,7 @@ English · [简体中文](README.zh-CN.md)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20macOS%20%7C%20Windows-555)
 
-<img src="plugin/assets/store/cover.png" alt="Skill Loadout panel: one skill library, four agents" width="860">
+<img src="docs/images/en/cover.png" alt="Skill Loadout panel: one skill library, four agents" width="860">
 
 </div>
 
@@ -43,7 +43,7 @@ own machine's global setup.
 - Dark and light themes
 
 </td>
-<td width="50%"><img src="plugin/assets/store/screenshot-toggle.png" alt="Toggle skills per workspace"></td>
+<td width="50%"><img src="docs/images/en/screenshot-toggle.png" alt="Toggle skills per workspace"></td>
 </tr>
 <tr>
 <td width="50%" valign="top">
@@ -56,7 +56,7 @@ own machine's global setup.
 - Skills over the size limit are skipped
 
 </td>
-<td width="50%"><img src="plugin/assets/store/screenshot-install.png" alt="Install skills from a GitHub link"></td>
+<td width="50%"><img src="docs/images/en/screenshot-install.png" alt="Install skills from a GitHub link"></td>
 </tr>
 <tr>
 <td width="50%" valign="top">
@@ -69,14 +69,14 @@ own machine's global setup.
 - The **health check** finds problems and fixes what it can
 
 </td>
-<td width="50%"><img src="plugin/assets/store/screenshot-global.png" alt="Categories and global skills"></td>
+<td width="50%"><img src="docs/images/en/screenshot-global.png" alt="Categories and global skills"></td>
 </tr>
 </table>
 
 Also included: a **recycle bin** (deleted or replaced skills can be restored with their categories), and
 **two-way sync** of the library between a server and a Windows machine over SSH.
 
-> The panel UI is in Chinese.
+> The panel itself is in Chinese only; the screenshots show the real UI.
 
 ## How it works
 

@@ -3,7 +3,7 @@
 //
 //   node plugin/scripts/preview.mjs            # dark previews (normal, install, confirm …)
 //   node plugin/scripts/preview.mjs --theme light   # adds preview-light.png
-//   node plugin/scripts/store-images.mjs       # writes plugin/assets/store/*.png
+//   node plugin/scripts/store-images.mjs       # writes plugin/assets/store/*.png and docs/images/en/*.png
 //
 // Catalog limits (docs/reference/plugin-manifest.md in stablyai/orca): cover ≥800×500 and ≤1 MB,
 // each screenshot ≥1280×800 and ≤1.5 MB, icon square ≥128×128 and ≤256 KB. The script checks the
@@ -58,8 +58,10 @@ const BASE_CSS = `
   .lead { font-size: 26px; color: #c9c9d1; line-height: 1.55; }
   .muted { color: #9a9aa6; }
   ul.points { list-style: none; display: grid; gap: 16px; font-size: 22px; color: #d4d4dc; }
-  ul.points li::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%;
-    background: #a78bfa; margin-right: 14px; vertical-align: middle; }
+  /* Hanging indent: a wrapped line lines up with the text, not with the bullet. */
+  ul.points li { position: relative; padding-left: 24px; }
+  ul.points li::before { content: ""; position: absolute; left: 0; top: .62em; width: 10px; height: 10px;
+    border-radius: 50%; background: #a78bfa; }
 `
 
 const agentRow = () =>
@@ -97,7 +99,31 @@ const featurePageHtml = ({ title, points, panels, textWidth, panelWidth }) =>
      .panels .frame { width: ${panelWidth}px; }`
   )
 
-const IMAGES = [
+// All wording of the images, per language. zh-CN is what the Orca catalog shows (plugin/assets/store);
+// en is written to docs/images/en for the English README. The panel itself only has a Chinese UI, so
+// the panel screenshots stay as they are and only the text beside them is translated.
+const TEXT = {
+  'zh-CN': {
+    lead: '一套 skill 库，四个智能体同时生效。<br>按 Workspace 开关，互不影响。',
+    toggleTitle: '按 Workspace<br>开关 skill',
+    togglePoints: ['四个智能体一起生效', '只影响当前 Workspace', '也可以只给某几个智能体启用', '远程服务器和 Windows 本机都支持', '深色、浅色主题都适配'],
+    installTitle: '贴一个 GitHub 链接，就能装 skill',
+    installPoints: ['自动找出仓库里的所有 skill', '同名 skill 会提示，旧版本进回收站', '超过大小上限的 skill 不会装'],
+    globalTitle: '按分类管理<br>整类设为全局',
+    globalPoints: ['给 skill 分类，按分类筛选', '设为全局后，所有项目、所有智能体都能用', '同名冲突、失效链接直接在卡片上提示']
+  },
+  en: {
+    lead: 'One skill library, four agents.<br>Switch skills per workspace.',
+    toggleTitle: 'Toggle skills<br>per workspace',
+    togglePoints: ['All four agents at once', 'Only this workspace changes', 'Or enable it for just some agents', 'Remote servers and local Windows', 'Dark and light themes'],
+    installTitle: 'Paste a GitHub link, install skills',
+    installPoints: ['Finds every skill in the repo', 'Same name? The old copy goes to the bin', 'Skips skills over the size limit'],
+    globalTitle: 'Categories,<br>global in one click',
+    globalPoints: ['Tag skills and filter by category', 'Global: every project, every agent', 'Conflicts and broken links flagged on the card']
+  }
+}
+
+const imagesFor = (T) => [
   {
     name: 'cover',
     width: 1600,
@@ -108,7 +134,7 @@ const IMAGES = [
         <div class="text">
           <span class="logo-tile" style="width:96px;height:96px">${BLOCKS_SVG(52, '#fff')}</span>
           <h1>Skill Loadout</h1>
-          <p class="lead">一套 skill 库，四个智能体同时生效。<br>按 Workspace 开关，互不影响。</p>
+          <p class="lead">${T.lead}</p>
           ${agentRow()}
           <p class="muted" style="font-size:20px">Claude Code · Codex · Antigravity · CodeBuddy</p>
         </div>
@@ -125,14 +151,8 @@ const IMAGES = [
     height: 800,
     limitKb: 1536,
     html: featurePage({
-      title: '按 Workspace<br>开关 skill',
-      points: [
-        '四个智能体一起生效',
-        '只影响当前 Workspace',
-        '也可以只给某几个智能体启用',
-        '远程服务器和 Windows 本机都支持',
-        '深色、浅色主题都适配'
-      ],
+      title: T.toggleTitle,
+      points: T.togglePoints,
       panels: [
         { src: preview('preview-normal'), height: 590 },
         { src: preview('preview-light'), height: 590, light: true }
@@ -146,12 +166,8 @@ const IMAGES = [
     height: 800,
     limitKb: 1536,
     html: featurePage({
-      title: '贴一个 GitHub 链接，就能装 skill',
-      points: [
-        '自动找出仓库里的所有 skill',
-        '同名 skill 会提示，旧版本进回收站',
-        '超过大小上限的 skill 不会装'
-      ],
+      title: T.installTitle,
+      points: T.installPoints,
       panels: [{ src: preview('preview-install'), height: 540 }]
     })
   },
@@ -162,12 +178,8 @@ const IMAGES = [
     height: 800,
     limitKb: 1536,
     html: featurePage({
-      title: '按分类管理<br>整类设为全局',
-      points: [
-        '给 skill 分类，按分类筛选',
-        '设为全局后，所有项目、所有智能体都能用',
-        '同名冲突、失效链接直接在卡片上提示'
-      ],
+      title: T.globalTitle,
+      points: T.globalPoints,
       panels: [{ src: preview('preview-confirm'), height: 660 }]
     })
   },
@@ -184,13 +196,23 @@ const IMAGES = [
   }
 ]
 
+// zh-CN feeds the catalog; en only feeds the English README, which needs no icon.
+const EN_OUT_DIR = path.join(PLUGIN_DIR, '..', 'docs', 'images', 'en')
+const JOBS = [
+  ...imagesFor(TEXT['zh-CN']).map((image) => ({ ...image, outDir: OUT_DIR, key: image.name })),
+  ...imagesFor(TEXT.en)
+    .filter((image) => image.name !== 'icon')
+    .map((image) => ({ ...image, outDir: EN_OUT_DIR, key: `${image.name}.en` }))
+]
+
 fs.mkdirSync(WORK_DIR, { recursive: true })
 fs.mkdirSync(OUT_DIR, { recursive: true })
+fs.mkdirSync(EN_OUT_DIR, { recursive: true })
 
 let failed = false
-for (const image of IMAGES) {
-  const htmlPath = path.join(WORK_DIR, `${image.name}.html`)
-  const outPath = path.join(OUT_DIR, `${image.name}.png`)
+for (const image of JOBS) {
+  const htmlPath = path.join(WORK_DIR, `${image.key}.html`)
+  const outPath = path.join(image.outDir, `${image.name}.png`)
   fs.writeFileSync(htmlPath, image.html)
   await execFileAsync(
     CHROME_BIN,
