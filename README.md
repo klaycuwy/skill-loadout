@@ -18,6 +18,13 @@ English · [简体中文](README.zh-CN.md)
 
 </div>
 
+## Demo
+
+<a href="docs/media/promo.en.mp4"><img src="docs/media/promo-poster.en.jpg" alt="Watch the 30-second Skill Loadout demo" width="720"></a>
+
+A 30-second tour: one library for four agents, per-workspace switches, installing from GitHub and global categories.
+[Watch the video](docs/media/promo.en.mp4) · [中文版](docs/media/promo.zh-CN.mp4)
+
 ## Why
 
 Every coding agent looks for skills in its own folder: `.claude/skills` for Claude Code, `.agents/skills` for
@@ -185,6 +192,7 @@ node --test 'cli/test/*.test.mjs'      # CLI tests
 orca plugin test plugin --json         # plugin tests (needs the orca CLI)
 node scripts/bundle-cli.mjs            # copy cli/orca-skill.mjs into plugin/cli after changing the CLI
 node scripts/readme-images.mjs         # rebuild the diagrams in docs/images
+node scripts/promo-video.mjs           # rebuild the promo videos in docs/media (needs ffmpeg)
 ```
 
 More: [design and architecture](docs/PLAN.md) · [plugin internals](plugin/README.md)

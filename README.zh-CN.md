@@ -18,6 +18,13 @@
 
 </div>
 
+## 演示视频
+
+<a href="docs/media/promo.zh-CN.mp4"><img src="docs/media/promo-poster.zh-CN.jpg" alt="观看 30 秒 Skill Loadout 演示" width="720"></a>
+
+30 秒看完：一套 skill 库供四个智能体使用、按工作区开关、从 GitHub 安装、整类设为全局。
+[观看视频](docs/media/promo.zh-CN.mp4) · [English](docs/media/promo.en.mp4)
+
 ## 为什么做这个
 
 每个编程智能体都在自己的目录里找 skill：Claude Code 看 `.claude/skills`，Codex 看 `.agents/skills`，
@@ -180,6 +187,7 @@ node --test 'cli/test/*.test.mjs'      # CLI 测试
 orca plugin test plugin --json         # 插件测试（需要本机有 orca CLI）
 node scripts/bundle-cli.mjs            # 改完 CLI 后同步到 plugin/cli
 node scripts/readme-images.mjs         # 重新生成 docs/images 里的示意图
+node scripts/promo-video.mjs           # 重新生成 docs/media 里的宣传视频（需要 ffmpeg）
 ```
 
 更多：[方案与架构](docs/PLAN.md) · [插件实现说明](plugin/README.md)
