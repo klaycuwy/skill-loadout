@@ -1,0 +1,334 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { ALL_GLOBAL_TARGETS, GLOBAL_TARGETS, TARGETS, globalTargetsFor } from './constants.mjs';
+import { canonicalPath, cmpAscii, makeError, pathsEqual } from './fs-utils.mjs';
+import {
+  getExpectedSkillDir,
+  getGlobalCategoriesFromMeta,
+  isSkillGlobal,
+  readLibrarySkills,
+} from './library.mjs';
+import { cloneEnabledMap, readRecord, writeRecord } from './record.mjs';
+import { readWorkspaceRegistry } from './registry.mjs';
+import { buildAndInstallMirror } from './mirror.mjs';
+import {
+  inspectGlobalLink,
+  inspectLink,
+  inspectManagedTargetEntry,
+  realpathOrNull,
+  removeManagedEntry,
+} from './links.mjs';
+import { updateGitExclude } from './git-exclude.mjs';
+
+/**
+ * Synchronize global skills in the 3 global user-level directories and clean up
+ * project-level enablement of now-global skills in registered workspaces.
+ */
+export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = [], onlyName, ensureOnly = false } = {}) {
+  const globalCategories = getGlobalCategoriesFromMeta(metaData);
+  const candidates = onlyName ? [onlyName] : Array.from(readLibrarySkills(libraryRoot).keys());
+  const desiredNames = candidates
+    .filter((name) => globalTargetsFor(metaData, name).length > 0)
+    .sort(cmpAscii);
+  const desiredSet = new Set(desiredNames);
+
+  const linked = [];
+  const removed = [];
+  const conflicts = [];
+  const workspacesCleaned = [];
+  const errors = [];
+
+  // 1. Ensure links/mirrors in the selected global dirs for every desired global skill
+  for (const name of desiredNames) {
+    const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, name));
+    for (const gTarget of globalTargetsFor(metaData, name)) {
+      const targetDirAbs = path.join(homeDir, gTarget.relDir);
+      const info = inspectGlobalLink(homeDir, libraryRoot, gTarget, name);
+
+      if (info.status === 'linked') {
+        continue;
+      }
+
+      if (info.status === 'missing') {
+        try {
+          if (gTarget.mode === 'mirror') {
+            const created = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+            linked.push({
+              name,
+              dir: gTarget.key,
+              mode: 'mirror',
+              hardlinked: created.hardlinked,
+              path: created.path,
+            });
+          } else {
+            fs.mkdirSync(targetDirAbs, { recursive: true });
+            fs.symlinkSync(expectedTarget, info.path, 'dir');
+            linked.push({
+              name,
+              dir: gTarget.key,
+              mode: 'symlink',
+              path: info.path,
+            });
+          }
+        } catch (err) {
+          const isConflict = err && (err.code === 'EEXIST' || err.code === 'ENOTDIR');
+          if (isConflict) {
+            conflicts.push({ name, dir: gTarget.key, path: info.path, detail: err.message });
+            errors.push(
+              makeError('LINK_CONFLICT', `Global conflict for "${name}" at ${info.path}: ${err.message}`, {
+                name,
+                path: info.path,
+              })
+            );
+          } else {
+            errors.push(
+              makeError('IO_ERROR', `Failed to link global skill "${name}" at ${info.path}: ${err.message}`, {
+                name,
+                path: info.path,
+              })
+            );
+          }
+        }
+        continue;
+      }
+
+      if (info.status === 'broken' && info.owned && !info.userModified) {
+        try {
+          if (gTarget.mode === 'mirror') {
+            const synced = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+            linked.push({
+              name,
+              dir: gTarget.key,
+              mode: 'mirror',
+              hardlinked: synced.hardlinked,
+              path: synced.path,
+            });
+          } else {
+            fs.unlinkSync(info.path);
+            fs.symlinkSync(expectedTarget, info.path, 'dir');
+            linked.push({
+              name,
+              dir: gTarget.key,
+              mode: 'symlink',
+              path: info.path,
+            });
+          }
+        } catch (err) {
+          errors.push(
+            makeError('IO_ERROR', `Failed to repair global ${gTarget.mode} for "${name}" at ${info.path}: ${err.message}`, {
+              name,
+              path: info.path,
+            })
+          );
+        }
+        continue;
+      }
+
+      // Foreign entry or user-modified mirror: NEVER touch, report conflict
+      conflicts.push({ name, dir: gTarget.key, path: info.path, detail: info.detail || info.status });
+      errors.push(
+        makeError(
+          'LINK_CONFLICT',
+          `Global conflict for "${name}" at ${info.path} (${info.detail || info.status}); left untouched`,
+          { name, path: info.path }
+        )
+      );
+    }
+  }
+
+  // 2. Remove OUR OWN global entries that are no longer desired (never touch foreign entries!)
+  for (const gTarget of ensureOnly ? [] : ALL_GLOBAL_TARGETS) {
+    const dirPath = path.join(homeDir, gTarget.relDir);
+    let dirents;
+    try {
+      dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    dirents.sort((a, b) => cmpAscii(a.name, b.name));
+
+    for (const d of dirents) {
+      if (d.name.startsWith('.')) continue;
+      if (onlyName && onlyName !== d.name) continue;
+      if (desiredSet.has(d.name) && globalTargetsFor(metaData, d.name).includes(gTarget)) continue;
+
+      const check = inspectManagedTargetEntry(
+        homeDir,
+        libraryRoot,
+        { dir: gTarget.relDir, mode: gTarget.mode },
+        d.name
+      );
+      if (!check.managed) continue;
+
+      if (check.userModified) {
+        conflicts.push({
+          name: d.name,
+          dir: gTarget.key,
+          path: check.path,
+          detail: check.detail || 'mirror modified by user',
+        });
+        errors.push(
+          makeError(
+            'LINK_CONFLICT',
+            `Left user-modified global mirror untouched at ${check.path} (${check.detail || 'mirror modified by user'})`,
+            { name: d.name, path: check.path }
+          )
+        );
+        continue;
+      }
+
+      try {
+        removeManagedEntry(check.path, { isMirror: check.isMirror, legacySymlink: check.legacySymlink });
+        removed.push({
+          name: d.name,
+          dir: gTarget.key,
+          mode: gTarget.mode,
+          path: check.path,
+        });
+      } catch (err) {
+        errors.push(
+          makeError('IO_ERROR', `Failed to remove global managed entry ${check.path}: ${err.message}`, {
+            name: d.name,
+            path: check.path,
+          })
+        );
+      }
+    }
+  }
+
+  // 3. Clean up project-level enablement of now-global skills in registered workspaces.
+  //
+  // Only skills whose global entries are really in place in *every* global folder are cleaned.
+  // A global folder can already hold a foreign entry with the same name (for example the user's
+  // own ~/.claude/skills/<name>); step 1 then reports a conflict and leaves it alone. Cleaning the
+  // workspace anyway removed the library version there while nothing global replaced it, and the
+  // skill could not be re-enabled per workspace either (SKILL_IS_GLOBAL) (v1.0.0 review A#5).
+  const fullyGlobal = desiredNames.filter((name) =>
+    !onlyName && isSkillGlobal(metaData, name) && GLOBAL_TARGETS.every((gTarget) => inspectGlobalLink(homeDir, libraryRoot, gTarget, name).status === 'linked')
+  );
+  const homeReal = realpathOrNull(homeDir);
+  if (fullyGlobal.length > 0) {
+    const regRes = readWorkspaceRegistry(libraryRoot, { pruneWrite: true });
+    if (!regRes.ok) {
+      errors.push(regRes.error);
+    } else {
+      const wsSet = new Set(regRes.workspaces);
+      for (const extraWs of extraWorkspaces) {
+        if (!extraWs) continue;
+        try {
+          if (fs.statSync(extraWs).isDirectory()) {
+            wsSet.add(fs.realpathSync(extraWs));
+          }
+        } catch {
+          // ignore non-existent extra workspace
+        }
+      }
+      const workspacesToCheck = Array.from(wsSet).sort(cmpAscii);
+
+      for (const wsPath of workspacesToCheck) {
+        let wsIsDir = false;
+        try {
+          wsIsDir = fs.statSync(wsPath).isDirectory();
+        } catch {
+          wsIsDir = false;
+        }
+        if (!wsIsDir) continue;
+        // A workspace opened at the home folder has the global folders as its own target
+        // folders; "cleaning" it would delete the global entries just created.
+        if (homeReal !== null && pathsEqual(canonicalPath(wsPath), homeReal)) continue;
+
+        const wsRec = readRecord(wsPath);
+        if (!wsRec.ok) {
+          errors.push(wsRec.error);
+          continue;
+        }
+
+        const nextEnabled = cloneEnabledMap(wsRec.record.enabled);
+        const cleanedSkills = [];
+        let recordChanged = false;
+        let linksRemoved = false;
+
+        for (const skillName of fullyGlobal) {
+          const inRecord = Object.prototype.hasOwnProperty.call(nextEnabled, skillName);
+          let removedAnyLink = false;
+
+          for (const target of TARGETS) {
+            const info = inspectLink(wsPath, libraryRoot, target, skillName);
+            if (info.status === 'missing') continue;
+
+            if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
+              try {
+                removeManagedEntry(info.path, {
+                  isMirror: target.mode === 'mirror',
+                  legacySymlink: Boolean(info.legacySymlink),
+                });
+                removedAnyLink = true;
+                linksRemoved = true;
+              } catch (err) {
+                errors.push(
+                  makeError('IO_ERROR', `Failed to remove project link ${info.path}: ${err.message}`, {
+                    name: skillName,
+                    path: info.path,
+                  })
+                );
+              }
+            } else if (info.userModified) {
+              errors.push(
+                makeError(
+                  'LINK_CONFLICT',
+                  `Left user-modified project mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
+                  { name: skillName, path: info.path }
+                )
+              );
+            }
+          }
+
+          if (inRecord) {
+            delete nextEnabled[skillName];
+            recordChanged = true;
+          }
+
+          if (inRecord || removedAnyLink) {
+            cleanedSkills.push(skillName);
+          }
+        }
+
+        if (cleanedSkills.length > 0) {
+          if (recordChanged || wsRec.exists) {
+            try {
+              writeRecord(wsPath, nextEnabled);
+            } catch (err) {
+              errors.push(makeError('IO_ERROR', `Failed to write ${wsRec.path}: ${err.message}`, { path: wsRec.path }));
+            }
+          }
+          if (linksRemoved || recordChanged) {
+            try {
+              updateGitExclude(wsPath, libraryRoot);
+            } catch (err) {
+              errors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude in ${wsPath}: ${err.message}`));
+            }
+          }
+          workspacesCleaned.push({ workspace: wsPath, skills: cleanedSkills });
+        }
+      }
+    }
+  }
+
+  return {
+    globalCategories,
+    linked,
+    removed,
+    conflicts,
+    workspacesCleaned,
+    errors,
+  };
+}
+
+export function serializeLinkInfo(info, action) {
+  const obj = { status: info.status, mode: info.mode || 'symlink', path: info.path };
+  if (info.hardlinked !== undefined) obj.hardlinked = info.hardlinked;
+  if (action !== undefined) obj.action = action;
+  if (info.target !== undefined) obj.target = info.target;
+  if (info.detail !== undefined) obj.detail = info.detail;
+  return obj;
+}

@@ -185,7 +185,7 @@ The source overwrites the target; replaced skills go to the target's recycle bin
 ## Repository layout
 
 ```
-cli/          orca-skill CLI (single file, zero dependencies) and its tests
+cli/          orca-skill CLI (sources in cli/src/, bundled into single-file cli/orca-skill.mjs, zero deps) and its tests
 plugin/       Orca plugin: panel UI, worker, bundled copy of the CLI
 scripts/      server/Windows installers, sync scripts, image generators
 docs/         install guide, design notes, CLI protocol
@@ -196,7 +196,7 @@ docs/         install guide, design notes, CLI protocol
 ```sh
 node --test 'cli/test/*.test.mjs'      # CLI tests
 orca plugin test plugin --json         # plugin tests (needs the orca CLI)
-node scripts/bundle-cli.mjs            # copy cli/orca-skill.mjs into plugin/cli after changing the CLI
+node scripts/bundle-cli.mjs            # rebuild cli/orca-skill.mjs and plugin/cli/orca-skill.mjs after editing cli/src/
 node scripts/readme-images.mjs         # rebuild the diagrams in docs/images
 node scripts/promo-video.mjs           # rebuild the promo videos in docs/media (needs ffmpeg)
 ```

@@ -2,7 +2,7 @@
 
 Version: `1.0.0`
 Runtime: Node.js 20+ (ESM, zero third-party dependencies)
-Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/orca-skill`)
+Source: `cli/src/` (bundled into `cli/orca-skill.mjs` via `node scripts/bundle-cli.mjs`; installed on server as `~/.orca-skill-library/bin/orca-skill`)
 
 ---
 
@@ -94,7 +94,7 @@ Canonical agent order: `claude`, `antigravity`, `codebuddy`, `codex` (panel labe
 
 ### Target Skill Directories
 
-#### Project-Level Targets (`TARGETS` in `cli/orca-skill.mjs`)
+#### Project-Level Targets (`TARGETS` in `cli/src/constants.mjs`)
 
 | `id` | `dir` | `mode` | Agents |
 |---|---|---|---|

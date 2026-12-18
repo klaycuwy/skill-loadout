@@ -180,7 +180,7 @@ powershell -ExecutionPolicy Bypass -File scripts\sync-to-server.ps1 -Server user
 ## 仓库结构
 
 ```
-cli/          orca-skill 命令行（单文件、零依赖）及测试
+cli/          orca-skill 命令行（源码在 cli/src/，打包为单文件 cli/orca-skill.mjs、零依赖）及测试
 plugin/       Orca 插件：面板界面、worker、自带的一份 CLI
 scripts/      服务器/Windows 安装脚本、同步脚本、图片生成脚本
 docs/         安装指南、方案设计、CLI 协议
@@ -191,7 +191,7 @@ docs/         安装指南、方案设计、CLI 协议
 ```sh
 node --test 'cli/test/*.test.mjs'      # CLI 测试
 orca plugin test plugin --json         # 插件测试（需要本机有 orca CLI）
-node scripts/bundle-cli.mjs            # 改完 CLI 后同步到 plugin/cli
+node scripts/bundle-cli.mjs            # 改完 cli/src 后重新生成 cli/orca-skill.mjs 和 plugin/cli/orca-skill.mjs
 node scripts/readme-images.mjs         # 重新生成 docs/images 里的示意图
 node scripts/promo-video.mjs           # 重新生成 docs/media 里的宣传视频（需要 ffmpeg）
 ```

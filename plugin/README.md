@@ -49,7 +49,7 @@ The worker runs on your desktop client and picks one of two execution paths:
   reply with `orca terminal read --cursor/--limit`, and closes the tab with
   `orca terminal close --terminal <handle> --tab`.
 - **Local Windows workspace**: it invokes the CLI copy shipped in this folder (`cli/orca-skill.mjs`,
-  kept identical to the repository's `cli/orca-skill.mjs` by `scripts/bundle-cli.mjs`) directly with
+  built from `cli/src/` and kept identical to the repository's `cli/orca-skill.mjs` by `scripts/bundle-cli.mjs`) directly with
   `--json` (quick commands such as `list`/`enable`/`disable`/`tags`/`global`/`doctor`/`remove`/`trash`
   run in the worker process; `install` runs in a Node child process). No terminal tab and no shell
   are used. Node.js 20+ is required on the local machine.
@@ -118,7 +118,7 @@ For a development install (`orca plugin dev load ./plugin` from a clone),
 orca plugin validate . --json
 orca plugin check . --json
 orca plugin test . --json   # includes a check that cli/orca-skill.mjs matches ../cli/orca-skill.mjs
-node ../scripts/bundle-cli.mjs   # after changing ../cli/orca-skill.mjs
+node ../scripts/bundle-cli.mjs   # after editing ../cli/src/
 node scripts/preview.mjs && node scripts/store-images.mjs   # regenerate assets/store/* (catalog cover, screenshots, icon)
 node scripts/e2e-local.mjs   # on the server: drives the real `orca` CLI against temp folders
 ```
