@@ -49,6 +49,7 @@ export type PendingAction =
   | { kind: 'refresh' }
   | { kind: 'doctor'; fix: boolean }
   | { kind: 'skillAgent'; skill: string; agent: AgentId | 'all' }
+  | { kind: 'local' }
   | { kind: 'globalCategory'; category: string }
   | { kind: 'disableMissing'; skill: string }
   | { kind: 'saveTags'; skill: string }
@@ -108,6 +109,11 @@ export type PanelState = {
   coupledHint: { shown: boolean; skill: string | null }
   editingTags: { name: string; input: string; summary: string; error: string | null } | null
   pendingDelete: { name: string; preview: RemoveResult } | null
+  localSkills: import('../protocol').LocalSkill[]
+  localOpen: boolean
+  localDismissed: boolean
+  localPicked: string[]
+  localMain: Record<string, number>
   install: InstallUiState | null
   /** Shown after an install, until dismissed. */
   installNotice: string | null
@@ -124,6 +130,7 @@ export type PanelState = {
   updateChecking: boolean
   updateBusy: boolean
   updateState: PluginUpdateUiState
+  showAllAgents: boolean
   collapsedSections: Record<SectionId, boolean>
   /** Transient fold state while viewing a specific category; resets to all-expanded on switch. */
   categoryCollapsedSections: Record<SectionId, boolean>
@@ -160,6 +167,11 @@ export function createInitialState(): PanelState {
     coupledHint: { shown: false, skill: null },
     editingTags: null,
     pendingDelete: null,
+    localSkills: [],
+    localOpen: false,
+    localDismissed: false,
+    localPicked: [],
+    localMain: {},
     install: null,
     installNotice: null,
     trash: null,
@@ -169,6 +181,7 @@ export function createInitialState(): PanelState {
     updateChecking: false,
     updateBusy: false,
     updateState: { kind: 'idle' },
+    showAllAgents: false,
     collapsedSections: { ...DEFAULT_COLLAPSED_SECTIONS },
     categoryCollapsedSections: { ...ALL_EXPANDED_SECTIONS },
     categoryOrder: [],
@@ -317,7 +330,7 @@ export function getSkillSections(state: PanelState): Record<SectionId, SkillItem
   if (!state.list) return sections
   for (const skill of state.list.skills) {
     if (state.selectedTag !== null && !skill.tags?.includes(state.selectedTag)) continue
-    if (skill.global === true) {
+    if (skill.global === true || skill.globalTargets?.length) {
       sections.global.push(skill)
       continue
     }
@@ -565,4 +578,23 @@ export function getInstallOverwrites(install: InstallUiState | null): string[] {
   return install.scan.candidates
     .filter((c) => c.exists && install.selected.includes(c.name))
     .map((c) => c.name)
+}
+
+// Old CLIs and hosts without usable signals must keep all controls available.
+export function detectedChoices(state: PanelState): AgentId[] {
+  const detected = AGENT_IDS.filter((id) => state.list?.installedAgents?.includes(id))
+  return !detected.length ? [...AGENT_IDS] : detected
+}
+
+export function selectableAgents(state: PanelState): AgentId[] {
+  return state.showAllAgents ? [...AGENT_IDS] : detectedChoices(state)
+}
+
+// The CLI reports Antigravity for every Codex link. When Antigravity is
+// hidden, that shared link must neither expose a button nor survive Codex off.
+export function activeCardAgents(skill: SkillItem, choices: readonly AgentId[]): AgentId[] {
+  const active = getSkillActiveAgents(skill)
+  return active.includes('codex') && !choices.includes('antigravity')
+    ? active.filter((id) => id !== 'antigravity')
+    : active
 }

@@ -223,7 +223,8 @@ export function expectedDirsForAgents(agents: readonly AgentId[]): Set<string> {
  */
 export function computeNextAgents(
   current: readonly AgentId[],
-  toggled: AgentId
+  toggled: AgentId,
+  antigravitySelectable = true
 ): { next: AgentId[]; coupled: boolean } {
   const set = new Set<AgentId>(current)
   let coupled = false
@@ -235,7 +236,7 @@ export function computeNextAgents(
     }
   } else {
     set.add(toggled)
-    if (toggled === 'codex' && !set.has('antigravity')) {
+    if (antigravitySelectable && toggled === 'codex' && !set.has('antigravity')) {
       set.add('antigravity')
       coupled = true
     }
@@ -526,7 +527,7 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'unsupported_workspace':
       return {
         title: L(`不支持的 Workspace (${error.code})`, `Unsupported workspace (${error.code})`),
-        message: L(`Skill Loadout 支持本机工作区以及 Linux / macOS 远程服务器工作区，暂不支持远程 Windows 服务器。${error.message}`, `Skill Loadout supports local workspaces and remote Linux/macOS server workspaces, not remote Windows servers. ${error.message}`),
+        message: L(`Skill Loadout 支持本机工作区以及 Linux 远程服务器工作区，暂不支持远程 Windows 服务器。${error.message}`, `Skill Loadout supports local workspaces and remote Linux server workspaces, not remote Windows servers. ${error.message}`),
         showDetails: true,
         detailsText: error.output || error.message
       }

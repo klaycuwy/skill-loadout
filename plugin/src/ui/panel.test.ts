@@ -2660,3 +2660,171 @@ test('English: the whole panel renders without Chinese UI text', async () => {
     assert.ok(html.includes('Server my-server'))
   })
 })
+
+test('agent buttons follow host detection with per-card exceptions and legacy fallbacks', () => {
+  const list = makeList({ installedAgents: ['claude'] })
+  const html = () => renderPanelHtml({ ...createInitialState(), list }, TEST_ASSETS)
+  const buttons = (name: string) => [...html().matchAll(/data-skill="([^"]+)" data-agent="([^"]+)"/g)]
+    .filter((match) => match[1] === name).map((match) => match[2])
+  assert.deepEqual(buttons('beta'), ['claude'])
+  assert.deepEqual(buttons('alpha'), ['claude', 'codebuddy', 'codex'])
+  list.skills[0].agents = ['antigravity']
+  assert.deepEqual(buttons('alpha'), ['claude', 'antigravity'])
+  list.installedAgents = []
+  assert.equal(buttons('beta').length, 4)
+  delete list.installedAgents
+  assert.equal(buttons('beta').length, 4)
+})
+
+test('stack sends only detected IDs and show all persists across panel opens', async () => {
+  const sent: AgentId[][] = []
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList({ installedAgents: ['claude', 'codex'] }) }),
+      'skills.setAgents': (input) => {
+        const { name, agents } = input as { name: string; agents: AgentId[] }
+        sent.push(agents)
+        return makeSetAgentsResponse(name, agents)
+      }
+    }
+  })
+  const panel = new PanelController(bridge)
+  panel.start()
+  await flushMicrotasks()
+  await panel.toggleAllSkillAgents('beta')
+  assert.deepEqual(sent, [['claude', 'codex']])
+  panel.toggleShowAllAgents()
+  assert.match(renderPanelHtml(panel.getState(), TEST_ASSETS), /data-skill="beta" data-agent="codebuddy"/)
+  panel.dispose()
+  const reopened = new PanelController(bridge)
+  reopened.start()
+  await flushMicrotasks()
+  assert.equal(reopened.getState().showAllAgents, true)
+  reopened.dispose()
+})
+
+test('eye appears only when detection can hide some agents', () => {
+  const list = makeList()
+  const eye = () => renderPanelHtml({ ...createInitialState(), list }, TEST_ASSETS).includes('data-action="show-all-agents"')
+  assert.equal(eye(), false)
+  list.installedAgents = []
+  assert.equal(eye(), false)
+  list.installedAgents = ['claude', 'antigravity', 'codebuddy', 'codex']
+  assert.equal(eye(), false)
+  list.installedAgents = ['codex']
+  assert.equal(eye(), true)
+})
+
+test('CLI-implied Antigravity stays hidden and is cleared by Codex off and stack off', async () => {
+  const sent: AgentId[][] = []
+  const panel = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList({ installedAgents: ['claude', 'codex'] }) }),
+      'skills.setAgents': (input) => {
+        const { name, agents } = input as { name: string; agents: AgentId[] }
+        sent.push(agents)
+        return makeSetAgentsResponse(name, agents.includes('codex') ? ['claude', 'antigravity', 'codex'] : agents)
+      }
+    }
+  }))
+  panel.start()
+  await flushMicrotasks()
+  await panel.toggleAllSkillAgents('beta')
+  const html = () => renderPanelHtml(panel.getState(), TEST_ASSETS)
+  assert.doesNotMatch(html(), /data-skill="beta" data-agent="antigravity"/)
+  await panel.toggleSkillAgent('beta', 'codex')
+  assert.doesNotMatch(html(), /data-skill="beta" data-agent="antigravity"/)
+  await panel.toggleSkillAgent('beta', 'codex')
+  await panel.toggleAllSkillAgents('beta')
+  assert.deepEqual(sent, [['claude', 'codex'], ['claude'], ['claude', 'codex'], []])
+  panel.dispose()
+})
+
+test('local discovery counts only eligible names, dismisses for the session and sends the chosen source', async () => {
+  await inEnglish(async () => {
+    const row = {
+      name: 'pdf', revision: '123', differs: true, libraryHash: 'old', ignored: false,
+      sources: [
+        { path: '/home/u/.codex/skills/pdf', scope: 'global', agents: ['Codex'], folder: '~/.codex/skills', description: 'Read PDF' },
+        { path: '/srv/w/.claude/skills/pdf', scope: 'workspace', agents: ['Claude'], folder: '.claude/skills', description: 'Write PDF' }
+      ]
+    }
+    let imported = false
+    const panel = new PanelController(createMockBridge({
+      requests: {
+        'skills.list': () => ({ ok: true, target: remoteTarget, result: { ...makeList(), skills: [], canDiscover: true } }),
+        'skills.discover': () => ({ ok: true, result: { skills: [
+          ...(imported ? [] : [row]), { ...row, name: 'blocked', blocked: 'category' },
+          { ...row, name: 'orchestration', blocked: 'orca' },
+          { ...row, name: 'ignored', ignored: true, sources: row.sources.map((s) => ({ ...s, ignored: true })) }
+        ] } }),
+        'skills.local': (input) => {
+          assert.deepEqual(input, {
+            workspaceId: remoteTarget.workspaceId, action: 'import-local',
+            choices: [{ name: 'pdf', revision: '123', main: 1, undo: false }]
+          })
+          imported = true
+          return { ok: true, result: { results: [{ name: 'pdf', ok: true }] } }
+        }
+      }
+    }))
+    const html = () => renderPanelHtml(panel.getState(), TEST_ASSETS)
+    panel.start()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    assert.match(html(), /Found 1 skill/)
+    panel.localView('local-dismiss', '', 0)
+    await panel.refreshList()
+    assert.ok(!html().includes('Found 1 skill'))
+    panel.openInstall()
+    assert.match(html(), /including ignored/)
+    panel.localView('local-open', '', 0)
+    assert.match(html(), /Read PDF/)
+    assert.match(html(), /alt="Claude Code"><span>.claude\/skills/)
+    assert.match(html(), /Included with Orca and updated by Orca/)
+    assert.match(html(), /aria-label="orchestration" disabled/)
+    assert.match(html(), /alt="Codex"><span>~\/.codex\/skills/)
+    assert.match(html(), /Update the library version first/)
+    assert.match(html(), /Unignore/)
+    assert.match(html(), /Import 0/)
+    assert.ok(!CJK.test(html()))
+    panel.localView('local-main', 'pdf', 1)
+    panel.localView('local-pick', 'pdf', 0)
+    assert.match(html(), /Write PDF/)
+    await panel.updateLocal('import-local')
+    assert.ok(imported)
+    assert.match(html(), /Imported 1 skill/)
+    assert.ok(!renderPanelHtml({ ...panel.getState(), localDismissed: false }, TEST_ASSETS).includes('Found 1 skill'))
+    panel.dispose()
+  })
+})
+
+test('imported global cards show coverage and allow removing all explicit global folders', () => {
+  const list = makeList()
+  list.skills = [{ ...list.skills[0]!, globalTargets: [{ id: 'codex', agents: ['Codex'], explicit: true }] }]
+  const state = { ...createInitialState(), list }
+  state.collapsedSections.global = false
+  assert.equal(getSkillSections(state).global.length, 1)
+  const html = renderPanelHtml(state, TEST_ASSETS)
+  assert.match(html, /alt="Codex"/)
+  assert.match(html, /data-action="clear-global"/)
+  assert.match(html, /data-action="toggle-agent"/)
+})
+
+test('bundled skills stay out of the banner and show every linked agent in a single disabled row', () => {
+  const state = createInitialState()
+  state.list = makeList()
+  state.localSkills = [{
+    name: 'orchestration', blocked: 'orca', revision: 'rev', differs: false, ignored: false,
+    sources: [{
+      scope: 'global', folder: '~/.agents/skills', path: '/tmp/.agents/skills/orchestration',
+      description: 'Orca', agents: ['Claude', 'CodeBuddy', 'Codex', 'Antigravity']
+    }]
+  }]
+  assert.ok(!renderPanelHtml(state, TEST_ASSETS).includes('local-banner'))
+  const view = renderPanelHtml({ ...state, localOpen: true }, TEST_ASSETS)
+  assert.equal(view.match(/class="local-chip"/g)?.length, 1)
+  assert.match(view, /Claude Code \+ CodeBuddy \+ Codex \+ Antigravity/)
+  assert.match(view, /Orca 自带，由 Orca 自己更新/)
+  assert.match(view, /data-action="local-import" disabled/)
+})

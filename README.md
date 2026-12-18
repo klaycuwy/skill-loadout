@@ -12,7 +12,7 @@ English · [简体中文](README.zh-CN.md)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.259-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20macOS%20%7C%20Windows-555)
+![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20Windows-555)
 
 <img src="docs/images/en/cover.png" alt="Skill Loadout panel: one skill library, four agents" width="860">
 
@@ -37,16 +37,20 @@ own machine's global setup.
 
 ## Features
 
+- **Import local skills.** Click **View** to review skills found in agent folders. Choose which to import and which version to keep. Agents keep their existing access through managed links or mirrors. Originals go to the trash. Skills that ship with Orca are listed but not imported, because Orca updates them itself.
+- **＋ → Import local skills** also shows ignored skills. A changed copy appears again automatically. Use the unlink icon beside the globe to remove imported global access.
+
 <table>
 <tr>
 <td width="50%" valign="top">
 
 ### Toggle skills per workspace
 
-- One click turns a skill on for all four agents
+- One click turns a skill on for every agent installed on that machine
+- Uninstalled agents are hidden. The eye button shows them all.
 - Or tap a single agent logo to enable it only there
 - Only the focused workspace changes
-- Remote Linux/macOS servers and local Windows workspaces
+- Remote Linux servers and local Windows workspaces
 - Dark and light themes; English or Chinese, following Orca
 
 </td>
@@ -122,7 +126,9 @@ Approve the permissions it asks for, then open **Skill Loadout** from the right 
 
 Nothing else to install: the plugin ships its own CLI. You only need **Node.js 20+** on the machine.
 
-### 2b. Remote Linux/macOS server workspace
+### 2b. Remote Linux server workspace
+
+Tested on Linux servers. macOS servers have not been tested yet.
 
 Install the CLI on the server once (Node.js 20+ required):
 

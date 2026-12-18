@@ -2,7 +2,7 @@
 
 Skill Loadout 分两部分：
 
-- **CLI `orca-skill`**（v1.1.0，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux/macOS 服务器需要在服务器上安装；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
+- **CLI `orca-skill`**（v1.1.0，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux 服务器需要在服务器上安装，macOS 服务器尚未测试；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
 - **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区通过本地 `orca` 命令执行服务器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行插件自带的 `orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用硬链接/复制镜像模式，无需管理员权限或开发者模式）。
 
 按下面顺序做一遍即可。示例中的 `/服务器上的/工作区/路径`、`user@your-server` 和 `alice` 都是占位符。CLI 示例使用安装脚本的默认完整路径 `~/.orca-skill-library/bin/orca-skill`（脚本不会自动把它加入 `PATH`）；如果想直接输入 `orca-skill`，请自行把 `~/.orca-skill-library/bin` 加入 `PATH`（Windows 本机把 `%USERPROFILE%\.orca-skill-library\bin` 加入 `PATH`），或继续使用下面的完整路径。
@@ -249,7 +249,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 | `environment_ambiguous` / 检测到多个服务器环境 | 本地存了多个服务器；在插件设置 Server environment 里填 `my-server`。 |
 | `environment_not_found` / 未找到服务器环境 | 本地没有可用的服务器环境；在 Orca 里重新配对服务器，或检查设置里填的名称。 |
 | `orca_cli_not_found` / 未找到本地 Orca CLI | 本地找不到 `orca` 命令；在插件设置 Orca CLI path 里填 `orca.exe` 的完整路径，或设置环境变量 `ORCA_CLI_COMMAND`。 |
-| `unsupported_workspace` / 不支持的 Workspace | 当前工作区位于远程 Windows 服务器；本插件支持本机工作区（含 Windows）和 Linux/macOS 远程服务器工作区。 |
+| `unsupported_workspace` / 不支持的 Workspace | 当前工作区位于远程 Windows 服务器；本插件支持本机工作区（含 Windows）和 Linux 远程服务器工作区。 |
 | `timeout` / 操作超时 | 默认命令超时为 45 秒；`install` / `install --from` 下载仓库超时为 150 秒；远端 `orca terminal create` 超时为 30 秒并会报 `orca_cli_timeout`。检查网络/服务器是否在线后重试。 |
 | `remote_runtime_unavailable` / 暂时连不上服务器 | 本机 `orca` 命令连不上服务器，已自动重试 3 次；通常是网络/中转太慢，稍后刷新重试。 |
 | `output_truncated` / 输出被截断 | 远端终端只保留约 2000 行（256 KB，通常是 skill 太多）；减少一次要看的数量，或直接在服务器上用 `~/.orca-skill-library/bin/orca-skill list` 查。 |

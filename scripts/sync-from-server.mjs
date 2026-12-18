@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Sync skills/ and meta.json from a remote Linux/macOS server's ~/.orca-skill-library
+ * Sync skills/ and meta.json from a remote Linux server's ~/.orca-skill-library
  * into the local machine's ~/.orca-skill-library (Windows, macOS, or Linux).
  *
  * Uses raw binary streaming via `ssh` + `tar` so it works cleanly on Windows PowerShell 5.1+

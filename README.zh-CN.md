@@ -12,7 +12,7 @@
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.259-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20macOS%20%7C%20Windows-555)
+![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20Windows-555)
 
 <img src="plugin/assets/store/cover.png" alt="Skill Loadout 面板：一套 skill 库，四个智能体同时生效" width="860">
 
@@ -36,16 +36,20 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 
 ## 功能一览
 
+- **导入本地 skill**。点「查看」检查智能体目录里发现的 skill，自选要导入的项和保留的版本。原件进回收站，原位置改用链接或镜像，智能体照常可用。Orca 自带的 skill 只列出不导入，由 Orca 自己更新。
+- 从 **＋ → 导入本地 skill** 可取消忽略。内容变化后会重新提示。点地球图标旁的断链按钮，可关闭单个 skill 导入时保留的全局访问。
+
 <table>
 <tr>
 <td width="50%" valign="top">
 
 ### 按工作区开关 skill
 
-- 点一下，四个智能体同时启用
+- 点一下叠层按钮，为这台机器上装了的所有智能体启用 skill
+- 没装的智能体会自动隐藏，点眼睛按钮可全部显示
 - 也可以只点某个智能体的图标，单独给它启用
 - 只影响当前聚焦的工作区
-- 支持远程 Linux/macOS 服务器和 Windows 本机工作区
+- 支持远程 Linux 服务器和 Windows 本机工作区
 - 深色、浅色主题都适配；界面中英文跟随 Orca 的语言
 
 </td>
@@ -118,7 +122,9 @@ orca plugin install klaycuwy.skill-loadout
 
 不用再装别的：插件自带 CLI，本机有 **Node.js 20+** 即可。
 
-### 2b. 远程 Linux/macOS 服务器工作区
+### 2b. 远程 Linux 服务器工作区
+
+已在 Linux 服务器上测试；macOS 服务器尚未测试。
 
 在服务器上装一次 CLI（需要 Node.js 20+）：
 

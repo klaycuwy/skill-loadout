@@ -60,6 +60,7 @@ export type LocalSkillRunOptions = {
  */
 const IN_PROCESS_COMMANDS = new Set<SkillCommand['subcommand']>([
   'list',
+  'discover',
   'enable',
   'disable',
   'tags',

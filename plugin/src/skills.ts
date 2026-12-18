@@ -24,6 +24,8 @@ function isReservedSkillName(name: string): boolean {
 const AGENT_ID_SET = new Set<string>(AGENT_IDS)
 
 export type SkillCommand =
+  | { subcommand: 'discover' }
+  | { subcommand: import('./protocol').LocalAction; choices: string[] }
   | { subcommand: 'list' }
   | { subcommand: 'enable'; names: readonly string[]; agents?: readonly AgentId[] }
   | { subcommand: 'disable'; names: readonly string[] }
@@ -203,6 +205,7 @@ export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions
   }
   args.push('--workspace', options.workspacePath, '--json')
   if (options.libraryPath) args.push('--library', options.libraryPath)
+  if ('choices' in command) args.push('--', ...command.choices)
   if (command.subcommand === 'enable' || command.subcommand === 'disable') {
     args.push('--', ...validateSkillNames(command.names))
   } else if (command.subcommand === 'tags') {
@@ -244,6 +247,7 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
   }
   words.push('--workspace', quoteValue(options.workspacePath), '--frame', quoteValue(options.nonce), '--gzip')
   if (options.libraryPath) words.push('--library', quoteValue(options.libraryPath))
+  if ('choices' in command) words.push('--', ...command.choices.map(quoteValue))
   if (command.subcommand === 'enable' || command.subcommand === 'disable') {
     words.push('--', ...validateSkillNames(command.names).map(quoteValue))
   } else if (command.subcommand === 'tags') {

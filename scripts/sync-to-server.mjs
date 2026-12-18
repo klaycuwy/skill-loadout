@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Push skills/ and meta.json from the local machine's ~/.orca-skill-library
- * (Windows, macOS, or Linux) to a remote Linux/macOS server's ~/.orca-skill-library.
+ * (Windows, macOS, or Linux) to a remote Linux server's ~/.orca-skill-library.
  *
  * Uses local `tar` + `scp` (to remote $HOME) + remote `ssh node` merge so interactive SSH auth
  * works cleanly on Windows PowerShell 5.1+ without binary pipe corruption, never overwrites

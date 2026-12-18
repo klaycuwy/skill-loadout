@@ -128,7 +128,7 @@ function checkPath(target: TargetInfo): ResolvedTarget | null {
     return fail(
       target,
       'unsupported_workspace',
-      'Skill Loadout manages local workspaces and remote Linux/macOS server workspaces. Remote Windows servers are not supported.'
+      'Skill Loadout manages local workspaces and remote Linux server workspaces. Remote Windows servers are not supported.'
     )
   }
   if (hasControlCharacters(path)) {

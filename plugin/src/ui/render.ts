@@ -15,6 +15,7 @@ import {
   iconLayers,
   iconPackage,
   iconPencil,
+  iconEye,
   iconRefresh,
   iconRotateCcw,
   iconSpinner,
@@ -67,8 +68,10 @@ import {
   getCategorySkillCount,
   getInstallOverwrites,
   getOrderedTagCounts,
+  selectableAgents,
   getResolvedAgents,
-  getSkillActiveAgents,
+  activeCardAgents,
+  detectedChoices,
   getSkillSections,
   getTrashBadgeCount,
   isCategoryGlobal,
@@ -145,6 +148,69 @@ function renderDoctorBanner(
   </section>`
 }
 
+function renderLocalSkills(state: PanelState, assets: AgentAssets): string {
+  const agentsByLabel = getResolvedAgents(state.list)
+  const rows = state.localSkills
+  const available = rows.filter((r) => !r.ignored && !r.blocked)
+  const n = available.length
+  const busy = isPanelBusy(state) ? ' disabled' : ''
+  const close = (action: string) => `<button class="icon-btn" data-action="${action}" aria-label="${L('关闭', 'Close')}"${busy}>${iconClose(13)}</button>`
+  if (!state.localOpen) {
+    if (!n || state.localDismissed || state.install || state.trash) return ''
+    const agents = new Set(available.flatMap((r) => r.sources.filter((s) => !s.ignored).flatMap((s) => s.agents)))
+    return `<aside class="local-banner install-row">
+      <div><strong>${L(`发现 ${n} 个不在库里的 skill`, n === 1 ? 'Found 1 skill that is not in the library' : `Found ${n} skills that are not in the library`)}</strong>
+      <small>${escapeHtml([...agents].join(' · '))}</small></div>
+      <button class="dialog-btn dialog-btn--primary" data-action="local-open"${busy}>${L('查看', 'View')}</button>
+      ${close('local-dismiss')}</aside>`
+  }
+  const groups = ['global', 'workspace'].map((scope) => {
+    const items = rows.filter((r) => r.sources.some((s) => s.scope === 'global') === (scope === 'global'))
+    if (!items.length) return ''
+    return `<h4>${scope === 'global' ? L('全局', 'Global') : L('本 Workspace', 'This workspace')}</h4>` + items.map((r) => {
+      const main = state.localMain[r.name] ?? Math.max(0, r.sources.findIndex((s) => !s.ignored))
+      const source = r.sources[main]!
+      const name = escapeHtml(r.name)
+      const disabled = busy || (r.blocked || r.ignored ? ' disabled' : '')
+      const chips = r.sources.map((s, i) => {
+        const choose = r.differs && !s.ignored && !disabled
+        const names = s.agents.map((label) => label === 'Claude' ? 'Claude Code' : label)
+        const tip = [names.join(' + '), s.path, choose ? L('选为主版本', 'Use this version') : ''].filter(Boolean).join(' · ')
+        const logos = s.agents.map((label, j) => {
+          const agent = agentsByLabel.find((a) => a.label === label)
+          return agent ? `<img width="14" height="14" src="${escapeHtml(assets[agent.id])}" alt="${escapeHtml(names[j]!)}">` : escapeHtml(label)
+        }).join('')
+        return `<button class="local-chip" title="${escapeHtml(tip)}" data-action="local-main" data-skill="${name}" data-index="${i}"${choose ? '' : ' disabled'}>${r.differs && main === i ? iconCheck(11) : ''}${logos}<span>${escapeHtml(s.folder)}</span>${s.ignored ? L('（已忽略）', ' (ignored)') : ''}</button>`
+      }).join('')
+      const warnings = []
+      if (r.blocked === 'orca') warnings.push(L('Orca 自带，由 Orca 自己更新', 'Included with Orca and updated by Orca'))
+      else if (r.blocked === 'category') warnings.push(L('全局分类已覆盖此 skill，请先更新库里的版本。', 'A global category covers this skill. Update the library version first.'))
+      else if (r.blocked) warnings.push(L('目录或管理标记异常，请先检查来源。', 'Check the source folder and ownership marker before importing.'))
+      else {
+        if (r.differs) warnings.push(L('内容不同，点击来源选择主版本。其他未忽略的副本会进入回收站。', 'Copies differ. Select a source to keep. Other non-ignored copies go to the trash.'))
+        if (r.category) warnings.push(L('全局分类已覆盖，同版冗余副本会进入回收站。', 'Already covered globally. Redundant copies go to the trash.'))
+        else if (r.libraryHash && source.hash !== r.libraryHash) warnings.push(L('库里已有同名 skill，内容不同。导入会把库里旧版放进回收站。', 'Different library version. Import moves the old version to the trash.'))
+      }
+      const ignored = r.sources.some((s) => s.ignored)
+      const tip = ignored ? L('取消忽略', 'Unignore') : L('忽略', 'Ignore')
+      return `<div class="local-item${r.blocked || r.ignored ? ' local-muted' : ''}">
+        <input type="checkbox" data-action="local-pick" data-skill="${name}" aria-label="${name}"${state.localPicked.includes(r.name) ? ' checked' : ''}${disabled}>
+        <div><strong>${name}</strong><small>${escapeHtml(source.description)}</small>${chips}
+        ${warnings.map((w) => `<small class="local-warning">${w}</small>`).join('')}</div>
+        <button class="icon-btn" title="${tip}" aria-label="${tip}" data-action="${ignored ? 'local-undo' : 'local-ignore'}" data-skill="${name}"${busy}>${ignored ? iconRotateCcw(13) : iconMinus(13)}</button>
+      </div>`
+    }).join('')
+  }).join('')
+  const count = state.localPicked.length
+  return `<section class="install-box local-view">
+    <div class="install-row"><strong>${L('导入本地 skill', 'Import local skills')}</strong>${close('local-close')}</div>
+    ${groups}
+    <p>${L('导入后由插件管理，原文件夹换成链接或镜像，智能体照常可用。', 'Skill Loadout replaces original folders with links or mirrors. Agents keep their access.')}</p>
+    <div class="install-row"><button class="dialog-btn" data-action="local-ignore"${busy || (!n ? ' disabled' : '')}>${L('全部忽略', 'Ignore all')}</button>
+    <button class="dialog-btn dialog-btn--primary" data-action="local-import"${busy || (!count ? ' disabled' : '')}>${L(`导入 ${count} 个`, `Import ${count}`)}</button></div>
+  </section>`
+}
+
 function renderInstallBox(state: PanelState): string {
   const install = state.install
   if (!install) return ''
@@ -207,6 +273,7 @@ function renderInstallBox(state: PanelState): string {
   }
 
   return `<section class="install-box" aria-label="${escapeHtml(INSTALL_TOOLTIP())}">
+    ${state.localSkills.length ? `<button class="dialog-btn" data-action="local-open"${busy ? ' disabled' : ''}>${L('导入本地 skill（含已忽略）', 'Import local skills (including ignored)')}</button>` : ''}
     ${inputRow}
     ${errorHtml}
     ${resultHtml}
@@ -283,6 +350,9 @@ function renderTrashBox(state: PanelState): string {
         const restoringThis = state.pendingAction?.kind === 'trashRestore' && state.pendingAction.id === item.id
         const deletingThis = state.pendingAction?.kind === 'trashDelete' && state.pendingAction.id === item.id
         const badges: string[] = []
+        if (item.reason === 'import-local') {
+          badges.push(`<span class="install-badge">${L('本地原件', 'Local original')}</span>`)
+        }
         if (item.reason === 'replace') {
           badges.push(`<span class="install-badge">${L('覆盖备份', 'Replaced copy')}</span>`)
         }
@@ -351,7 +421,7 @@ function renderTrashBox(state: PanelState): string {
     ${headerHtml}
     ${errorHtml}
     ${confirmHtml}
-    ${bodyHtml}
+    ${state.localOpen ? '' : bodyHtml}
   </section>`
 }
 
@@ -502,11 +572,11 @@ function renderSkillCard(
   const targets = state.list?.targets ?? []
   const title = skill.displayName || skill.name
   const isGlobal = skill.global === true
-  const activeAgents = getSkillActiveAgents(skill)
-  const allAgentsOn = !isGlobal && AGENT_IDS.every((id) => activeAgents.includes(id))
-  const status = isGlobal
-    ? summarizeGlobalLinks(skill.globalLinks)
-    : summarizeSkillStatus(activeAgents, skill.links, targets)
+  const choices = selectableAgents(state)
+  const activeAgents = activeCardAgents(skill, choices)
+  const allAgentsOn = !isGlobal && choices.every((id) => activeAgents.includes(id))
+  const globalWarning = isGlobal || skill.globalTargets?.length ? summarizeGlobalLinks(skill.globalLinks) : null
+  const status = globalWarning ?? (isGlobal ? null : summarizeSkillStatus(activeAgents, skill.links, targets))
   const visibleTags = (skill.tags ?? []).filter((tag) => tag !== state.selectedTag)
   const notice = state.skillNotices[skill.name]
   const showCoupledHint = !isGlobal && state.coupledHint.skill === skill.name
@@ -519,7 +589,9 @@ function renderSkillCard(
 
   let row1Right = ''
   if (!isGlobal) {
+    // Keep existing links removable even when detection misses their agent.
     const agentButtons = agents
+      .filter(({ id }) => choices.includes(id) || activeAgents.includes(id))
       .map((agent) =>
         renderAgentButton(
           skill.name,
@@ -536,6 +608,21 @@ function renderSkillCard(
     const someAgentsOn = !allAgentsOn && activeAgents.length > 0
     const allBtn = `<button type="button" class="all-agents-btn${allAgentsOn ? ' all-agents-btn--on' : ''}${someAgentsOn ? ' all-agents-btn--some' : ''}${allPending ? ' agent-btn--pending' : ''}" data-action="toggle-all-agents" data-skill="${escapeHtml(skill.name)}" title="${escapeHtml(allTip)}" aria-label="${escapeHtml(allTip)}" aria-pressed="${allAgentsOn ? 'true' : someAgentsOn ? 'mixed' : 'false'}"${isBusy ? ' disabled' : ''}>${allPending ? iconSpinner(12) : someAgentsOn ? iconMinus(13) : iconLayers(13)}</button>`
     row1Right = `<div class="agent-controls">${agentButtons}<span class="agent-divider" aria-hidden="true"></span>${allBtn}</div>`
+  }
+
+  // Global folders and per-workspace switches are independent. Clearing all
+  // explicit folders leaves category-managed coverage intact.
+  const coverage = skill.globalTargets ?? []
+  if (coverage.length) {
+    const labels = new Set(coverage.flatMap((t) => t.agents.map((a) => a === 'Claude Code' ? 'Claude' : a)))
+    const logos = agents.filter((a) => labels.has(a.label)).map((a) =>
+      `<img width="18" height="18" src="${escapeHtml(assets[a.id])}" alt="${escapeHtml(a.label)}" title="${escapeHtml(a.label)}">`
+    ).join('')
+    const tip = isGlobal ? L('移除单独导入的全局链接，保留分类设置', 'Remove imported global links and keep category settings') :
+      L('关闭此 skill 的全部全局链接', 'Turn off all global links for this skill')
+    row1Right = `<div class="global-coverage" title="${L('全局', 'Global')}">${iconGlobe(13)}${logos}
+      ${coverage.some((t) => t.explicit) ? `<button class="icon-btn" data-action="clear-global" data-skill="${escapeHtml(skill.name)}" title="${tip}" aria-label="${tip}"${isBusy ? ' disabled' : ''}>${iconUnlink(13)}</button>` : ''}
+    </div>` + row1Right
   }
 
   const desc = skill.description?.replace(/\s+/g, ' ').trim() || ''
@@ -736,6 +823,7 @@ function renderFooter(state: PanelState): string {
 
 export function renderPanelHtml(state: PanelState, assets: AgentAssets): string {
   const isBusy = isPanelBusy(state)
+  const showAllTip = L('显示所有智能体', 'Show all agents')
   const agents = getResolvedAgents(state.list)
   const sections = getSkillSections(state)
 
@@ -780,7 +868,9 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
           </section>`
       }
       bodyHtml = `${renderCategorySection(state, isBusy)}
-        ${renderGroup('global', SECTION_GLOBAL(), iconGlobe(12), GLOBAL_INSTALLED_TEXT())}
+        ${renderGroup('global', SECTION_GLOBAL(), iconGlobe(12), sections.global.some((s) => !s.global)
+          ? L('地球图标旁显示全局可用的智能体', 'Logos beside the globe show which agents have global access')
+          : GLOBAL_INSTALLED_TEXT())}
         ${renderGroup('enabled', SECTION_ENABLED(), iconCircleCheck(12), ENABLED_SECTION_TIP())}
         ${renderGroup('disabled', SECTION_DISABLED(), iconCircleDashed(12), DISABLED_SECTION_TIP())}
         ${renderMissingSection(state, isBusy)}`
@@ -805,12 +895,14 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
           ${headerSpinner}
           <button type="button" class="icon-btn${state.install ? ' icon-btn--active' : ''}" data-action="open-install" title="${INSTALL_TOOLTIP()}" aria-label="${INSTALL_TOOLTIP()}"${isBusy ? ' disabled' : ''}>${iconPlus(15)}</button>
           <button type="button" class="icon-btn icon-btn--badge-host${state.trash ? ' icon-btn--active' : ''}" data-action="toggle-trash" title="${escapeHtml(trashTip)}" aria-label="${escapeHtml(trashTip)}" aria-expanded="${state.trash ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}>${iconTrash(14)}${trashBadge}</button>
+          ${detectedChoices(state).length < AGENT_IDS.length ? `<button type="button" class="icon-btn${state.showAllAgents ? ' icon-btn--active' : ''}" data-action="show-all-agents" title="${showAllTip}" aria-label="${showAllTip}" aria-pressed="${state.showAllAgents}">${iconEye()}</button>` : ''}
           <button type="button" class="icon-btn" data-action="refresh" title="${L('刷新', 'Refresh')}" aria-label="${L('刷新', 'Refresh')}"${isBusy ? ' disabled' : ''}>${iconRefresh(15)}</button>
           <button type="button" class="icon-btn" data-action="doctor" title="${L('体检', 'Health check')}" aria-label="${L('体检', 'Health check')}"${isBusy ? ' disabled' : ''}>${iconStethoscope(15)}</button>
         </div>
       </div>
       ${targetRow}
     </header>
+    ${renderLocalSkills(state, assets)}
     ${renderInstallBox(state)}
     ${renderInstallNotice(state)}
     ${renderTrashBox(state)}
@@ -945,6 +1037,9 @@ export function mountPanelView(
       case 'cancel-rename-category':
         controller.cancelCategoryRename()
         break
+      case 'show-all-agents':
+        controller.toggleShowAllAgents()
+        break
       case 'refresh':
         void controller.refreshList()
         break
@@ -1030,6 +1125,23 @@ export function mountPanelView(
         if (skill) void controller.disableMissing(skill)
         break
       }
+      case 'local-open':
+      case 'local-close':
+      case 'local-dismiss':
+      case 'local-pick':
+      case 'local-main':
+        controller.localView(action, btn.dataset.skill ?? '', Number(btn.dataset.index))
+        break
+      case 'local-undo':
+      case 'local-ignore':
+        void controller.updateLocal('ignore-local', btn.dataset.skill, action === 'local-undo')
+        break
+      case 'local-import':
+        void controller.updateLocal('import-local')
+        break
+      case 'clear-global':
+        void controller.updateLocal('clear-global', btn.dataset.skill)
+        break
       case 'open-install':
         if (controller.getState().install) controller.closeInstall()
         else controller.openInstall()

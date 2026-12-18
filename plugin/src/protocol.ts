@@ -66,15 +66,44 @@ export type SkillItem = {
   enabled: boolean
   agents?: AgentId[]
   global?: boolean
+  globalTargets?: { id: string; agents: string[]; explicit: boolean }[]
   globalLinks?: Record<string, LinkInfo>
   links: Record<string, LinkInfo>
   tags?: string[]
   fileCount?: number
 }
 
+export type LocalSource = {
+  scope: 'workspace' | 'global'
+  path: string
+  folder: string
+  agents: string[]
+  description: string
+  hash?: string
+  ignored?: boolean
+}
+
+export type LocalSkill = {
+  name: string
+  revision: string
+  sources: LocalSource[]
+  differs: boolean
+  libraryHash?: string
+  category?: boolean
+  blocked?: 'invalid' | 'category' | 'marker' | 'orca'
+  ignored: boolean
+}
+
+export type LocalChoice = { name: string; revision?: string; main?: number; undo?: boolean; target?: string }
+export type LocalAction = 'ignore-local' | 'import-local' | 'clear-global'
+export type LocalResult = OrcaSkillResult & { results: { name: string; ok: boolean }[] }
+export type Discovery = OrcaSkillResult & { skills: LocalSkill[] }
+
 export type ListResult = OrcaSkillResult & {
+  canDiscover?: boolean
   targets: { id: string; dir: string; agents: string[]; mode?: 'symlink' | 'mirror' }[]
   agents?: AgentDef[]
+  installedAgents?: AgentId[]
   globalCategories?: string[]
   record: SkillRecord
   skills: SkillItem[]
@@ -272,6 +301,11 @@ export type SkillsResponse<T extends OrcaSkillResult = OrcaSkillResult> = {
 declare module 'orca' {
   interface PluginRequests {
     'skills.target': { input: undefined; output: SkillsResponse }
+    'skills.discover': { input: { workspaceId?: string }; output: SkillsResponse<Discovery> }
+    'skills.local': {
+      input: { action: LocalAction; choices: LocalChoice[]; workspaceId?: string }
+      output: SkillsResponse<LocalResult>
+    }
     'skills.list': { input: undefined; output: SkillsResponse<ListResult> }
     /** `workspaceId`: the workspace the panel's list shows; a different focused one is refused. */
     'skills.enable': { input: { names: string[]; workspaceId?: string }; output: SkillsResponse<ToggleResult> }

@@ -47,7 +47,7 @@ Source: `cli/orca-skill.mjs` (installed on server as `~/.orca-skill-library/bin/
 ```
 - Written atomically via temp file + rename.
 - Missing file means no tags (`[]` for every skill) and no global categories (`[]`).
-- Missing `globalCategories` field defaults to `[]`. A skill is **global** iff any of its tags is in `globalCategories`.
+- Missing `globalCategories` field defaults to `[]`. The `global` category flag is true when any tag is in `globalCategories`. Imported skills may also have per-skill `globalTargets`.
 - Unknown top-level keys and unknown per-skill keys are preserved on rewrite.
 
 ### Workspace Registry (`<lib>/workspaces.json`)
@@ -113,7 +113,9 @@ Base home directory: `process.env.ORCA_SKILL_HOME || os.homedir()` (tests MUST s
 | `codebuddy` | `~/.codebuddy/skills` | `<home>/.codebuddy/skills` | `symlink` | CodeBuddy |
 | `agents` | `~/.agents/skills` | `<home>/.agents/skills` | `mirror` | Codex, Antigravity |
 
-> Safety: global directories may already contain entries managed by Orca (`orca-cli`, `orca-computer-use`, `orchestration`) or user-installed skills. `orca-skill` **never** modifies or deletes any entry it does not own (ownership = symlink resolving into `<lib>/skills/`, or mirror directory carrying our valid `.orca-skill-managed.json` marker pointing into `<lib>/skills/`).
+Local imports also support private mirror targets `codex` (`~/.codex/skills`), `gemini` (`~/.gemini/config/skills`) and `antigravity` (`~/.gemini/antigravity/skills`, legacy). [Google Antigravity documents both global paths](https://antigravity.google/docs/skills/). Categories keep the three targets above.
+
+> Safety: global directories may already contain entries managed by Orca (`orca-cli`, `orca-computer-use`, `orchestration`) or user-installed skills. `orca-skill` leaves foreign entries untouched unless explicitly selected for local import (ownership = symlink resolving into `<lib>/skills/`, or mirror directory carrying our valid `.orca-skill-managed.json` marker pointing into `<lib>/skills/`).
 
 #### Link Modes: `symlink` vs `mirror`
 - **`symlink`** (`.claude/skills`, `.codebuddy/skills`): creates a directory symlink `<workspace>/<dir>/<name>` whose absolute target is `<lib>/skills/<name>`.
@@ -197,6 +199,14 @@ orca-skill list [--workspace <path>] [--json | --frame <nonce>]
 ```
 Lists every valid skill in `<lib>/skills/<name>/` (containing `SKILL.md`; directories whose names fail the skill-name rules, including reserved names, are skipped) with parsed YAML frontmatter `name`/`description` (missing or malformed frontmatter is tolerated), `tags` from `<lib>/meta.json` (`[]` if none), `fileCount` (recursive regular file count inside the library skill dir without following symlinks), enabled state per `.orca-skills.json`, and per-target link status. Also lists enabled record entries whose skill is no longer present in the library (`missingFromLibrary`). Includes `trashCount` (number of directories in `<lib>/.trash/` whose names are valid trash ids). If `<workspace>/.orca-skills.json` already exists, registers `<workspace>` in `<lib>/workspaces.json`.
 
+#### Local discovery and import
+
+- `list.canDiscover` signals support. `discover --workspace <path> --json` returns `skills[]` grouped by directory name across global and workspace targets. Each row contains `name`, `revision`, `description`, `sources[]` (scope, target, folder, path, agents, description, modified and optional hash/ignored), `differs`, `ignored`, `libraryStatus` (missing/same/different), optional `libraryHash` and `blocked` (category/marker/invalid/orca). Hidden folders, dangling links, library contents and owned mirrors are skipped. External links sharing a real path form one source with the union of agents and per-folder `placements`. Import replaces those links, retaining an external referent outside the scanned folders. Orca's own skills are blocked by installation manifest name, with a built-in fallback on standalone hosts.
+- Pass one JSON argument per selection after `--`, for example `import-local --workspace <path> --json -- '{"name":"pdf","revision":"<from discover>","main":0}'`. Sources are newest first. The optional zero-based `main` selects the library version. The CLI rescans and verifies each selection. It stages the chosen tree, moves originals and any replaced library version to trash, enables the original agents, and rolls back on error. Per-name `results[]` contain `name`, `ok` and successful `trashed` paths. An identical copy covered by a global category is redundant. A different copy is blocked until the library version changes.
+- `ignore-local` uses the same selection with optional `"undo":true`. Host metadata `ignoredLocal` maps source paths to SHA-256 content hashes. Ignored copies stay in place.
+- `meta.json` stores exact imported target IDs in `skills[name].globalTargets`. The list returns effective `globalTargets[]` with `id`, `agents` and `explicit`. The `global` boolean still denotes category coverage. `clear-global --json -- '{"name":"pdf","target":"all"}'` removes explicit coverage only (or pass one target ID). Global sync and doctor reconcile the union. Explicit targets alone never disable workspace controls.
+- The panel calls `skills.discover` and `skills.local` (action, choices, workspaceId) on the workspace host.
+
 #### `enable <name...> [--agents <a,b,...>]`
 ```sh
 orca-skill enable <name...> [--agents claude,antigravity,codebuddy,codex] [--workspace <path>] [--json | --frame <nonce>]
@@ -224,10 +234,10 @@ orca-skill global sync [--json | --frame <nonce>]
 ```
 - `global` — inspects global categories and global link status for every global skill across `~/.claude/skills`, `~/.codebuddy/skills`, and `~/.agents/skills`, plus any foreign same-name `conflicts`.
 - `global set <category> on|off` — validates `<category>` with the same rules as `tags` (non-empty, 1–32 Unicode code points, no commas or control chars; else `INVALID_TAG`), updates `meta.json`'s `globalCategories` (preserving `skills` and unknown keys), and immediately runs `global sync`.
-- `global sync` — reconciles global directories against the desired global skills (all valid library skills with at least one tag in `globalCategories`):
-  1. Ensures links/mirrors in `~/.claude/skills` (symlink), `~/.codebuddy/skills` (symlink), and `~/.agents/skills` (mirror). Skips and reports `conflicts` (`LINK_CONFLICT`, exit `2`) if an unmanaged same-name entry exists.
+- `global sync` — reconciles global directories against the desired global skills (category coverage plus explicit targets):
+  1. Ensures imported targets and, for category coverage, links/mirrors in `~/.claude/skills` (symlink), `~/.codebuddy/skills` (symlink), and `~/.agents/skills` (mirror). Skips and reports `conflicts` (`LINK_CONFLICT`, exit `2`) if an unmanaged same-name entry exists.
   2. Removes **only our own** global entries (symlinks into `<lib>/skills/` or unmodified mirror dirs with our marker) that are no longer desired; never touches foreign entries (including Orca's `orca-cli`, `orca-computer-use`, `orchestration`).
-  3. For every existing workspace in `<lib>/workspaces.json` (plus any extra workspace supplied by `doctor --fix`), removes project-level enablement (owned links/mirrors in all 4 project dirs + `.orca-skills.json` entry + git `info/exclude` refresh) for now-global skills and reports them in `workspacesCleaned`. Only skills whose global entries are actually linked in **all three** global directories are cleaned — if any global folder has a conflicting foreign entry, the workspace enablement is kept. A workspace whose real path equals the home directory is skipped, because its project target folders are the global folders themselves.
+  3. For every existing workspace in `<lib>/workspaces.json` (plus any extra workspace supplied by `doctor --fix`), removes project-level enablement (owned links/mirrors in all 4 project dirs + `.orca-skills.json` entry + git `info/exclude` refresh) for skills in global categories and reports them in `workspacesCleaned`. Only skills whose global entries are actually linked in **all three** global directories are cleaned — if any global folder has a conflicting foreign entry, the workspace enablement is kept. A workspace whose real path equals the home directory is skipped, because its project target folders are the global folders themselves.
 
 #### `import <path> [--name <name>] [--replace]`
 ```sh
@@ -381,7 +391,7 @@ function parseFramed(terminalText: string, nonce: string): { exitCode: number; p
 
 The plugin worker runs on the user's desktop client and uses two execution paths depending on the focused workspace:
 
-1. **Remote Linux/macOS server workspace** (and other non-Windows targets): the worker spawns the local `orca` CLI (never a shell) and creates a short-lived terminal on the workspace host:
+1. **Remote Linux server workspace** (and other non-Windows targets; only Linux has been tested): the worker spawns the local `orca` CLI (never a shell) and creates a short-lived terminal on the workspace host:
    - `orca terminal create [--environment <env>] --worktree <selector> --title skill-loadout --command '<shell command>' --json`
    - reads output with `orca terminal read [--environment <env>] --terminal <handle> --cursor <cursor> --limit 2000 --json` (the command appends a sentinel `printf '%s_%s:%d\n' OSK_DONE <nonce> $?` so completion and exit status are visible)
    - closes the tab with `orca terminal close [--environment <env>] --terminal <handle> --tab --json` (in the background; leftover finished `skill-loadout` (or pre-v1.1.0 `skill-sync`) tabs are swept occasionally).
@@ -505,6 +515,10 @@ interface LinkInfo {
 > Backwards compatibility: `mode` and `hardlinked` are strictly additive fields. All existing fields, `status` values, `action` values, and exit codes are unchanged, so the Orca plugin panel and worker require no protocol changes.
 
 ### `list`
+
+`installedAgents` is an optional array of agent IDs in canonical order. The CLI checks the workspace host’s home directories and PATH without launching commands. Claude Code, CodeBuddy and Codex match `~/.claude`, `~/.codebuddy` and `~/.codex` respectively or the corresponding command without the dot. Antigravity matches [`agy`](https://antigravity.google/docs/cheatsheet/) or [`~/.gemini/config/skills` or the legacy `~/.gemini/antigravity` directory](https://antigravity.google/docs/skills/).
+
+The panel uses all supported agents when this field is absent or empty or when Show all agents is on. Detection leaves `agents`, global categories and CLI defaults unchanged. Codex still shares `.agents/skills` with Antigravity, so the panel ignores implied Antigravity access when Antigravity is hidden. Turning off Codex then removes that shared link. Standalone Antigravity links remain visible for removal.
 ```json
 {
   "ok": true,

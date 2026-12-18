@@ -1,8 +1,11 @@
 import {
-  AGENT_IDS,
   type AgentId,
   type CheckUpdateResult,
   type DoctorResult,
+  type Discovery,
+  type LocalResult,
+  type LocalAction,
+  type LocalChoice,
   type GlobalResult,
   type InstallResult,
   type InstallScanResult,
@@ -37,7 +40,8 @@ import {
   defaultInstallSelection,
   getInstallOverwrites,
   getOrderedTagCounts,
-  getSkillActiveAgents,
+  activeCardAgents,
+  selectableAgents,
   isCategoryGlobal,
   isPanelBusy,
   isValidCachedUpdateCheck,
@@ -254,6 +258,7 @@ export class PanelController {
     await Promise.all([
       this.loadListCache(),
       this.loadCollapsedSections(),
+      this.loadAgentPreference(),
       this.loadCategoryOrder(),
       this.loadSkillSummaries()
     ])
@@ -365,6 +370,10 @@ export class PanelController {
         : target
     this.patchState({
       target: shown,
+      localSkills: [],
+      localOpen: false,
+      localMain: {},
+      localPicked: [],
       list: this.listCache.get(target.workspaceId) ?? null,
       error: null,
       doctor: null,
@@ -425,6 +434,25 @@ export class PanelController {
         list: null,
         error: response.error ?? null
       })
+    }
+
+    // Older host CLIs have no discovery command. Keep their list usable.
+    if (response.result?.canDiscover) {
+      let discovery: SkillsResponse<Discovery>
+      try {
+        discovery = await this.bridge.plugin.request('skills.discover', this.workspaceGuard(), { signal, timeoutMs: 60_000 }) as SkillsResponse<Discovery>
+      } catch (err) {
+        discovery = failure<Discovery>(err)
+      }
+      if (signal.aborted || this.signal.aborted || this.disposed) return
+      const localSkills = discovery.result?.skills ?? []
+      this.patchState({
+        localSkills, localMain: {}, localPicked: [],
+        localOpen: this.state.localOpen && localSkills.length > 0,
+        error: discovery.error ?? null
+      })
+    } else {
+      this.patchState({ localSkills: [], localOpen: false })
     }
 
     // Orca said nothing is focused: keep asking for a while (see NO_WORKSPACE_RETRY_MS). Each load
@@ -803,12 +831,29 @@ export class PanelController {
     this.drainQueuedRefresh()
   }
 
+  private async loadAgentPreference(): Promise<void> {
+    if (!this.bridge.storage) return
+    try {
+      const stored = await this.bridge.storage.get('showAllAgents')
+      if (stored === true) this.patchState({ showAllAgents: true })
+    } catch {
+      // Keep automatic detection when storage is unavailable.
+    }
+  }
+
+  toggleShowAllAgents(): void {
+    const showAllAgents = !this.state.showAllAgents
+    this.patchState({ showAllAgents })
+    void this.bridge.storage?.set('showAllAgents', showAllAgents).catch(() => undefined)
+  }
+
   async toggleSkillAgent(skillName: string, agent: AgentId): Promise<void> {
     if (isPanelBusy(this.state)) return
     const skill = this.state.list?.skills.find((s) => s.name === skillName)
     if (!skill || skill.global) return
-    const current = getSkillActiveAgents(skill)
-    const { next, coupled } = computeNextAgents(current, agent)
+    const choices = selectableAgents(this.state)
+    const current = activeCardAgents(skill, choices)
+    const { next, coupled } = computeNextAgents(current, agent, choices.includes('antigravity'))
     await this.setSkillAgents(skillName, next, coupled, agent)
   }
 
@@ -816,9 +861,10 @@ export class PanelController {
     if (isPanelBusy(this.state)) return
     const skill = this.state.list?.skills.find((s) => s.name === skillName)
     if (!skill || skill.global) return
-    const current = getSkillActiveAgents(skill)
-    const allOn = AGENT_IDS.every((id) => current.includes(id))
-    await this.setSkillAgents(skillName, allOn ? [] : [...AGENT_IDS], false, 'all')
+    const choices = selectableAgents(this.state)
+    const current = activeCardAgents(skill, choices)
+    const allOn = choices.every((id) => current.includes(id))
+    await this.setSkillAgents(skillName, allOn ? [] : choices, false, 'all')
   }
 
   private async setSkillAgents(
@@ -1140,9 +1186,66 @@ export class PanelController {
     this.drainQueuedRefresh()
   }
 
+  localView(action: string, name: string, index: number): void {
+    if (isPanelBusy(this.state)) return
+    const { localPicked, localMain } = this.state
+    if (action === 'local-open') this.patchState({ localOpen: true, install: null, trash: null, installNotice: null })
+    if (action === 'local-close') this.patchState({ localOpen: false })
+    if (action === 'local-dismiss') this.patchState({ localDismissed: true })
+    if (action === 'local-main') this.patchState({ localMain: { ...localMain, [name]: index } })
+    if (action === 'local-pick') this.patchState({
+      localPicked: localPicked.includes(name) ? localPicked.filter((n) => n !== name) : [...localPicked, name]
+    })
+  }
+
+  async updateLocal(action: LocalAction, name?: string, undo = false): Promise<void> {
+    if (isPanelBusy(this.state)) return
+    const { localSkills, localPicked, localMain } = this.state
+    const choices: LocalChoice[] = action === 'clear-global' && name ? [{ name, target: 'all' }] :
+      localSkills.filter((r) => action === 'import-local' ? localPicked.includes(r.name) :
+        name ? r.name === name : !r.ignored && !r.blocked).map((r) => ({
+          name: r.name, revision: r.revision, main: localMain[r.name], undo
+        }))
+    if (!choices.length) return
+    this.patchState({ pendingAction: { kind: 'local' }, error: null, installNotice: null })
+    let count = 0
+    let error = null
+    // Keep each quoted command below the remote terminal line limit.
+    while (choices.length) {
+      let response: SkillsResponse<LocalResult>
+      try {
+        response = await this.bridge.plugin.request('skills.local',
+          { action, choices: choices.splice(0, 6), ...this.workspaceGuard() },
+          { signal: this.signal, timeoutMs: 180_000 }) as SkillsResponse<LocalResult>
+      } catch (err) {
+        response = failure<LocalResult>(err)
+      }
+      if (this.signal.aborted || this.disposed || await this.recoverFromWorkspaceChange(response)) return
+      count += response.result?.results.filter((r) => r.ok).length ?? 0
+      if (response.error) {
+        error = response.error
+        if (!response.result) break
+      }
+    }
+    await this.fetchList()
+    if (this.signal.aborted || this.disposed) return
+    this.patchState({
+      pendingAction: null, error: error ?? this.state.error,
+      localOpen: this.state.localOpen && (!!error || (action === 'ignore-local' && !!name)),
+      ...(action === 'import-local' && count ? {
+        selectedTag: null,
+        collapsedSections: { ...this.state.collapsedSections, global: false, enabled: false }
+      } : {}),
+      installNotice: action === 'import-local' && count ?
+        L(`已导入 ${count} 个 skill，原位置已由插件管理`, `Imported ${count} skill${count === 1 ? '' : 's'}. Skill Loadout now manages the original locations.`) : null
+    })
+    this.drainQueuedRefresh()
+  }
+
   openInstall(): void {
     if (this.state.install !== null) return
     this.patchState({
+      localOpen: false,
       install: { url: '', scan: null, selected: [], error: null },
       installNotice: null,
       trash: null
@@ -1328,6 +1431,7 @@ export class PanelController {
   async openTrash(): Promise<void> {
     if (isPanelBusy(this.state)) return
     this.patchState({
+      localOpen: false,
       install: null,
       pendingDelete: null,
       categoryMenu: null,

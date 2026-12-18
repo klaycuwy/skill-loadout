@@ -1,18 +1,20 @@
 # Skill Loadout
 
 在 Orca 侧边栏里按 Workspace 开关 skill：**Claude Code、Codex、Antigravity、CodeBuddy 共用一套 skill 库**，
-打开一个 skill，四个智能体同时生效；只影响当前 Workspace，不影响其他 Workspace。界面语言跟随 Orca：Orca 为中文时显示中文，否则显示英文。
+叠层按钮为当前 Workspace 所在机器上检测到的智能体启用 skill。眼睛按钮可切换并记住「显示所有智能体」偏好。单独启用的智能体始终在对应卡片上显示。未检测到智能体或使用旧版 CLI 时显示全部四个。界面语言跟随 Orca：Orca 为中文时显示中文，否则显示英文。
 
 Turn shared skills on or off per workspace for Claude Code, Codex, Antigravity and CodeBuddy at once.
 The panel follows Orca's language: Chinese when Orca is set to Chinese, English otherwise.
 
 ## 功能
 
+- 点「查看」选择要导入的本地 skill，导入后保留原智能体和作用范围，原件进回收站
+- 从 ＋ 进入「导入本地 skill」可取消忽略，地球旁的断链按钮可撤销该 skill 导入的全局链接
 - 按 Workspace 开关 skill，也可以只给指定的智能体启用
 - 按分类管理 skill，整类设为"全局"后对所有项目生效
 - 面板右上角 ＋ 从公开 GitHub 仓库检测并安装 skill
 - 删除的 skill 进回收站，可以还原
-- 远程 Linux/macOS 服务器 Workspace 和 Windows 本机 Workspace 都支持
+- 远程 Linux 服务器 Workspace 和 Windows 本机 Workspace 都支持
 
 ## 安装后还要做什么
 
@@ -41,7 +43,7 @@ skill 库在 `~/.orca-skill-library/skills/`（Windows 为 `%USERPROFILE%\.orca-
 
 The worker runs on your desktop client and picks one of two execution paths:
 
-- **Remote Linux/macOS server workspace**: it starts your local `orca` command (never a shell), opens
+- **Remote Linux server workspace** (macOS servers untested): it starts your local `orca` command (never a shell), opens
   a short-lived terminal in the workspace with `orca terminal create`, runs the server's
   `orca-skill` CLI ([protocol](https://github.com/klaycuwy/skill-loadout/blob/main/docs/cli-protocol.md)) with `--frame <nonce> --gzip`, reads the
   reply with `orca terminal read --cursor/--limit`, and closes the tab with

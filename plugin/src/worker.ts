@@ -11,6 +11,8 @@ import {
 } from './orcaCli'
 import type {
   CheckUpdateResult,
+  Discovery,
+  LocalResult,
   PluginActionResponse,
   SkillError,
   SkillsResponse,
@@ -75,6 +77,11 @@ function toSkillError(err: unknown): SkillError {
  */
 function resultArrayFields(command: SkillCommand): readonly string[] {
   switch (command.subcommand) {
+    case 'ignore-local':
+    case 'import-local':
+    case 'clear-global':
+      return ['results']
+    case 'discover':
     case 'list':
       return ['skills']
     case 'enable':
@@ -186,7 +193,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
 
         const timeoutMs =
           deps.timeoutMs ??
-          (skillCommand.subcommand === 'install' ? INSTALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
+          (skillCommand.subcommand === 'install' || skillCommand.subcommand === 'import-local' ? INSTALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
         const result =
           target.location === 'local' && isWindowsPath(target.path)
             ? await runLocalSkillCommand(target, skillCommand, {
@@ -229,6 +236,21 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
     }
 
     orca.panels.handle('skills.target', (_input, { signal }) => handle(() => null, signal))
+    orca.panels.handle('skills.discover', (input, { signal }) =>
+      handle(() => ({ subcommand: 'discover' }), signal, input?.workspaceId) as Promise<SkillsResponse<Discovery>>
+    )
+    orca.panels.handle('skills.local', (input, { signal }) =>
+      handle(() => {
+        const { action, choices } = input as { action: unknown; choices: unknown }
+        if ((action !== 'ignore-local' && action !== 'import-local' && action !== 'clear-global') ||
+            !Array.isArray(choices) || !choices.length) {
+          throw new SkillSyncError('invalid_input', 'Invalid local skill selection.')
+        }
+        return { subcommand: action, choices: choices.map((choice) =>
+          JSON.stringify({ ...choice, name: validateSkillName(choice.name) })
+        ) }
+      }, signal, input?.workspaceId) as Promise<SkillsResponse<LocalResult>>
+    )
     orca.panels.handle('skills.list', (_input, { signal }) =>
       handle(() => ({ subcommand: 'list' }), signal)
     )

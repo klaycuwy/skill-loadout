@@ -801,3 +801,16 @@ test('skills.trashList / trashRestore / trashDelete / trashEmpty send expected c
   assert.equal(staleDelete.error?.code, 'WORKSPACE_CHANGED')
   assert.equal(fake.calls.length, callsBeforeInvalid)
 })
+
+test('local discovery and selected imports use the focused host and quote selections', async () => {
+  const { worker, fake } = await start(answers({ ok: true, skills: [], results: [], errors: [] }))
+  const choice = { name: 'pdf', revision: 'a'.repeat(64), main: 1 }
+  await worker.request('skills.discover', { workspaceId: ID })
+  await worker.request('skills.local', { action: 'import-local', choices: [choice], workspaceId: ID })
+  assert.match(fake.commands[0], / discover --workspace /)
+  assert.ok(fake.commands[1].includes(` import-local --workspace `))
+  assert.ok(fake.commands[1].includes(` -- '${JSON.stringify(choice)}'`))
+  const stale = await worker.request('skills.local', { action: 'ignore-local', choices: [choice], workspaceId: 'other' })
+  assert.equal(stale.error?.code, 'WORKSPACE_CHANGED')
+  assert.equal(fake.commands.length, 2)
+})

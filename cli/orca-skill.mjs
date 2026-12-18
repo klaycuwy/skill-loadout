@@ -53,6 +53,35 @@ export const ALL_AGENT_IDS = Object.freeze(AGENTS.map((a) => a.id));
 const AGENT_ID_SET = new Set(ALL_AGENT_IDS);
 
 const IS_WINDOWS = process.platform === 'win32';
+// Probe the workspace host without running programs from its PATH. Shared
+// .agents/skills and the Gemini home alone do not identify an installation.
+function installedAgents() {
+  const home = resolveHomeDir();
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const extensions = IS_WINDOWS ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';') : [''];
+  return ALL_AGENT_IDS.filter((id) => {
+    const configs = id === 'antigravity' ? ['.gemini/config/skills', '.gemini/antigravity'] : ['.' + id];
+    if (configs.some((dir) => {
+      try {
+        return fs.statSync(path.join(home, dir)).isDirectory();
+      } catch {
+        return false;
+      }
+    })) return true;
+
+    const command = id === 'antigravity' ? 'agy' : id;
+    return dirs.some((dir) => extensions.some((ext) => {
+      const file = path.join(dir.replace(/^"|"$/g, ''), command + ext);
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+        return fs.statSync(file).isFile();
+      } catch {
+        return false;
+      }
+    }));
+  });
+}
+
 const DEFAULT_LINK_MODE =
   IS_WINDOWS || process.env.ORCA_SKILL_LINK_MODE === 'mirror' ? 'mirror' : 'symlink';
 
@@ -78,6 +107,25 @@ export const GLOBAL_TARGETS = Object.freeze([
   Object.freeze({ id: 'codebuddy', key: '~/.codebuddy/skills', relDir: '.codebuddy/skills', mode: DEFAULT_LINK_MODE, agents: Object.freeze(['CodeBuddy']) }),
   Object.freeze({ id: 'agents', key: '~/.agents/skills', relDir: '.agents/skills', mode: 'mirror', agents: Object.freeze(['Codex', 'Antigravity']) }),
 ]);
+// A category still covers the original three targets. A local import adds only
+// its actual folders, including private agent locations outside that set.
+const ALL_GLOBAL_TARGETS = [
+  ...GLOBAL_TARGETS,
+  ...[
+    ['codex', '.codex/skills', 'Codex'],
+    ['gemini', '.gemini/config/skills', 'Antigravity'],
+    ['antigravity', '.gemini/antigravity/skills', 'Antigravity'],
+  ].map(([id, relDir, agent]) => ({ id, relDir, key: '~/' + relDir, mode: 'mirror', agents: [agent] })),
+];
+
+function globalTargetsFor(meta, name) {
+  const ids = meta.skills[name]?.globalTargets;
+  const category = isSkillGlobal(meta, name);
+  return ALL_GLOBAL_TARGETS.filter((t) =>
+    (category && GLOBAL_TARGETS.includes(t)) || (Array.isArray(ids) && ids.includes(t.id))
+  );
+}
+
 
 export const EXIT_CODES = Object.freeze({
   OK: 0,
@@ -2462,11 +2510,11 @@ function removeManagedEntry(entryPath, { isMirror, legacySymlink }) {
  * Synchronize global skills in the 3 global user-level directories and clean up
  * project-level enablement of now-global skills in registered workspaces.
  */
-function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = [] } = {}) {
+function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = [], onlyName, ensureOnly = false } = {}) {
   const globalCategories = getGlobalCategoriesFromMeta(metaData);
-  const libSkills = readLibrarySkills(libraryRoot);
-  const desiredNames = Array.from(libSkills.keys())
-    .filter((name) => isSkillGlobal(metaData, name))
+  const candidates = onlyName ? [onlyName] : Array.from(readLibrarySkills(libraryRoot).keys());
+  const desiredNames = candidates
+    .filter((name) => globalTargetsFor(metaData, name).length > 0)
     .sort(cmpAscii);
   const desiredSet = new Set(desiredNames);
 
@@ -2476,10 +2524,10 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
   const workspacesCleaned = [];
   const errors = [];
 
-  // 1. Ensure links/mirrors in the 3 global dirs for every desired global skill
+  // 1. Ensure links/mirrors in the selected global dirs for every desired global skill
   for (const name of desiredNames) {
     const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, name));
-    for (const gTarget of GLOBAL_TARGETS) {
+    for (const gTarget of globalTargetsFor(metaData, name)) {
       const targetDirAbs = path.join(homeDir, gTarget.relDir);
       const info = inspectGlobalLink(homeDir, libraryRoot, gTarget, name);
 
@@ -2575,7 +2623,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
   }
 
   // 2. Remove OUR OWN global entries that are no longer desired (never touch foreign entries!)
-  for (const gTarget of GLOBAL_TARGETS) {
+  for (const gTarget of ensureOnly ? [] : ALL_GLOBAL_TARGETS) {
     const dirPath = path.join(homeDir, gTarget.relDir);
     let dirents;
     try {
@@ -2587,7 +2635,8 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
 
     for (const d of dirents) {
       if (d.name.startsWith('.')) continue;
-      if (desiredSet.has(d.name)) continue;
+      if (onlyName && onlyName !== d.name) continue;
+      if (desiredSet.has(d.name) && globalTargetsFor(metaData, d.name).includes(gTarget)) continue;
 
       const check = inspectManagedTargetEntry(
         homeDir,
@@ -2641,7 +2690,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
   // workspace anyway removed the library version there while nothing global replaced it, and the
   // skill could not be re-enabled per workspace either (SKILL_IS_GLOBAL) (v1.0.0 review A#5).
   const fullyGlobal = desiredNames.filter((name) =>
-    GLOBAL_TARGETS.every((gTarget) => inspectGlobalLink(homeDir, libraryRoot, gTarget, name).status === 'linked')
+    !onlyName && isSkillGlobal(metaData, name) && GLOBAL_TARGETS.every((gTarget) => inspectGlobalLink(homeDir, libraryRoot, gTarget, name).status === 'linked')
   );
   const homeReal = realpathOrNull(homeDir);
   if (fullyGlobal.length > 0) {
@@ -2952,6 +3001,392 @@ function updateGitExclude(workspace, libraryRoot) {
 // Command implementations
 // ---------------------------------------------------------------------------
 
+const LOCAL_COMMANDS = ['discover', 'ignore-local', 'import-local', 'clear-global'];
+
+function localTree(dir) {
+  const scan = scanImportSource(fs.realpathSync(dir));
+  if (!scan.ok) throw new Error(scan.error.message);
+  const hash = crypto.createHash('sha256');
+  let modified = 0;
+  for (const entry of scan.entries) {
+    const { relPath, type, linkTarget, srcPath } = entry;
+    if (type === 'file') modified = Math.max(modified, fs.statSync(srcPath).mtimeMs);
+    hash.update(JSON.stringify([relPath, type, linkTarget, type === 'file' ? sha256File(srcPath) : null]));
+  }
+  return { hash: hash.digest('hex'), modified, entries: scan.entries };
+}
+
+// The desktop app updates these directories itself. A remote host may only
+// have this standalone CLI, so keep a snapshot for machines without Orca.
+function orcaBundledNames() {
+  const candidates = new Set();
+  for (const exe of [process.env.ORCA_CLI_COMMAND, process.execPath]) {
+    if (!exe || !path.isAbsolute(exe)) continue;
+    const base = path.dirname(realpathOrNull(exe) || exe);
+    for (const root of [base, path.dirname(base), path.resolve(base, '../..')]) {
+      candidates.add(path.join(root, 'resources'));
+      if (path.basename(root).toLowerCase() === 'resources') candidates.add(root);
+      if (path.basename(root) === 'Contents') candidates.add(path.join(root, 'Resources'));
+    }
+  }
+  if (process.platform === 'linux') candidates.add('/opt/Orca/resources');
+  if (IS_WINDOWS) {
+    for (const base of [process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs'), process.env.ProgramFiles]) {
+      if (base) candidates.add(path.join(base, 'Orca', 'resources'));
+    }
+  }
+  for (const dir of candidates) {
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'skills/current-manifest.json'), 'utf8'));
+      const names = manifest.skills.map((skill) => skill.name);
+      if (names.length && names.every(isValidSkillName)) return new Set(names);
+    } catch {
+      // Missing installation or incomplete update. Try the next location.
+    }
+  }
+  return new Set([
+    'jira-tickets', 'linear-tickets', 'orca-cli', 'orca-computer-use', 'orca-emulator',
+    'orca-emulator-android', 'orca-jira', 'orca-linear', 'orca-per-workspace-env',
+    'orca-plugin-authoring', 'orchestration',
+  ]);
+}
+
+function discoverLocal({ home, workspace, library }, meta) {
+  const groups = new Map();
+  const bundled = orcaBundledNames();
+  const seen = new Set();
+  const libraryReal = canonicalPath(library);
+  const skillsReal = canonicalPath(getLibrarySkillsDir(library));
+  for (const [scope, root, targets] of [['global', home, ALL_GLOBAL_TARGETS], ['workspace', workspace, TARGETS]]) {
+    for (const t of targets) {
+      const folder = path.join(root, t.relDir || t.dir);
+      const real = realpathOrNull(folder);
+      if (!real || isPathInside(libraryReal, real) || isPathInside(skillsReal, real)) continue;
+      let entries;
+      try {
+        entries = fs.readdirSync(folder, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const d of entries) {
+        const name = d.name;
+        const linked = d.isSymbolicLink();
+        if ((!linked && !d.isDirectory()) || name.startsWith('.') || !isValidSkillName(name)) continue;
+        const entry = path.join(real, name);
+        if (seen.has(entry)) continue;
+        seen.add(entry);
+        const dir = linked ? realpathOrNull(entry) : entry;
+        if (!dir || isPathInside(libraryReal, dir) || isPathInside(skillsReal, dir) ||
+            isPathInside(dir, libraryReal) || isPathInside(dir, skillsReal)) continue;
+
+        // One content choice per physical tree. Keep each consumer separately
+        // so a global alias never widens the workspace agent set, or vice versa.
+        const agents = t.agents.map((a) => a === 'Claude Code' ? 'Claude' : a);
+        const placement = { scope, target: t.id, folder: t.key || t.dir, agents, entry, linked };
+        const row = groups.get(name) || { name, sources: [] };
+        const source = row.sources.find((s) => pathsEqual(s.path, dir));
+        if (source) {
+          source.placements.push(placement);
+          source.agents = [...new Set([...source.agents, ...agents])];
+          if (!linked) {
+            source.folder = placement.folder;
+            source.target = placement.target;
+          }
+          continue;
+        }
+        const file = path.join(dir, 'SKILL.md');
+        let stat;
+        try {
+          stat = fs.lstatSync(file, { throwIfNoEntry: false });
+        } catch {
+          continue;
+        }
+        if (!stat?.isFile()) continue;
+        const marker = readMirrorMarker(dir);
+        // A modified mirror still belongs to doctor. Never adopt it as a new original.
+        if (marker.valid && marker.marker.skill === name &&
+            isPathInside(skillsReal, canonicalPath(marker.marker.library))) continue;
+        let description = '';
+        try {
+          // Avoid reading a large Markdown body on every panel refresh.
+          const fd = fs.openSync(file, 'r');
+          try {
+            const buf = Buffer.alloc(Math.min(stat.size, 65536));
+            const length = fs.readSync(fd, buf);
+            description = parseSkillFrontmatter(buf.toString('utf8', 0, length)).description;
+          } finally {
+            fs.closeSync(fd);
+          }
+        } catch {
+          row.blocked = 'invalid';
+        }
+        row.sources.push({
+          scope, target: t.id, folder: placement.folder, path: dir, agents,
+          description, modified: stat.mtimeMs, placements: [placement],
+        });
+        groups.set(name, row);
+        if (marker.exists) row.blocked = 'marker';
+      }
+    }
+  }
+
+  for (const row of groups.values()) {
+    const { name, sources } = row;
+    const dest = getExpectedSkillDir(library, name);
+    try {
+      const existing = fs.lstatSync(dest, { throwIfNoEntry: false });
+      if (existing && (!existing.isDirectory() || !fs.lstatSync(path.join(dest, 'SKILL.md'), { throwIfNoEntry: false })?.isFile())) {
+        row.blocked = 'invalid';
+      } else if (existing) {
+        row.libraryHash = localTree(dest).hash;
+      }
+      // Ordinary singletons need only their frontmatter. Hash on collisions or
+      // when comparing with a previous ignore decision, including script edits.
+      for (const source of sources) {
+        const ignored = meta.ignoredLocal?.[source.path];
+        if (existing || sources.length > 1 || ignored) {
+          const { hash, modified } = localTree(source.path);
+          Object.assign(source, { hash, modified, ignored: ignored === hash });
+        }
+      }
+      sources.sort((a, b) => b.modified - a.modified);
+      row.differs = new Set(sources.map((s) => s.hash)).size > 1;
+      row.category = !!existing && isSkillGlobal(meta, name);
+      row.libraryStatus = !existing ? 'missing' :
+        sources.every((s) => s.hash === row.libraryHash) ? 'same' : 'different';
+      if (row.category && row.libraryStatus === 'different') row.blocked = 'category';
+    } catch {
+      row.blocked = 'invalid';
+    }
+    if (bundled.has(name) || sources.some((s) => bundled.has(path.basename(s.path)))) row.blocked = 'orca';
+    row.description = sources[0].description;
+    row.ignored = sources.every((s) => s.ignored);
+    // Never accept a caller-supplied filesystem path. Bind the choice to the
+    // sources, ordering and library version the user actually saw.
+    row.revision = sha256String(JSON.stringify(row));
+  }
+  return [...groups.values()].sort((a, b) => cmpAscii(a.name, b.name));
+}
+
+function adoptLocal(ctx, meta, row, index) {
+  const { workspace, library, home } = ctx;
+  const { name, sources } = row;
+  const main = sources[index];
+  if (row.blocked === 'orca') throw new Error('Bundled skill maintained by Orca');
+  if (row.blocked || !Number.isInteger(index) || !main || main.ignored) throw new Error('Unavailable source');
+  const active = sources.filter((s) => !s.ignored);
+  const placements = active.flatMap((s) => s.placements);
+  const dest = getExpectedSkillDir(library, name);
+  const plan = localTree(main.path);
+  if (main.hash && main.hash !== plan.hash) throw new Error('Source changed');
+  const replace = row.libraryHash !== plan.hash;
+  const previous = meta.skills[name] || {};
+  const ids = new Set(previous.globalTargets || []);
+  for (const s of placements) {
+    if (s.scope === 'global' && !(row.category && GLOBAL_TARGETS.some((t) => t.id === s.target))) ids.add(s.target);
+  }
+  const next = { ...meta, skills: { ...meta.skills, [name]: { ...previous, globalTargets: [...ids] } } };
+  const projects = new Map();
+  const projectSources = placements.filter((s) => s.scope === 'workspace');
+  if (!row.category) {
+    const reg = readWorkspaceRegistry(library, { pruneWrite: false });
+    if (!reg.ok) throw new Error(reg.error.message);
+    // A replacement must also refresh existing hardlinks in other projects.
+    for (const ws of new Set([workspace, ...(replace && row.libraryHash ? reg.workspaces : [])])) {
+      const rec = readRecord(ws);
+      if (!rec.ok) throw new Error(rec.error.message);
+      const agents = [...(rec.record.enabled[name] || [])];
+      if (ws === workspace) {
+        for (const s of projectSources) agents.push(...AGENTS.filter((a) => s.agents.includes(a.label)).map((a) => a.id));
+      }
+      if (agents.length) projects.set(ws, { rec, agents: normalizeAgents(agents) });
+    }
+  }
+
+  // Keep originals recoverable until the last enable and metadata write succeed.
+  const undo = [];
+  const removeCreated = [];
+  const cleanup = [];
+  const trash = [];
+  const token = crypto.randomBytes(12).toString('hex');
+  const stage = path.join(getLibrarySkillsDir(library), '.local-' + token);
+  function move(from, to) {
+    fs.renameSync(from, to);
+    undo.push(() => {
+      if (fs.lstatSync(from, { throwIfNoEntry: false })) throw new Error('Restore manually from ' + to);
+      fs.renameSync(to, from);
+    });
+  }
+  function preserve(dir) {
+    const item = allocateTrashPath(library, name, formatTimestamp());
+    try {
+      move(dir, item.path);
+    } catch (err) {
+      if (err.code !== 'EXDEV') throw err;
+      const backup = path.join(path.dirname(dir), '.local-' + token);
+      move(dir, backup);
+      // A failed cross-volume copy is never visible as a restorable skill.
+      const partial = path.join(getTrashRoot(library), '.copy-' + token);
+      undo.push(() => fs.rmSync(partial, { recursive: true, force: true }));
+      fs.cpSync(backup, partial, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+      if (localTree(backup).hash !== localTree(partial).hash) throw new Error('Trash copy verification failed');
+      move(partial, item.path);
+      cleanup.push(backup);
+    }
+    trash.push({ ...item, libraryCopy: dir === dest });
+  }
+  function prepare(root, target) {
+    const t = { dir: target.relDir || target.dir, mode: target.mode };
+    const entry = path.join(root, t.dir, name);
+    if (isPathInside(canonicalPath(library), canonicalPath(path.dirname(entry)))) {
+      throw new Error('Agent folder resolves inside the library: ' + entry);
+    }
+    const check = inspectManagedTargetEntry(root, library, t, name);
+    if (check.managed && check.userModified) throw new Error('Modified mirror: ' + entry);
+    if (check.managed) {
+      const backup = path.join(path.dirname(entry), '.managed-' + token);
+      move(entry, backup);
+      cleanup.push(backup);
+    } else if (fs.lstatSync(entry, { throwIfNoEntry: false })) {
+      return;
+    }
+    // Check ownership while the new library tree is still in place.
+    removeCreated.push(() => {
+      const created = inspectManagedTargetEntry(root, library, t, name);
+      if (created.managed && !created.userModified) removeManagedEntry(created.path, created);
+    });
+  }
+  try {
+    if (replace) {
+      fs.mkdirSync(getLibrarySkillsDir(library), { recursive: true });
+      fs.mkdirSync(stage);
+      undo.push(() => fs.rmSync(stage, { recursive: true, force: true }));
+      for (const e of plan.entries) {
+        const out = path.join(stage, e.relPath);
+        if (e.type === 'dir') fs.mkdirSync(out, { mode: e.mode });
+        else if (e.type === 'file') fs.copyFileSync(e.srcPath, out);
+        else fs.symlinkSync(e.linkTarget, out);
+      }
+      if (localTree(stage).hash !== plan.hash) throw new Error('Staged skill differs from source');
+    }
+    for (const s of active) {
+      if (!fs.lstatSync(s.path).isDirectory() || localTree(s.path).hash !== (s.hash || plan.hash)) throw new Error('Source changed');
+      for (const link of s.placements.filter((p) => p.linked)) {
+        const target = realpathOrNull(link.entry);
+        if (!target || !pathsEqual(target, s.path) || !fs.lstatSync(link.entry).isSymbolicLink()) {
+          throw new Error('Source link changed: ' + link.entry);
+        }
+      }
+    }
+    // Rename links before moving their referents. Undo then restores the real
+    // folder first and the exact original relative links last. If every entry
+    // is a link, its external target belongs to somebody else and stays put.
+    for (const link of placements.filter((p) => p.linked)) {
+      const backup = path.join(path.dirname(link.entry), '.link-' + token);
+      move(link.entry, backup);
+      cleanup.push(backup);
+    }
+    for (const s of active) {
+      if (s.placements.some((p) => !p.linked)) preserve(s.path);
+    }
+    for (const t of globalTargetsFor(next, name)) prepare(home, t);
+    for (const [ws] of projects) {
+      for (const t of TARGETS) {
+        if (!inspectLink(ws, library, t, name).alias) prepare(ws, t);
+      }
+    }
+    if (replace) {
+      if (row.libraryHash) {
+        if (localTree(dest).hash !== row.libraryHash) throw new Error('Library changed');
+        preserve(dest);
+      } else if (fs.existsSync(dest)) throw new Error('Library changed');
+      move(stage, dest);
+    }
+    undo.push(...removeCreated);
+    const sync = syncGlobalSkills(library, home, next, { onlyName: name, ensureOnly: true });
+    if (sync.errors.length) throw new Error(sync.errors[0].message);
+    for (const [ws, { rec, agents }] of projects) {
+      undo.push(() => rec.exists ? writeRecord(ws, rec.record.enabled) : fs.rmSync(rec.path, { force: true }));
+      const res = cmdEnable({ workspace: ws, library, names: [name], agents: agents.join(',') });
+      if (!res.payload.ok) throw new Error(res.payload.errors[0].message);
+    }
+    writeLibraryMeta(library, next);
+  } catch (err) {
+    const errors = [err.message];
+    for (const restore of undo.reverse()) {
+      try { restore(); } catch (failure) { errors.push(failure.message); }
+    }
+    throw new Error(errors.join(' / '));
+  }
+  for (const item of trash) {
+    writeTrashMetaBestEffort(library, item.id, {
+      name,
+      reason: item.libraryCopy ? 'replace' : 'import-local',
+      meta: item.libraryCopy ? previous : next.skills[name],
+    });
+  }
+  for (const dir of cleanup) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Keep the backup if locked. */ }
+  }
+  return trash.map((item) => item.path);
+}
+
+function cmdLocal(ctx, command, args) {
+  const { workspace, library, home } = ctx;
+  const payload = { ok: true, command, workspace, library, results: [], errors: [] };
+  const read = readLibraryMeta(library);
+  if (!read.ok) return { exitCode: EXIT_CODES.FAILURE, payload: { ...payload, ok: false, errors: [read.error] } };
+  const rows = command === 'clear-global' ? [] : discoverLocal(ctx, read.data);
+  if (command === 'discover') payload.skills = rows;
+  else if (!args.length) throw new Error('Missing selection');
+  else for (const arg of args) {
+    let name;
+    try {
+      const choice = JSON.parse(arg);
+      name = choice.name;
+      if (!isValidSkillName(name)) throw new Error('Invalid skill name');
+      const current = readLibraryMeta(library);
+      if (!current.ok) throw new Error(current.error.message);
+      const meta = current.data;
+      let trashed = [];
+      if (command === 'clear-global') {
+        const skill = meta.skills[name];
+        if (!Array.isArray(skill?.globalTargets)) throw new Error('No imported global targets');
+        const before = skill.globalTargets;
+        skill.globalTargets = before.filter((id) => id !== choice.target && choice.target !== 'all');
+        const sync = syncGlobalSkills(library, home, meta, { onlyName: name });
+        try {
+          if (sync.errors.length) throw new Error(sync.errors[0].message);
+          writeLibraryMeta(library, meta);
+        } catch (err) {
+          skill.globalTargets = before;
+          syncGlobalSkills(library, home, meta, { onlyName: name, ensureOnly: true });
+          throw err;
+        }
+      } else {
+        const row = rows.find((r) => r.name === name);
+        if (!row || row.revision !== choice.revision) throw new Error('Local skills changed. Refresh and retry.');
+        if (command === 'ignore-local') {
+          meta.ignoredLocal ||= {};
+          for (const s of row.sources) {
+            if (choice.undo) delete meta.ignoredLocal[s.path];
+            else meta.ignoredLocal[s.path] = s.hash || localTree(s.path).hash;
+          }
+          writeLibraryMeta(library, meta);
+        } else {
+          trashed = adoptLocal(ctx, meta, row, choice.main ?? row.sources.findIndex((s) => !s.ignored));
+        }
+      }
+      payload.results.push({ name, ok: true, trashed });
+    } catch (err) {
+      payload.ok = false;
+      payload.results.push({ name, ok: false });
+      payload.errors.push(makeError('LOCAL_SKILL_ERROR', (name || '') + ': ' + err.message, { name }));
+    }
+  }
+  return { exitCode: payload.ok ? EXIT_CODES.OK : EXIT_CODES.FAILURE, payload };
+}
+
 function cmdList({ workspace, library, home }) {
   const rec = readRecord(workspace);
   if (!rec.ok) {
@@ -2964,6 +3399,7 @@ function cmdList({ workspace, library, home }) {
         library,
         targets: TARGETS,
         agents: AGENTS,
+        installedAgents: installedAgents(),
         globalCategories: [],
         skills: [],
         missingFromLibrary: [],
@@ -2983,6 +3419,7 @@ function cmdList({ workspace, library, home }) {
         library,
         targets: TARGETS,
         agents: AGENTS,
+        installedAgents: installedAgents(),
         globalCategories: [],
         skills: [],
         missingFromLibrary: [],
@@ -3011,7 +3448,8 @@ function cmdList({ workspace, library, home }) {
       links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name));
     }
     const globalLinks = {};
-    for (const gTarget of GLOBAL_TARGETS) {
+    const coverage = globalTargetsFor(metaRes.data, name);
+    for (const gTarget of coverage.length ? coverage : GLOBAL_TARGETS) {
       globalLinks[gTarget.key] = serializeLinkInfo(inspectGlobalLink(home, library, gTarget, name));
     }
     const agents = enabledMap[name] ? [...enabledMap[name]] : [];
@@ -3025,6 +3463,7 @@ function cmdList({ workspace, library, home }) {
       enabled: agents.length > 0,
       agents,
       global: isSkillGlobal(metaRes.data, name),
+      globalTargets: coverage.map((t) => ({ id: t.id, agents: t.agents, explicit: metaRes.data.skills[name]?.globalTargets?.includes(t.id) === true })),
       links,
       globalLinks,
     };
@@ -3055,6 +3494,7 @@ function cmdList({ workspace, library, home }) {
       library,
       targets: TARGETS,
       agents: AGENTS,
+      installedAgents: installedAgents(),
       globalCategories,
       record: {
         path: rec.path,
@@ -3064,6 +3504,7 @@ function cmdList({ workspace, library, home }) {
       },
       skills,
       missingFromLibrary,
+      canDiscover: true,
       trashCount: countTrashEntries(library),
       errors: [],
     },
@@ -4345,7 +4786,7 @@ function resyncReplacedSkill(library, home, name) {
     errors.push(reg.error);
   }
   const meta = readLibraryMeta(library);
-  if (meta.ok && isSkillGlobal(meta.data, name)) {
+  if (meta.ok && globalTargetsFor(meta.data, name).length) {
     errors.push(...syncGlobalSkills(library, home, meta.data).errors);
   }
   return errors;
@@ -4677,14 +5118,14 @@ function scanDoctorIssues(workspace, library, record) {
 function scanGlobalDoctorIssues(library, home, metaData) {
   const libSkills = readLibrarySkills(library);
   const desiredNames = Array.from(libSkills.keys())
-    .filter((name) => isSkillGlobal(metaData, name))
+    .filter((name) => globalTargetsFor(metaData, name).length > 0)
     .sort(cmpAscii);
   const desiredSet = new Set(desiredNames);
   const issues = [];
 
-  // 1. Check desired global skills across the 3 global dirs
+  // 1. Check desired global skills across the selected global dirs
   for (const name of desiredNames) {
-    for (const gTarget of GLOBAL_TARGETS) {
+    for (const gTarget of globalTargetsFor(metaData, name)) {
       const info = inspectGlobalLink(home, library, gTarget, name);
       const modeFields = { mode: gTarget.mode };
       if (info.hardlinked !== undefined) modeFields.hardlinked = info.hardlinked;
@@ -4733,7 +5174,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
   }
 
   // 2. Scan global dirs for OUR managed entries that are not desired (never touch/flag foreign entries)
-  for (const gTarget of GLOBAL_TARGETS) {
+  for (const gTarget of ALL_GLOBAL_TARGETS) {
     const dirPath = path.join(home, gTarget.relDir);
     let dirents;
     try {
@@ -4745,7 +5186,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
 
     for (const d of dirents) {
       if (d.name.startsWith('.')) continue;
-      if (desiredSet.has(d.name)) continue;
+      if (desiredSet.has(d.name) && globalTargetsFor(metaData, d.name).includes(gTarget)) continue;
 
       const check = inspectManagedTargetEntry(
         home,
@@ -5053,13 +5494,13 @@ function cmdGlobal({ workspace, library, home, args }) {
     const globalCategories = getGlobalCategoriesFromMeta(metaRes.data);
     const libSkills = readLibrarySkills(library);
     const desiredNames = Array.from(libSkills.keys())
-      .filter((name) => isSkillGlobal(metaRes.data, name))
+      .filter((name) => globalTargetsFor(metaRes.data, name).length > 0)
       .sort(cmpAscii);
 
     const conflicts = [];
     const skills = desiredNames.map((name) => {
       const links = {};
-      for (const gTarget of GLOBAL_TARGETS) {
+      for (const gTarget of globalTargetsFor(metaRes.data, name)) {
         const info = inspectGlobalLink(home, library, gTarget, name);
         links[gTarget.key] = serializeLinkInfo(info);
         if (info.status === 'conflict') {
@@ -5609,7 +6050,7 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
   }
 
   // Also precheck our managed global entries for <name> before mutating anything
-  const globalTargetInfos = GLOBAL_TARGETS.map((gTarget) => ({
+  const globalTargetInfos = ALL_GLOBAL_TARGETS.map((gTarget) => ({
     gTarget,
     info: inspectGlobalLink(home, library, gTarget, name),
   }));
@@ -6300,7 +6741,12 @@ function cmdTrash({ workspace, library, home, args, replace }) {
 
   if (destExists) {
     errors.push(...resyncReplacedSkill(library, home, targetName));
-  } else if (isSkillGlobal(latestMetaData, targetName)) {
+    // A restored version can drop the last explicit target of the replaced
+    // version. There is no desired global skill for resync to visit then.
+    if (!globalTargetsFor(latestMetaData, targetName).length && globalTargetsFor(metaRes.data, targetName).length) {
+      errors.push(...syncGlobalSkills(library, home, latestMetaData, { onlyName: targetName }).errors);
+    }
+  } else if (globalTargetsFor(latestMetaData, targetName).length) {
     const syncRes = syncGlobalSkills(library, home, latestMetaData);
     errors.push(...syncRes.errors);
   }
@@ -6519,6 +6965,10 @@ function formatUsageText() {
     '',
     'Commands:',
     '  list                                          List library skills, workspace & global status',
+    '  discover                                      Show local skills and source revisions',
+    '  import-local -- <choice-json...>              Adopt selected local skills',
+    '  ignore-local -- <choice-json...>              Ignore or unignore selected local skills',
+    '  clear-global -- <choice-json...>              Remove imported global targets',
     '  enable <name...> [--agents <a,b,...>]         Enable skill(s) for exact agent set (default: all)',
     '  disable <name...>                             Disable skill(s) in the workspace',
     '  global                                        Show global categories and global skill links',
@@ -6556,7 +7006,14 @@ function formatHuman(payload) {
   const lines = [];
   const cmd = payload.command;
 
-  if (cmd === 'list') {
+  if (cmd === 'discover') {
+    for (const row of payload.skills || []) {
+      lines.push(`${row.name} ${row.revision} ${row.blocked || (row.ignored ? 'ignored' : '')}`);
+      for (const source of row.sources) lines.push('  ' + source.path);
+    }
+  } else if (LOCAL_COMMANDS.includes(cmd)) {
+    for (const r of payload.results || []) lines.push(`${r.name}: ${r.ok ? 'ok' : 'failed'}`);
+  } else if (cmd === 'list') {
     lines.push(`Workspace: ${payload.workspace}`);
     lines.push(`Library:   ${payload.library}`);
     if (payload.globalCategories && payload.globalCategories.length > 0) {
@@ -6566,7 +7023,7 @@ function formatHuman(payload) {
       lines.push('No skills in library.');
     } else {
       for (const s of payload.skills) {
-        const mark = s.global ? '[glb]' : s.enabled ? '[on] ' : '[off]';
+        const mark = s.global || s.globalTargets?.length ? '[glb]' : s.enabled ? '[on] ' : '[off]';
         const linkSummary = TARGETS.map((t) => `${t.id}:${s.links[t.dir].status}`).join(' ');
         const tagSummary = s.tags && s.tags.length > 0 ? ` [${s.tags.join(', ')}]` : '';
         const desc = s.description ? ` — ${s.description}` : '';
@@ -6600,7 +7057,7 @@ function formatHuman(payload) {
         lines.push('No global skills.');
       } else {
         for (const s of payload.skills) {
-          const linkSummary = GLOBAL_TARGETS.map((t) => `${t.id}:${s.links[t.key].status}`).join(' ');
+          const linkSummary = ALL_GLOBAL_TARGETS.filter((t) => s.links[t.key]).map((t) => `${t.id}:${s.links[t.key].status}`).join(' ');
           const tagSummary = s.tags && s.tags.length > 0 ? ` [${s.tags.join(', ')}]` : '';
           lines.push(`  * ${s.name} (${linkSummary})${tagSummary}`);
         }
@@ -6814,13 +7271,13 @@ export function runCli(argv) {
       command: null,
       workspace: fallbackWorkspace,
       library,
-      errors: [makeError('USAGE_ERROR', 'Missing command. Expected one of: list, enable, disable, global, import, install, doctor, tags, remove, trash, resync')],
+      errors: [makeError('USAGE_ERROR', 'Missing command. Expected one of: list, enable, disable, global, import, install, doctor, tags, remove, trash, resync, discover, import-local, ignore-local, clear-global')],
     };
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
 
-  const validCommands = new Set(['list', 'enable', 'disable', 'global', 'import', 'install', 'doctor', 'tags', 'remove', 'trash', 'resync']);
+  const validCommands = new Set([...LOCAL_COMMANDS, 'list', 'enable', 'disable', 'global', 'import', 'install', 'doctor', 'tags', 'remove', 'trash', 'resync']);
   if (!validCommands.has(opts.command)) {
     const payload = {
       ok: false,
@@ -6830,7 +7287,7 @@ export function runCli(argv) {
       errors: [
         makeError(
           'UNKNOWN_COMMAND',
-          `Unknown command "${opts.command}". Expected one of: list, enable, disable, global, import, install, doctor, tags, remove, trash, resync`
+          `Unknown command "${opts.command}". Expected one of: list, enable, disable, global, import, install, doctor, tags, remove, trash, resync, discover, import-local, ignore-local, clear-global`
         ),
       ],
     };
@@ -6981,7 +7438,9 @@ export function runCli(argv) {
 
   let result;
   try {
-    if (opts.command === 'list') {
+    if (LOCAL_COMMANDS.includes(opts.command)) {
+      result = cmdLocal({ workspace, library, home }, opts.command, opts.positionals);
+    } else if (opts.command === 'list') {
       result = withCanonicalCache(() => cmdList({ workspace, library, home }));
     } else if (opts.command === 'enable') {
       result = cmdEnable({ workspace, library, names: opts.positionals, agents: opts.agents });
