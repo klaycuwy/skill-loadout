@@ -167,6 +167,17 @@ export function runCli(argv) {
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
+  if (opts.command !== 'resync' && opts.stale) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--stale is only valid with the resync command')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
   if ((opts.command === 'list' || opts.command === 'doctor') && opts.positionals.length > 0) {
     const payload = {
       ok: false,
@@ -285,6 +296,7 @@ export function runCli(argv) {
         library,
         home,
         names: opts.positionals,
+        stale: opts.stale,
       });
     }
   } catch (err) {

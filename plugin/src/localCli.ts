@@ -66,6 +66,7 @@ const IN_PROCESS_COMMANDS = new Set<SkillCommand['subcommand']>([
   'tags',
   'global',
   'doctor',
+  'resync',
   'remove',
   'trash'
 ])

@@ -7,10 +7,10 @@ import {
   TARGETS,
   globalTargetsFor,
 } from '../constants.mjs';
-import { canonicalPath, cmpAscii, dirsForAgents, makeError } from '../fs-utils.mjs';
+import { canonicalPath, cmpAscii, dirsForAgents, makeError, pathsEqual } from '../fs-utils.mjs';
 import { getExpectedSkillDir, readLibraryMeta, readLibrarySkills } from '../library.mjs';
 import { readRecord } from '../record.mjs';
-import { getTargetByDir, registerWorkspace } from '../registry.mjs';
+import { getTargetByDir, readWorkspaceRegistry, registerWorkspace } from '../registry.mjs';
 import { buildAndInstallMirror } from '../mirror.mjs';
 import {
   inspectGlobalLink,
@@ -20,6 +20,7 @@ import {
 } from '../links.mjs';
 import { syncGlobalSkills } from '../global-sync.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
+import { findStaleMirrorSkills, resyncSkillMirrors } from './resync.mjs';
 
 // ---------------------------------------------------------------------------
 // Doctor command
@@ -406,7 +407,53 @@ export function cmdDoctor({ workspace, library, home, fix }) {
   let globalSyncResult = null;
 
   if (fix) {
-    // Run global sync first (also cleans now-global skills from registered workspaces + current workspace if recorded)
+    // First refresh stale mirrors across ALL registered workspaces and global targets in two phases
+    // (inspect all before rebuilding any) so rebuilding one workspace never drops nlink to 1 and
+    // causes another workspace's mirror to look user-modified.
+    const libSkills = readLibrarySkills(library);
+    const reg = readWorkspaceRegistry(library);
+    const regWorkspaces = reg.ok ? reg.workspaces : [];
+    const extraWorkspaces = rec.exists ? [workspace] : [];
+    const staleNames = findStaleMirrorSkills({
+      library,
+      home,
+      libSkills,
+      metaData: metaRes.data,
+      extraWorkspaces,
+      workspaces: regWorkspaces,
+    });
+    for (const staleName of staleNames) {
+      const resynced = resyncSkillMirrors(library, home, staleName, {
+        extraWorkspaces,
+        onlyStale: true,
+        metaData: metaRes.data,
+        workspaces: regWorkspaces,
+      });
+      for (const item of resynced.rebuilt) {
+        const entry = {
+          action: 'recreated_link',
+          name: staleName,
+          target: item.target,
+          mode: item.mode,
+          ...(item.hardlinked !== undefined ? { hardlinked: item.hardlinked } : {}),
+          path: item.path,
+        };
+        if (item.scope === 'global') {
+          entry.scope = 'global';
+        } else if (item.workspace && !pathsEqual(item.workspace, workspace)) {
+          entry.scope = 'workspace';
+          entry.workspace = item.workspace;
+        }
+        fixed.push(entry);
+      }
+      for (const err of resynced.errors) {
+        if (err.code !== 'LINK_CONFLICT') {
+          runtimeErrors.push(err);
+        }
+      }
+    }
+
+    // Run global sync next (also cleans now-global skills from registered workspaces + current workspace if recorded)
     globalSyncResult = syncGlobalSkills(library, home, metaRes.data, {
       extraWorkspaces: rec.exists ? [workspace] : [],
     });

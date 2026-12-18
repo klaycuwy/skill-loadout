@@ -41,9 +41,15 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
   // 1. Ensure links/mirrors in the selected global dirs for every desired global skill
   for (const name of desiredNames) {
     const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, name));
-    for (const gTarget of globalTargetsFor(metaData, name)) {
+    const gTargets = globalTargetsFor(metaData, name);
+    // Inspect all global targets for this skill before rebuilding any mirror so nlink stays intact
+    // while each copy is judged.
+    const inspectedGlobal = gTargets.map((gTarget) => ({
+      gTarget,
+      info: inspectGlobalLink(homeDir, libraryRoot, gTarget, name),
+    }));
+    for (const { gTarget, info } of inspectedGlobal) {
       const targetDirAbs = path.join(homeDir, gTarget.relDir);
-      const info = inspectGlobalLink(homeDir, libraryRoot, gTarget, name);
 
       if (info.status === 'linked') {
         continue;

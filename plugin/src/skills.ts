@@ -30,6 +30,7 @@ export type SkillCommand =
   | { subcommand: 'enable'; names: readonly string[]; agents?: readonly AgentId[] }
   | { subcommand: 'disable'; names: readonly string[] }
   | { subcommand: 'doctor'; fix?: boolean }
+  | { subcommand: 'resync'; stale?: boolean; names?: readonly string[] }
   | { subcommand: 'tags'; name: string; tags: readonly string[] }
   | { subcommand: 'remove'; name: string; dryRun?: boolean }
   | { subcommand: 'trash'; action: 'list' }
@@ -191,6 +192,7 @@ export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions
     if (command.action === 'restore' && command.replace) args.push('--replace')
   }
   if (command.subcommand === 'doctor' && command.fix) args.push('--fix')
+  if (command.subcommand === 'resync' && command.stale) args.push('--stale')
   if (command.subcommand === 'remove' && command.dryRun) args.push('--dry-run')
   if (command.subcommand === 'install' && 'from' in command) {
     args.push('--from', validateInstallToken(command.from))
@@ -221,6 +223,8 @@ export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions
     else args.push('--', validateInstallUrl(command.url))
   } else if (command.subcommand === 'global') {
     args.push('--', validateCategory(command.category), command.global ? 'on' : 'off')
+  } else if (command.subcommand === 'resync' && command.names && command.names.length > 0) {
+    args.push('--', ...validateSkillNames(command.names))
   }
   return args
 }
@@ -233,6 +237,7 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
     if (command.action === 'restore' && command.replace) words.push('--replace')
   }
   if (command.subcommand === 'doctor' && command.fix) words.push('--fix')
+  if (command.subcommand === 'resync' && command.stale) words.push('--stale')
   if (command.subcommand === 'remove' && command.dryRun) words.push('--dry-run')
   if (command.subcommand === 'install' && 'from' in command) {
     words.push('--from', quoteValue(validateInstallToken(command.from)))
@@ -267,6 +272,8 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
       quoteValue(validateCategory(command.category)),
       quoteValue(command.global ? 'on' : 'off')
     )
+  } else if (command.subcommand === 'resync' && command.names && command.names.length > 0) {
+    words.push('--', ...validateSkillNames(command.names).map(quoteValue))
   }
   const text = words.join(' ')
   if (text.length > MAX_COMMAND_CHARS) {

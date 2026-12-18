@@ -14,6 +14,7 @@ import type {
   Discovery,
   LocalResult,
   PluginActionResponse,
+  ResyncResult,
   SkillError,
   SkillsResponse,
   TargetInfo,
@@ -89,6 +90,8 @@ function resultArrayFields(command: SkillCommand): readonly string[] {
       return ['results']
     case 'doctor':
       return ['issues', 'fixed']
+    case 'resync':
+      return ['synced']
     case 'tags':
       return ['tags']
     case 'remove':
@@ -296,6 +299,17 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         signal,
         (input as { workspaceId?: unknown } | null)?.workspaceId
       )
+    )
+    orca.panels.handle('skills.resync', (input, { signal }) =>
+      handle(() => {
+        const raw = (input ?? {}) as { stale?: unknown; names?: unknown }
+        const names = raw.names !== undefined ? validateSkillNames(raw.names) : undefined
+        return {
+          subcommand: 'resync',
+          stale: raw.stale === true,
+          ...(names ? { names } : {})
+        }
+      }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId) as Promise<SkillsResponse<ResyncResult>>
     )
     orca.panels.handle('skills.setTags', (input, { signal }) =>
       handle(() => {

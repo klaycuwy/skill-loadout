@@ -132,12 +132,12 @@ Local imports also support private mirror targets `codex` (`~/.codex/skills`), `
       "skill": "<name>",
       "library": "/abs/path/to/library/skills/<name>",
       "files": {
-        "SKILL.md": { "size": 128, "sha256": "<64-hex>", "hardlink": true },
+        "SKILL.md": { "size": 128, "mtimeMs": 1734567890000, "sha256": "<64-hex>", "hardlink": true },
         "GUIDE.md": { "size": 13, "sha256": "<64-hex>", "hardlink": false, "symlink": "docs/guide.md" }
       }
     }
     ```
-  - **Safe removal**: `disable` and `doctor --fix` only remove a mirror directory when its ownership marker belongs to this skill and library AND every file in the directory still matches the marker's recorded hash (or remains hard-linked to the library inode) with no extra user files/dirs. A file recorded with `hardlink: true` whose size/hash no longer matches the marker is still accepted as ours if it is still hard-linked to the current library file, or if it still has another hard link (`nlink > 1`) — e.g. the library file was edited in place and the library copy was then replaced, while the old bytes still exist in `.trash/` or another workspace's mirror. Only a mismatched hard link that is now the last copy (`nlink == 1`) counts as a user edit. If the user added or modified files inside the mirror, removal is refused with `status: "conflict"` and `detail: "mirror modified by user"`. Deletion walks the directory with `lstat` and never follows symlinks outside it.
+  - **Safe removal & automatic freshness**: `disable`, `resync`, and `doctor --fix` only modify or remove a mirror directory when its ownership marker belongs to this skill and library AND every file in the directory still matches the marker's recorded hash (or remains hard-linked to the library inode, or matches the current library bytes) with no extra user files/dirs. A file recorded with `hardlink: true` whose size/hash no longer matches the marker is still accepted as ours if it is still hard-linked to the current library file (and `list`/`doctor` refresh the marker's recorded hash/size/mtime in place), if its bytes match the current library, or if it still has another hard link (`nlink > 1`) — e.g. the library file was edited in place and later replaced while another workspace's mirror or `.trash/` still holds the old inode. Only a mismatched file that matches neither the marker nor the library and has `nlink == 1` counts as a user edit and is protected (`status: "conflict"`, `detail: "mirror modified by user"`). When a skill in the library is updated, refreshing the panel automatically syncs its stale mirror copies across all registered workspaces and global directories; manually edited copies are never overwritten. Deletion walks the directory with `lstat` and never follows symlinks outside it.
   - **Ignored tool-generated entries**: `__pycache__/` directories, files ending in `.pyc` or `.pyo`, and `.DS_Store`, `Thumbs.db`, `desktop.ini` (case-insensitive) are never copied from the library into a mirror and are ignored when validating a mirror, so running a skill's scripts does not count as a user modification. Removing a mirror still deletes the whole folder including these entries.
   - **Legacy symlink migration**: an older symlink at `.agents/skills/<name>` pointing to `<lib>/skills/<name>` counts as ours; `list` reports `status: "broken"` (`detail: "legacy symlink, needs mirror"`), `enable` and `doctor --fix` replace it with a mirror, and `disable` unlinks it cleanly.
 
@@ -197,7 +197,7 @@ Every `<name>` must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`, be at most 255 charact
 ```sh
 orca-skill list [--workspace <path>] [--json | --frame <nonce>]
 ```
-Lists every valid skill in `<lib>/skills/<name>/` (containing `SKILL.md`; directories whose names fail the skill-name rules, including reserved names, are skipped) with parsed YAML frontmatter `name`/`description` (missing or malformed frontmatter is tolerated), `tags` from `<lib>/meta.json` (`[]` if none), `fileCount` (recursive regular file count inside the library skill dir without following symlinks), enabled state per `.orca-skills.json`, and per-target link status. Also lists enabled record entries whose skill is no longer present in the library (`missingFromLibrary`). Includes `trashCount` (number of directories in `<lib>/.trash/` whose names are valid trash ids). If `<workspace>/.orca-skills.json` already exists, registers `<workspace>` in `<lib>/workspaces.json`.
+Lists every valid skill in `<lib>/skills/<name>/` (containing `SKILL.md`; directories whose names fail the skill-name rules, including reserved names, are skipped) with parsed YAML frontmatter `name`/`description` (missing or malformed frontmatter is tolerated), `tags` from `<lib>/meta.json` (`[]` if none), `fileCount` (recursive regular file count inside the library skill dir without following symlinks), enabled state per `.orca-skills.json`, and per-target link status. Also lists enabled record entries whose skill is no longer present in the library (`missingFromLibrary`), `staleMirrors` (sorted skill names that have at least one stale — out-of-date or missing-files — owned mirror across registered workspaces or active global targets; omitted by older CLIs), and `trashCount` (number of directories in `<lib>/.trash/` whose names are valid trash ids). Mirror checks compare inode/file list/size/mtime first and only hash files when suspicious; when a hard-linked mirror file was edited in place via the library, the marker's recorded hash is refreshed in place. If `<workspace>/.orca-skills.json` already exists, registers `<workspace>` in `<lib>/workspaces.json`. When the panel receives non-empty `staleMirrors`, it automatically runs `resync --stale` in the background and silently reloads `list`.
 
 #### Local discovery and import
 
@@ -315,11 +315,11 @@ Operates on `<lib>/.trash/`. Entry ids must match the skill-name character rules
 - `trash delete <id>`: permanently removes one entry directory and its sidecar; returns `id` and `name`.
 - `trash empty`: permanently removes every valid trash entry directory and cleans up orphaned sidecars; returns `deletedCount` and `deletedIds`.
 
-#### `resync [name...]`
+#### `resync [--stale] [name...]`
 ```sh
-orca-skill resync [name...] [--workspace <path>] [--json | --frame <nonce>]
+orca-skill resync [--stale] [name...] [--workspace <path>] [--json | --frame <nonce>]
 ```
-Rebuilds/repairs mirrors and links for the named skills (default: all valid library skills) in every registered workspace that enables them, and in the global directories when the skill belongs to a global category, using the same reconcile logic as `enable`/`global sync`. Intended after externally changing the library (e.g. the sync scripts). Invalid names return `INVALID_NAME` (exit `1`); names missing from the library report `SKILL_NOT_FOUND` (exit `3`). Returns `synced` (names processed) and `errors`.
+Rebuilds/repairs mirrors and links for the named skills (default: all valid library skills, or with `--stale` only skills with stale mirrors) in every registered workspace that enables them and in all active global targets (global categories and explicit `globalTargets`). Runs in two phases per skill: every workspace and global target is inspected before any mirror is rebuilt, so rebuilding one copy never drops a shared hard-link's `nlink` to `1` before other copies are judged. With `--stale`, only stale mirrors (`mirror out of date` / `mirror missing files`) are rebuilt and `synced` lists only skills that had at least one mirror rebuilt (plus `"stale": true` in JSON output); user-modified mirrors are left untouched and reported as `LINK_CONFLICT`. `doctor --fix` also refreshes stale mirrors across all registered workspaces and global targets using the same two-phase helper. Invalid names return `INVALID_NAME` (exit `1`); names missing from the library report `SKILL_NOT_FOUND` (exit `3`). Returns `synced` and `errors`.
 
 ---
 
@@ -584,6 +584,9 @@ The panel uses all supported agents when this field is absent or empty or when S
       }
     }
   ],
+  "staleMirrors": [],
+  "canDiscover": true,
+  "trashCount": 0,
   "errors": []
 }
 ```
@@ -926,11 +929,12 @@ When `--replace` moves an existing library copy into `.trash/`, `replaced` is `t
   "command": "resync",
   "workspace": "/abs/workspace",
   "library": "/abs/library",
+  "stale": true,
   "synced": ["alpha"],
   "errors": []
 }
 ```
-`synced` lists the skill names processed (an error for one name does not stop the others).
+`synced` lists the skill names processed (with `--stale`, only those that had stale mirrors rebuilt; `"stale": true` is included only when `--stale` was passed; an error for one name does not stop the others).
 
 ---
 

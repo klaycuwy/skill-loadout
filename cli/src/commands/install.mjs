@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { EXIT_CODES, META_VERSION, SKILL_FILENAME, globalTargetsFor } from '../constants.mjs';
+import { EXIT_CODES, META_VERSION, SKILL_FILENAME } from '../constants.mjs';
 import {
   canonicalPath,
   cmpAscii,
@@ -14,10 +14,8 @@ import {
 } from '../fs-utils.mjs';
 import { parseSkillFrontmatter } from '../frontmatter.mjs';
 import { getExpectedSkillDir, readLibraryMeta, writeLibraryMeta } from '../library.mjs';
-import { readRecord } from '../record.mjs';
-import { readWorkspaceRegistry } from '../registry.mjs';
-import { cmdEnable } from './enable.mjs';
 import { cmdImport, isPathInside, scanImportSource } from './import.mjs';
+import { resyncSkillMirrors } from './resync.mjs';
 
 // ---------------------------------------------------------------------------
 // Install from GitHub
@@ -353,24 +351,7 @@ export function cmdInstallScan({ workspace, library, url }) {
 
 /** After a skill is replaced, rebuild its copies (mirrors) wherever it is enabled. */
 export function resyncReplacedSkill(library, home, name) {
-  const errors = [];
-  const reg = readWorkspaceRegistry(library);
-  if (reg.ok) {
-    for (const ws of reg.workspaces) {
-      const rec = readRecord(ws);
-      const agents = rec.ok ? rec.record.enabled[name] : null;
-      if (!Array.isArray(agents) || agents.length === 0) continue;
-      const res = cmdEnable({ workspace: ws, library, names: [name], agents: agents.join(',') });
-      errors.push(...(res.payload.errors || []));
-    }
-  } else {
-    errors.push(reg.error);
-  }
-  const meta = readLibraryMeta(library);
-  if (meta.ok && globalTargetsFor(meta.data, name).length) {
-    errors.push(...syncGlobalSkills(library, home, meta.data).errors);
-  }
-  return errors;
+  return resyncSkillMirrors(library, home, name).errors;
 }
 
 function recordInstallSource(library, installedNames, source, at) {

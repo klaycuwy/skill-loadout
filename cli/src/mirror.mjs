@@ -5,6 +5,7 @@ import { IS_WINDOWS, MIRROR_MARKER_FILENAME, MIRROR_MARKER_VERSION } from './con
 import {
   canonicalPath,
   cmpAscii,
+  getLibTreeCache,
   renameSyncSafe,
   rmdirSyncSafe,
   toPosixPath,
@@ -108,10 +109,15 @@ export function isToolGeneratedEntry(name, isDirectory) {
 
 /**
  * Scan a library skill directory for mirror creation or verification.
- * Returns { dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mode, dev, ino }>, symlinks: Map<relPosix, linkTarget> }.
+ * Returns { libReal, dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mtimeMs, mode, dev, ino }>, symlinks: Map<relPosix, linkTarget> }.
  */
 export function scanLibrarySkillTree(libSkillDir) {
   const libReal = fs.realpathSync(libSkillDir);
+  // Reuse the scanned library tree across workspaces/targets during read-only commands (list).
+  const cache = getLibTreeCache();
+  if (cache && cache.has(libReal)) {
+    return cache.get(libReal);
+  }
   const dirs = new Map();
   const files = new Map();
   const symlinks = new Map();
@@ -169,6 +175,7 @@ export function scanLibrarySkillTree(libSkillDir) {
         files.set(relPosix, {
           absPath,
           size: lst.size,
+          mtimeMs: lst.mtimeMs,
           mode: lst.mode & 0o777,
           dev: lst.dev,
           ino: lst.ino,
@@ -178,7 +185,9 @@ export function scanLibrarySkillTree(libSkillDir) {
   }
 
   walk(libReal, '');
-  return { libReal, dirs, files, symlinks };
+  const tree = { libReal, dirs, files, symlinks };
+  if (cache) cache.set(libReal, tree);
+  return tree;
 }
 
 export function readMirrorMarker(mirrorDir) {
@@ -259,8 +268,13 @@ export function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
       fs.mkdirSync(path.dirname(dstFile), { recursive: true });
       const { hardlink } = hardlinkOrCopy(meta.absPath, dstFile, meta.mode);
       if (!hardlink) allRegularHardlinked = false;
+      // Record mtimeMs so read-only checks (list) can skip hashing unchanged files.
+      // For copies, dstFile gets its own mtime while libMtimeMs tracks the source library file.
+      const mirrorMtimeMs = hardlink ? meta.mtimeMs : fs.lstatSync(dstFile).mtimeMs;
       markerFiles[relPosix] = {
         size: meta.size,
+        mtimeMs: mirrorMtimeMs,
+        ...(hardlink ? {} : { libMtimeMs: meta.mtimeMs }),
         sha256: sha256File(meta.absPath),
         hardlink,
       };
@@ -298,8 +312,11 @@ export function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
         } else {
           const { hardlink } = hardlinkOrCopy(resolvedTarget, dstLink, targetStat.mode & 0o777);
           if (!hardlink) allRegularHardlinked = false;
+          const mirrorMtimeMs = hardlink ? targetStat.mtimeMs : fs.lstatSync(dstLink).mtimeMs;
           markerFiles[relPosix] = {
             size: targetStat.size,
+            mtimeMs: mirrorMtimeMs,
+            ...(hardlink ? {} : { libMtimeMs: targetStat.mtimeMs }),
             sha256: sha256File(resolvedTarget),
             hardlink,
           };

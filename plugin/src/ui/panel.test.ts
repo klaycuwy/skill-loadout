@@ -2828,3 +2828,106 @@ test('bundled skills stay out of the banner and show every linked agent in a sin
   assert.match(view, /Orca 自带，由 Orca 自己更新/)
   assert.match(view, /data-action="local-import" disabled/)
 })
+
+test('auto-resyncs stale mirrors on list and silently reloads once; skips resync on legacy CLIs', async () => {
+  // 1. New CLI reports staleMirrors -> panel calls skills.resync({ stale: true }) -> reloads list once
+  const calls: { method: string; input: unknown }[] = []
+  let listCount = 0
+  const staleList = makeList()
+  staleList.staleMirrors = ['alpha']
+  staleList.skills[0] = {
+    ...staleList.skills[0]!,
+    links: {
+      ...staleList.skills[0]!.links,
+      '.agents/skills': { status: 'broken', mode: 'mirror', path: '/srv/w/.agents/skills/alpha', detail: 'mirror out of date' }
+    }
+  }
+  const freshList = makeList()
+  freshList.staleMirrors = []
+
+  const panel = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': (input) => {
+        calls.push({ method: 'skills.list', input })
+        listCount += 1
+        return { ok: true, target: remoteTarget, result: listCount === 1 ? staleList : freshList }
+      },
+      'skills.resync': (input) => {
+        calls.push({ method: 'skills.resync', input })
+        return { ok: true, target: remoteTarget, result: { ok: true, command: 'resync', workspace: '/srv/w', library: '/lib', stale: true, synced: ['alpha'], errors: [] } }
+      }
+    }
+  }))
+
+  panel.start()
+  await flushMicrotasks()
+  await flushMicrotasks()
+  await flushMicrotasks()
+
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ['skills.list', 'skills.resync', 'skills.list']
+  )
+  assert.deepEqual(calls[1]?.input, { stale: true, workspaceId: remoteTarget.workspaceId })
+  assert.equal(panel.getState().list?.skills[0]?.links['.agents/skills']?.status, 'linked')
+  assert.equal(panel.getState().error, null)
+  panel.dispose()
+
+  // 2. Resync reports a protected copy / per-skill error -> surfaces as card notice without looping
+  const noticeCalls: string[] = []
+  const protectedPanel = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => {
+        noticeCalls.push('skills.list')
+        return { ok: true, target: remoteTarget, result: staleList }
+      },
+      'skills.resync': () => {
+        noticeCalls.push('skills.resync')
+        return {
+          ok: false,
+          target: remoteTarget,
+          result: {
+            ok: false,
+            command: 'resync',
+            workspace: '/srv/w',
+            library: '/lib',
+            stale: true,
+            synced: ['alpha'],
+            errors: [{ code: 'LINK_CONFLICT', name: 'alpha', message: 'Conflict at /srv/wsB/.agents/skills/alpha (mirror modified by user); left untouched' }]
+          },
+          error: { code: 'LINK_CONFLICT', message: 'Conflict at /srv/wsB/.agents/skills/alpha (mirror modified by user); left untouched' }
+        }
+      }
+    }
+  }))
+  protectedPanel.start()
+  await flushMicrotasks()
+  await flushMicrotasks()
+  await flushMicrotasks()
+  assert.deepEqual(noticeCalls, ['skills.list', 'skills.resync', 'skills.list'])
+  assert.match(protectedPanel.getState().skillNotices['alpha'] ?? '', /mirror modified by user/)
+  assert.equal(protectedPanel.getState().error, null)
+  protectedPanel.dispose()
+
+  // 3. Legacy server CLI omits staleMirrors -> panel never calls skills.resync
+  const legacyCalls: string[] = []
+  const legacyList = makeList()
+  delete legacyList.staleMirrors
+  const legacyPanel = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => {
+        legacyCalls.push('skills.list')
+        return { ok: true, target: remoteTarget, result: legacyList }
+      },
+      'skills.resync': () => {
+        legacyCalls.push('skills.resync')
+        throw new Error('should not be called for legacy CLI')
+      }
+    }
+  }))
+  legacyPanel.start()
+  await flushMicrotasks()
+  await flushMicrotasks()
+  assert.deepEqual(legacyCalls, ['skills.list'])
+  legacyPanel.dispose()
+})

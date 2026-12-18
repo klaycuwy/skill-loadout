@@ -101,6 +101,8 @@ export type Discovery = OrcaSkillResult & { skills: LocalSkill[] }
 
 export type ListResult = OrcaSkillResult & {
   canDiscover?: boolean
+  /** Skills with at least one stale mirror across registered workspaces or global targets. */
+  staleMirrors?: string[]
   targets: { id: string; dir: string; agents: string[]; mode?: 'symlink' | 'mirror' }[]
   agents?: AgentDef[]
   installedAgents?: AgentId[]
@@ -160,6 +162,11 @@ export type DoctorResult = OrcaSkillResult & {
 export type TagsResult = OrcaSkillResult & {
   name: string
   tags: string[]
+}
+
+export type ResyncResult = OrcaSkillResult & {
+  stale?: boolean
+  synced: string[]
 }
 
 export type RemoveWorkspaceAction = 'disabled' | 'would_disable' | 'not_present' | 'missing' | 'error'
@@ -320,6 +327,10 @@ declare module 'orca' {
       output: SkillsResponse<GlobalResult>
     }
     'skills.doctor': { input: { fix?: boolean; workspaceId?: string } | undefined; output: SkillsResponse<DoctorResult> }
+    'skills.resync': {
+      input: { stale?: boolean; names?: string[]; workspaceId?: string } | undefined
+      output: SkillsResponse<ResyncResult>
+    }
     'skills.setTags': { input: { name: string; tags: string[]; workspaceId?: string }; output: SkillsResponse<TagsResult> }
     'skills.remove': { input: { name: string; dryRun?: boolean; workspaceId?: string }; output: SkillsResponse<RemoveResult> }
     'skills.trashList': { input: { workspaceId?: string } | undefined; output: SkillsResponse<TrashListResult> }

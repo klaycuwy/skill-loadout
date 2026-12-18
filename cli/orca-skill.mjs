@@ -309,18 +309,27 @@ export function pathsEqual(a, b, platform = process.platform) {
  * so `withCanonicalCache` remembers the answers for the duration of one such command.
  */
 let canonicalCache = null;
+let libTreeCache = null;
 
 export function withCanonicalCache(fn) {
   const outer = canonicalCache;
   const outerDirs = dirNamesCache;
+  const outerTrees = libTreeCache;
   canonicalCache = outer || new Map();
   dirNamesCache = outerDirs || new Map();
+  libTreeCache = outerTrees || new Map();
   try {
     return fn();
   } finally {
     canonicalCache = outer;
     dirNamesCache = outerDirs;
+    libTreeCache = outerTrees;
   }
+}
+
+/** Per-command library tree cache active only inside `withCanonicalCache` (read-only commands). */
+function getLibTreeCache() {
+  return libTreeCache;
 }
 
 export function canonicalPath(inputPath) {
@@ -1566,10 +1575,15 @@ function isToolGeneratedEntry(name, isDirectory) {
 
 /**
  * Scan a library skill directory for mirror creation or verification.
- * Returns { dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mode, dev, ino }>, symlinks: Map<relPosix, linkTarget> }.
+ * Returns { libReal, dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mtimeMs, mode, dev, ino }>, symlinks: Map<relPosix, linkTarget> }.
  */
 function scanLibrarySkillTree(libSkillDir) {
   const libReal = fs.realpathSync(libSkillDir);
+  // Reuse the scanned library tree across workspaces/targets during read-only commands (list).
+  const cache = getLibTreeCache();
+  if (cache && cache.has(libReal)) {
+    return cache.get(libReal);
+  }
   const dirs = new Map();
   const files = new Map();
   const symlinks = new Map();
@@ -1627,6 +1641,7 @@ function scanLibrarySkillTree(libSkillDir) {
         files.set(relPosix, {
           absPath,
           size: lst.size,
+          mtimeMs: lst.mtimeMs,
           mode: lst.mode & 0o777,
           dev: lst.dev,
           ino: lst.ino,
@@ -1636,7 +1651,9 @@ function scanLibrarySkillTree(libSkillDir) {
   }
 
   walk(libReal, '');
-  return { libReal, dirs, files, symlinks };
+  const tree = { libReal, dirs, files, symlinks };
+  if (cache) cache.set(libReal, tree);
+  return tree;
 }
 
 function readMirrorMarker(mirrorDir) {
@@ -1717,8 +1734,13 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
       fs.mkdirSync(path.dirname(dstFile), { recursive: true });
       const { hardlink } = hardlinkOrCopy(meta.absPath, dstFile, meta.mode);
       if (!hardlink) allRegularHardlinked = false;
+      // Record mtimeMs so read-only checks (list) can skip hashing unchanged files.
+      // For copies, dstFile gets its own mtime while libMtimeMs tracks the source library file.
+      const mirrorMtimeMs = hardlink ? meta.mtimeMs : fs.lstatSync(dstFile).mtimeMs;
       markerFiles[relPosix] = {
         size: meta.size,
+        mtimeMs: mirrorMtimeMs,
+        ...(hardlink ? {} : { libMtimeMs: meta.mtimeMs }),
         sha256: sha256File(meta.absPath),
         hardlink,
       };
@@ -1756,8 +1778,11 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
         } else {
           const { hardlink } = hardlinkOrCopy(resolvedTarget, dstLink, targetStat.mode & 0o777);
           if (!hardlink) allRegularHardlinked = false;
+          const mirrorMtimeMs = hardlink ? targetStat.mtimeMs : fs.lstatSync(dstLink).mtimeMs;
           markerFiles[relPosix] = {
             size: targetStat.size,
+            mtimeMs: mirrorMtimeMs,
+            ...(hardlink ? {} : { libMtimeMs: targetStat.mtimeMs }),
             sha256: sha256File(resolvedTarget),
             hardlink,
           };
@@ -2074,9 +2099,23 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
   // Walk mirror directory without following symlinks
   const mirrorDirs = new Set();
-  const mirrorFiles = new Map(); // relPosix -> { absPath, size, dev, ino, sha256 }
+  const mirrorFiles = new Map(); // relPosix -> { absPath, size, mtimeMs, dev, ino, sha256, statMatchesMarker }
   const mirrorSymlinks = new Map(); // relPosix -> rawTarget
   let userModified = false;
+  // Refresh marker sha256/size/mtimeMs when a hard-linked file was edited in place through the
+  // library so a later rename-replace will still recognize those bytes as ours (not a user edit).
+  let markerNeedsRefresh = false;
+  const refreshedMarkerEntries = new Map();
+  const nowMs = Date.now();
+  // Avoid trusting mtime equality for files modified within the current clock tick window.
+  const RACY_MTIME_WINDOW_MS = 100;
+
+  function getLibSha(relPosix, lFile) {
+    if (lFile._sha256 === undefined) {
+      lFile._sha256 = sha256File(lFile.absPath);
+    }
+    return lFile._sha256;
+  }
 
   function walkMirror(curDir, relPrefix) {
     const dirents = fs.readdirSync(curDir, { withFileTypes: true });
@@ -2114,20 +2153,22 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
       }
 
       if (lst.isFile()) {
-        const mSha = sha256File(absPath);
-        mirrorFiles.set(relPosix, {
+        const rec = marker.files[relPosix];
+        const mEntry = {
           absPath,
           size: lst.size,
+          mtimeMs: lst.mtimeMs,
           dev: lst.dev,
           ino: lst.ino,
-          sha256: mSha,
-        });
-        const rec = marker.files[relPosix];
+          sha256: null,
+          statMatchesMarker: false,
+        };
+        mirrorFiles.set(relPosix, mEntry);
         if (!rec || rec.symlink !== undefined) {
           userModified = true;
           continue;
         }
-        const matchesRecordedHash = lst.size === rec.size && mSha === rec.sha256;
+
         const libFile = libTree ? libTree.files.get(relPosix) : null;
         const stillHardlinkedToLib =
           rec.hardlink === true &&
@@ -2135,21 +2176,63 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
           lst.ino !== 0 &&
           libFile.dev === lst.dev &&
           libFile.ino === lst.ino;
+
+        // Cheap fast-path: skip hashing when size and mtime still match the marker and the file
+        // is outside the coarse-mtime racy window.
+        const statMatchesMarker =
+          lst.size === rec.size &&
+          typeof rec.mtimeMs === 'number' &&
+          lst.mtimeMs === rec.mtimeMs &&
+          Math.abs(nowMs - lst.mtimeMs) >= RACY_MTIME_WINDOW_MS;
+        mEntry.statMatchesMarker = statMatchesMarker;
+
+        if (stillHardlinkedToLib) {
+          if (!statMatchesMarker) {
+            const mSha = sha256File(absPath);
+            mEntry.sha256 = mSha;
+            if (mSha !== rec.sha256 || lst.size !== rec.size || rec.mtimeMs !== lst.mtimeMs) {
+              markerNeedsRefresh = true;
+              refreshedMarkerEntries.set(relPosix, {
+                ...rec,
+                size: lst.size,
+                mtimeMs: lst.mtimeMs,
+                sha256: mSha,
+              });
+            }
+          }
+          continue;
+        }
+
+        if (statMatchesMarker) {
+          // Bytes still match what the marker recorded, so the mirror was not edited by the user.
+          continue;
+        }
+
+        const mSha = sha256File(absPath);
+        mEntry.sha256 = mSha;
+        const matchesRecordedHash = lst.size === rec.size && mSha === rec.sha256;
         // A hard-linked mirror file shares its content with the library file it was linked from.
         // If that library file was edited in place (editor save, `>>`, or a save through
         // .claude/skills/<name>) the mirror's bytes change too, so the hash in the marker goes
         // stale. That was harmless while the inode still matched the library, but as soon as the
-        // library copy was replaced (import/install --replace, trash restore --replace, the sync
-        // scripts) the inode no longer matched and the mirror looked "modified by user" forever:
-        // it could not be resynced, disabled or removed.
+        // library copy was replaced (import/install --replace, trash restore --replace, rename
+        // replace, or sync scripts) the inode no longer matched and the mirror looked "modified
+        // by user" forever: it could not be resynced, disabled or removed.
         //
         // If the file still has another hard link (nlink > 1), the same bytes live on somewhere
         // else (the old library copy now in .trash/, or another workspace's mirror), so replacing
-        // or deleting this mirror loses nothing. Only a hard link that is now the *last* copy of
-        // edited bytes is treated as a user edit and protected.
+        // or deleting this mirror loses nothing. Only a file whose bytes match neither the marker
+        // nor the current library and has no other hard links (nlink == 1) is protected as a user
+        // edit.
         const editedButStillShared =
           rec.hardlink === true && lst.ino !== 0 && typeof lst.nlink === 'number' && lst.nlink > 1;
-        if (!matchesRecordedHash && !stillHardlinkedToLib && !editedButStillShared) {
+        const matchesCurrentLib =
+          !matchesRecordedHash &&
+          !editedButStillShared &&
+          libFile != null &&
+          lst.size === libFile.size &&
+          mSha === getLibSha(relPosix, libFile);
+        if (!matchesRecordedHash && !editedButStillShared && !matchesCurrentLib) {
           userModified = true;
         }
         continue;
@@ -2161,6 +2244,23 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
   }
 
   walkMirror(linkPath, '');
+
+  // Best-effort refresh of stale marker hashes after observing in-place edits on hard-linked files.
+  // Never rewrite markers of user-modified mirrors; ignore I/O errors so read-only workspaces work.
+  if (!userModified && markerNeedsRefresh && refreshedMarkerEntries.size > 0) {
+    try {
+      const nextFiles = { ...marker.files };
+      for (const [relPosix, nextRec] of refreshedMarkerEntries.entries()) {
+        nextFiles[relPosix] = nextRec;
+      }
+      writeFileAtomic(
+        path.join(linkPath, MIRROR_MARKER_FILENAME),
+        JSON.stringify({ ...marker, files: nextFiles }, null, 2) + '\n'
+      );
+    } catch {
+      // ignore best-effort marker refresh failure
+    }
+  }
 
   if (userModified) {
     return {
@@ -2239,7 +2339,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
     }
   }
 
-  // Check file identity (same inode for hardlink; same sha256 for copy)
+  // Check file identity (same inode for hardlink; stat fast-path then sha256 for copy)
   if (!missingFiles && !outOfDate) {
     for (const [relPosix, lFile] of libTree.files.entries()) {
       const mFile = mirrorFiles.get(relPosix);
@@ -2250,14 +2350,33 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
       }
       if (rec.hardlink === true) {
         const sameInode = mFile.ino !== 0 && mFile.dev === lFile.dev && mFile.ino === lFile.ino;
-        if (!sameInode && (mFile.ino !== 0 || mFile.size !== lFile.size || mFile.sha256 !== sha256File(lFile.absPath))) {
+        if (!sameInode) {
+          if (mFile.ino !== 0 || mFile.size !== lFile.size) {
+            outOfDate = true;
+            break;
+          }
+          const mSha = mFile.sha256 !== null ? mFile.sha256 : sha256File(mFile.absPath);
+          if (mSha !== getLibSha(relPosix, lFile)) {
+            outOfDate = true;
+            break;
+          }
+        }
+      } else {
+        if (mFile.size !== lFile.size) {
           outOfDate = true;
           break;
         }
-      } else {
-        if (mFile.size !== lFile.size || mFile.sha256 !== sha256File(lFile.absPath)) {
-          outOfDate = true;
-          break;
+        const libStatUnchanged =
+          mFile.statMatchesMarker &&
+          typeof rec.libMtimeMs === 'number' &&
+          lFile.mtimeMs === rec.libMtimeMs &&
+          Math.abs(nowMs - lFile.mtimeMs) >= RACY_MTIME_WINDOW_MS;
+        if (!libStatUnchanged) {
+          const mSha = mFile.sha256 !== null ? mFile.sha256 : sha256File(mFile.absPath);
+          if (mSha !== getLibSha(relPosix, lFile)) {
+            outOfDate = true;
+            break;
+          }
         }
       }
     }
@@ -2307,6 +2426,22 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
     path: linkPath,
     target: expectedTarget,
   };
+}
+
+/**
+ * True when an inspection result represents an owned, unmodified mirror that is lagging behind
+ * the library (out-of-date files or missing newly-added files) and can be rebuilt safely.
+ */
+function isStaleMirrorInfo(info) {
+  return Boolean(
+    info &&
+      info.mode === 'mirror' &&
+      info.status === 'broken' &&
+      info.owned === true &&
+      !info.userModified &&
+      !info.legacySymlink &&
+      (info.detail === 'mirror out of date' || info.detail === 'mirror missing files')
+  );
 }
 
 /**
@@ -2529,9 +2664,15 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
   // 1. Ensure links/mirrors in the selected global dirs for every desired global skill
   for (const name of desiredNames) {
     const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, name));
-    for (const gTarget of globalTargetsFor(metaData, name)) {
+    const gTargets = globalTargetsFor(metaData, name);
+    // Inspect all global targets for this skill before rebuilding any mirror so nlink stays intact
+    // while each copy is judged.
+    const inspectedGlobal = gTargets.map((gTarget) => ({
+      gTarget,
+      info: inspectGlobalLink(homeDir, libraryRoot, gTarget, name),
+    }));
+    for (const { gTarget, info } of inspectedGlobal) {
       const targetDirAbs = path.join(homeDir, gTarget.relDir);
-      const info = inspectGlobalLink(homeDir, libraryRoot, gTarget, name);
 
       if (info.status === 'linked') {
         continue;
@@ -3443,18 +3584,29 @@ function cmdList({ workspace, library, home }) {
   const libSkills = readLibrarySkills(library);
   const sortedNames = Array.from(libSkills.keys()).sort(cmpAscii);
 
+  const staleMirrorSet = new Set();
+
   const skills = sortedNames.map((name) => {
     const meta = libSkills.get(name);
+    const agents = enabledMap[name] ? [...enabledMap[name]] : [];
+    const enabledDirs = new Set(dirsForAgents(agents));
     const links = {};
     for (const target of TARGETS) {
-      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name));
+      const info = inspectLink(workspace, library, target, name);
+      links[target.dir] = serializeLinkInfo(info);
+      if (enabledDirs.has(target.dir) && isStaleMirrorInfo(info)) {
+        staleMirrorSet.add(name);
+      }
     }
     const globalLinks = {};
     const coverage = globalTargetsFor(metaRes.data, name);
     for (const gTarget of coverage.length ? coverage : GLOBAL_TARGETS) {
-      globalLinks[gTarget.key] = serializeLinkInfo(inspectGlobalLink(home, library, gTarget, name));
+      const gInfo = inspectGlobalLink(home, library, gTarget, name);
+      globalLinks[gTarget.key] = serializeLinkInfo(gInfo);
+      if (coverage.length && isStaleMirrorInfo(gInfo)) {
+        staleMirrorSet.add(name);
+      }
     }
-    const agents = enabledMap[name] ? [...enabledMap[name]] : [];
     return {
       name: meta.name,
       displayName: meta.displayName,
@@ -3470,6 +3622,31 @@ function cmdList({ workspace, library, home }) {
       globalLinks,
     };
   });
+
+  // Also check other registered workspaces so the panel can auto-resync mirrors lagging elsewhere
+  // (read-only registry scan, cheap stat/inode mirror checks).
+  const reg = readWorkspaceRegistry(library, { pruneWrite: false });
+  if (reg.ok) {
+    for (const ws of reg.workspaces) {
+      if (pathsEqual(ws, workspace)) continue;
+      const otherRec = readRecord(ws);
+      if (!otherRec.ok) continue;
+      for (const [name, wsAgents] of Object.entries(otherRec.record.enabled)) {
+        if (!libSkills.has(name) || staleMirrorSet.has(name)) continue;
+        for (const dir of dirsForAgents(wsAgents)) {
+          const target = getTargetByDir(dir);
+          if (!target || target.mode !== 'mirror') continue;
+          const info = inspectLink(ws, library, target, name);
+          if (isStaleMirrorInfo(info)) {
+            staleMirrorSet.add(name);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const staleMirrors = Array.from(staleMirrorSet).sort(cmpAscii);
 
   const missingFromLibrary = Object.keys(enabledMap)
     .filter((name) => !libSkills.has(name))
@@ -3506,6 +3683,7 @@ function cmdList({ workspace, library, home }) {
       },
       skills,
       missingFromLibrary,
+      staleMirrors,
       canDiscover: true,
       trashCount: countTrashEntries(library),
       errors: [],
@@ -3676,9 +3854,15 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
     const links = {};
     let skillHadError = false;
 
+    // Pre-inspect existing targets before mutating any mirror so rebuilding/removing one target
+    // cannot drop a shared hard-link's nlink to 1 before another target in this workspace is judged.
+    // Targets that were initially missing are re-inspected in-loop in case an alias folder becomes live.
+    const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
+
     for (const target of TARGETS) {
       const targetDirAbs = path.join(workspace, target.dir);
-      const info = inspectLink(workspace, library, target, name);
+      const cachedInfo = preInspected.get(target.dir);
+      const info = cachedInfo && cachedInfo.status !== 'missing' ? cachedInfo : inspectLink(workspace, library, target, name);
 
       // Aliased folder: everything happens in its primary folder (findTargetDirAlias).
       if (info.alias) {
@@ -3909,8 +4093,12 @@ function cmdDisable({ workspace, library, names }) {
     const links = {};
     let skillHadError = false;
 
+    // Pre-inspect all target folders before removing any mirror so removing one target cannot drop
+    // a shared hard-link's nlink to 1 before another target in this workspace is judged.
+    const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
+
     for (const target of TARGETS) {
-      const info = inspectLink(workspace, library, target, name);
+      const info = preInspected.get(target.dir);
 
       // Aliased folder: its entry is removed through the primary folder (findTargetDirAlias).
       if (info.alias) {
@@ -4774,24 +4962,7 @@ function cmdInstallScan({ workspace, library, url }) {
 
 /** After a skill is replaced, rebuild its copies (mirrors) wherever it is enabled. */
 function resyncReplacedSkill(library, home, name) {
-  const errors = [];
-  const reg = readWorkspaceRegistry(library);
-  if (reg.ok) {
-    for (const ws of reg.workspaces) {
-      const rec = readRecord(ws);
-      const agents = rec.ok ? rec.record.enabled[name] : null;
-      if (!Array.isArray(agents) || agents.length === 0) continue;
-      const res = cmdEnable({ workspace: ws, library, names: [name], agents: agents.join(',') });
-      errors.push(...(res.payload.errors || []));
-    }
-  } else {
-    errors.push(reg.error);
-  }
-  const meta = readLibraryMeta(library);
-  if (meta.ok && globalTargetsFor(meta.data, name).length) {
-    errors.push(...syncGlobalSkills(library, home, meta.data).errors);
-  }
-  return errors;
+  return resyncSkillMirrors(library, home, name).errors;
 }
 
 function recordInstallSource(library, installedNames, source, at) {
@@ -5291,7 +5462,53 @@ function cmdDoctor({ workspace, library, home, fix }) {
   let globalSyncResult = null;
 
   if (fix) {
-    // Run global sync first (also cleans now-global skills from registered workspaces + current workspace if recorded)
+    // First refresh stale mirrors across ALL registered workspaces and global targets in two phases
+    // (inspect all before rebuilding any) so rebuilding one workspace never drops nlink to 1 and
+    // causes another workspace's mirror to look user-modified.
+    const libSkills = readLibrarySkills(library);
+    const reg = readWorkspaceRegistry(library);
+    const regWorkspaces = reg.ok ? reg.workspaces : [];
+    const extraWorkspaces = rec.exists ? [workspace] : [];
+    const staleNames = findStaleMirrorSkills({
+      library,
+      home,
+      libSkills,
+      metaData: metaRes.data,
+      extraWorkspaces,
+      workspaces: regWorkspaces,
+    });
+    for (const staleName of staleNames) {
+      const resynced = resyncSkillMirrors(library, home, staleName, {
+        extraWorkspaces,
+        onlyStale: true,
+        metaData: metaRes.data,
+        workspaces: regWorkspaces,
+      });
+      for (const item of resynced.rebuilt) {
+        const entry = {
+          action: 'recreated_link',
+          name: staleName,
+          target: item.target,
+          mode: item.mode,
+          ...(item.hardlinked !== undefined ? { hardlinked: item.hardlinked } : {}),
+          path: item.path,
+        };
+        if (item.scope === 'global') {
+          entry.scope = 'global';
+        } else if (item.workspace && !pathsEqual(item.workspace, workspace)) {
+          entry.scope = 'workspace';
+          entry.workspace = item.workspace;
+        }
+        fixed.push(entry);
+      }
+      for (const err of resynced.errors) {
+        if (err.code !== 'LINK_CONFLICT') {
+          runtimeErrors.push(err);
+        }
+      }
+    }
+
+    // Run global sync next (also cleans now-global skills from registered workspaces + current workspace if recorded)
     globalSyncResult = syncGlobalSkills(library, home, metaRes.data, {
       extraWorkspaces: rec.exists ? [workspace] : [],
     });
@@ -6776,34 +6993,368 @@ function cmdTrash({ workspace, library, home, args, replace }) {
 // Resync command (rebuild mirror copies after external library sync)
 // ---------------------------------------------------------------------------
 
-function cmdResync({ workspace, library, home, names }) {
-  const libSkills = readLibrarySkills(library);
-  const targets = names && names.length > 0 ? [...new Set(names)] : Array.from(libSkills.keys()).sort(cmpAscii);
-  const invalid = targets.filter((n) => !isValidSkillName(n));
-  if (invalid.length > 0) {
-    return {
-      exitCode: EXIT_CODES.USAGE,
-      payload: {
-        ok: false,
-        command: 'resync',
-        workspace,
-        library,
-        synced: [],
-        errors: invalid.map((n) => makeError('INVALID_NAME', `Invalid skill name "${n}"`, { name: n })),
-      },
-    };
+function collectUniqueWorkspaces(baseWorkspaces, extraWorkspaces) {
+  const result = [];
+  for (const ws of [...(baseWorkspaces || []), ...(extraWorkspaces || [])]) {
+    if (!ws) continue;
+    const canon = canonicalPath(ws);
+    if (result.some((existing) => pathsEqual(existing, canon))) continue;
+    try {
+      if (fs.statSync(canon).isDirectory()) result.push(canon);
+    } catch {
+      // skip missing/inaccessible workspace
+    }
+  }
+  return result;
+}
+
+/**
+ * Rebuild mirrors (and optionally missing/broken symlinks) for a single library skill across all
+ * registered workspaces and active global targets.
+ *
+ * Two-phase by design: every location is inspected BEFORE any mirror is rebuilt. When a hard-linked
+ * file was edited in place and later rename-replaced in the library, all copies still share the old
+ * inode (nlink > 1). Inspecting and rebuilding one workspace at a time would drop nlink to 1 on the
+ * last workspace mid-loop, causing it to be misclassified as "mirror modified by user".
+ */
+function resyncSkillMirrors(
+  library,
+  home,
+  name,
+  { extraWorkspaces = [], onlyStale = false, metaData = null, workspaces = null } = {}
+) {
+  const errors = [];
+  const rebuilt = [];
+
+  let resolvedWorkspaces = workspaces;
+  if (!resolvedWorkspaces) {
+    const reg = readWorkspaceRegistry(library);
+    if (reg.ok) {
+      resolvedWorkspaces = reg.workspaces;
+    } else {
+      errors.push(reg.error);
+      resolvedWorkspaces = [];
+    }
+  }
+  const allWorkspaces = collectUniqueWorkspaces(resolvedWorkspaces, extraWorkspaces);
+
+  let resolvedMeta = metaData;
+  if (!resolvedMeta) {
+    const metaRes = readLibraryMeta(library);
+    if (metaRes.ok) {
+      resolvedMeta = metaRes.data;
+    } else {
+      errors.push(metaRes.error);
+      resolvedMeta = { version: 1, globalCategories: [], skills: {} };
+    }
   }
 
-  const synced = [];
+  // Phase 1: inspect every workspace and global target before mutating any mirror.
+  const plan = [];
+
+  for (const ws of allWorkspaces) {
+    const rec = readRecord(ws);
+    if (!rec.ok) {
+      errors.push(rec.error);
+      continue;
+    }
+    const agents = rec.record.enabled[name];
+    if (!Array.isArray(agents) || agents.length === 0) continue;
+
+    for (const dir of dirsForAgents(agents)) {
+      const target = getTargetByDir(dir);
+      if (!target) continue;
+      if (onlyStale && target.mode !== 'mirror') continue;
+
+      const info = inspectLink(ws, library, target, name);
+      if (info.alias || info.status === 'linked') continue;
+
+      if (onlyStale) {
+        if (isStaleMirrorInfo(info)) {
+          plan.push({
+            scope: 'workspace',
+            workspace: ws,
+            target,
+            mode: 'mirror',
+            targetDirAbs: path.join(ws, target.dir),
+            path: info.path,
+            wasMissing: false,
+            info,
+          });
+        } else if (info.status === 'conflict') {
+          errors.push(
+            makeError(
+              'LINK_CONFLICT',
+              `Conflict at ${info.path} (${info.detail || info.status}); left untouched`,
+              { name, path: info.path }
+            )
+          );
+        }
+        continue;
+      }
+
+      if (target.mode === 'mirror') {
+        if (info.status === 'missing' || (info.status === 'broken' && info.owned && !info.userModified)) {
+          plan.push({
+            scope: 'workspace',
+            workspace: ws,
+            target,
+            mode: 'mirror',
+            targetDirAbs: path.join(ws, target.dir),
+            path: info.path,
+            wasMissing: info.status === 'missing',
+            info,
+          });
+        } else {
+          errors.push(
+            makeError(
+              'LINK_CONFLICT',
+              `Conflict at ${info.path} (${info.detail || info.status}); left untouched`,
+              { name, path: info.path }
+            )
+          );
+        }
+      } else {
+        if (info.status === 'missing' || (info.status === 'broken' && info.owned)) {
+          plan.push({
+            scope: 'workspace',
+            workspace: ws,
+            target,
+            mode: 'symlink',
+            targetDirAbs: path.join(ws, target.dir),
+            path: info.path,
+            wasMissing: info.status === 'missing',
+            info,
+          });
+        } else {
+          errors.push(
+            makeError(
+              'LINK_CONFLICT',
+              `Conflict at ${info.path} (${info.detail || info.status}); left untouched`,
+              { name, path: info.path }
+            )
+          );
+        }
+      }
+    }
+  }
+
+  for (const gTarget of globalTargetsFor(resolvedMeta, name)) {
+    if (onlyStale && gTarget.mode !== 'mirror') continue;
+
+    const info = inspectGlobalLink(home, library, gTarget, name);
+    if (info.status === 'linked') continue;
+
+    if (onlyStale) {
+      if (isStaleMirrorInfo(info)) {
+        plan.push({
+          scope: 'global',
+          gTarget,
+          mode: 'mirror',
+          targetDirAbs: path.join(home, gTarget.relDir),
+          path: info.path,
+          wasMissing: false,
+          info,
+        });
+      } else if (info.status === 'conflict') {
+        errors.push(
+          makeError(
+            'LINK_CONFLICT',
+            `Global conflict for "${name}" at ${info.path} (${info.detail || info.status}); left untouched`,
+            { name, path: info.path }
+          )
+        );
+      }
+      continue;
+    }
+
+    if (info.status === 'missing' || (info.status === 'broken' && info.owned && !info.userModified)) {
+      plan.push({
+        scope: 'global',
+        gTarget,
+        mode: gTarget.mode,
+        targetDirAbs: path.join(home, gTarget.relDir),
+        path: info.path,
+        wasMissing: info.status === 'missing',
+        info,
+      });
+    } else {
+      errors.push(
+        makeError(
+          'LINK_CONFLICT',
+          `Global conflict for "${name}" at ${info.path} (${info.detail || info.status}); left untouched`,
+          { name, path: info.path }
+        )
+      );
+    }
+  }
+
+  // Phase 2: execute all approved rebuilds after every location has been judged.
+  const expectedTarget = canonicalPath(getExpectedSkillDir(library, name));
+  const workspacesToExclude = new Set();
+
+  for (const item of plan) {
+    try {
+      if (item.mode === 'mirror') {
+        const synced = buildAndInstallMirror(item.targetDirAbs, name, expectedTarget);
+        rebuilt.push({
+          scope: item.scope,
+          ...(item.workspace ? { workspace: item.workspace } : {}),
+          target: item.scope === 'global' ? item.gTarget.key : item.target.dir,
+          mode: 'mirror',
+          hardlinked: synced.hardlinked,
+          path: synced.path,
+        });
+      } else {
+        if (item.info.status === 'broken') {
+          unlinkSyncSafe(item.path);
+        }
+        fs.mkdirSync(item.targetDirAbs, { recursive: true });
+        fs.symlinkSync(expectedTarget, item.path, 'dir');
+        rebuilt.push({
+          scope: item.scope,
+          ...(item.workspace ? { workspace: item.workspace } : {}),
+          target: item.scope === 'global' ? item.gTarget.key : item.target.dir,
+          mode: 'symlink',
+          path: item.path,
+        });
+      }
+      if (item.scope === 'workspace' && item.wasMissing) {
+        workspacesToExclude.add(item.workspace);
+      }
+    } catch (err) {
+      errors.push(
+        makeError(
+          'IO_ERROR',
+          `Failed to sync ${item.mode} for "${name}" at ${item.path}: ${err.message}`,
+          { name, path: item.path }
+        )
+      );
+    }
+  }
+
+  for (const ws of workspacesToExclude) {
+    try {
+      updateGitExclude(ws, library);
+    } catch {
+      // best-effort git exclude refresh
+    }
+  }
+
+  return { rebuilt, errors };
+}
+
+/**
+ * Find library skills that have at least one stale mirror across registered workspaces,
+ * optional extra workspaces, or active global targets.
+ */
+function findStaleMirrorSkills({
+  library,
+  home,
+  libSkills,
+  metaData,
+  extraWorkspaces = [],
+  workspaces = null,
+}) {
+  const stale = new Set();
+
+  let resolvedWorkspaces = workspaces;
+  if (!resolvedWorkspaces) {
+    const reg = readWorkspaceRegistry(library, { pruneWrite: false });
+    resolvedWorkspaces = reg.ok ? reg.workspaces : [];
+  }
+  const allWorkspaces = collectUniqueWorkspaces(resolvedWorkspaces, extraWorkspaces);
+
+  for (const ws of allWorkspaces) {
+    const rec = readRecord(ws);
+    if (!rec.ok) continue;
+    for (const [name, agents] of Object.entries(rec.record.enabled)) {
+      if (!libSkills.has(name) || stale.has(name)) continue;
+      for (const dir of dirsForAgents(agents)) {
+        const target = getTargetByDir(dir);
+        if (!target || target.mode !== 'mirror') continue;
+        const info = inspectLink(ws, library, target, name);
+        if (isStaleMirrorInfo(info)) {
+          stale.add(name);
+          break;
+        }
+      }
+    }
+  }
+
+  for (const name of libSkills.keys()) {
+    if (stale.has(name)) continue;
+    for (const gTarget of globalTargetsFor(metaData, name)) {
+      if (gTarget.mode !== 'mirror') continue;
+      const gInfo = inspectGlobalLink(home, library, gTarget, name);
+      if (isStaleMirrorInfo(gInfo)) {
+        stale.add(name);
+        break;
+      }
+    }
+  }
+
+  return Array.from(stale).sort(cmpAscii);
+}
+
+function cmdResync({ workspace, library, home, names, stale = false }) {
+  const libSkills = readLibrarySkills(library);
+  const explicitNames = names && names.length > 0 ? [...new Set(names)] : null;
+  if (explicitNames) {
+    const invalid = explicitNames.filter((n) => !isValidSkillName(n));
+    if (invalid.length > 0) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          command: 'resync',
+          workspace,
+          library,
+          ...(stale ? { stale: true } : {}),
+          synced: [],
+          errors: invalid.map((n) => makeError('INVALID_NAME', `Invalid skill name "${n}"`, { name: n })),
+        },
+      };
+    }
+  }
+
+  const extraWorkspaces = [];
+  if (workspace) {
+    const wsRec = readRecord(workspace);
+    if (wsRec.ok && wsRec.exists) extraWorkspaces.push(workspace);
+  }
+
+  const reg = readWorkspaceRegistry(library);
   const errors = [];
+  const workspaces = reg.ok ? reg.workspaces : [];
+  if (!reg.ok) errors.push(reg.error);
+
+  const metaRes = readLibraryMeta(library);
+  const metaData = metaRes.ok ? metaRes.data : { version: 1, globalCategories: [], skills: {} };
+  if (!metaRes.ok) errors.push(metaRes.error);
+
+  const targets = explicitNames
+    ? explicitNames
+    : stale
+      ? findStaleMirrorSkills({ library, home, libSkills, metaData, extraWorkspaces, workspaces })
+      : Array.from(libSkills.keys()).sort(cmpAscii);
+
+  const synced = [];
   for (const name of targets) {
     if (!libSkills.has(name)) {
       errors.push(makeError('SKILL_NOT_FOUND', `Skill "${name}" not found in library`, { name }));
       continue;
     }
-    const errs = resyncReplacedSkill(library, home, name);
-    errors.push(...errs);
-    synced.push(name);
+    const res = resyncSkillMirrors(library, home, name, {
+      extraWorkspaces,
+      onlyStale: stale,
+      metaData,
+      workspaces,
+    });
+    errors.push(...res.errors);
+    if (!stale || res.rebuilt.length > 0) {
+      synced.push(name);
+    }
   }
 
   const exitCode = chooseExitCode(errors);
@@ -6814,6 +7365,7 @@ function cmdResync({ workspace, library, home, names }) {
       command: 'resync',
       workspace,
       library,
+      ...(stale ? { stale: true } : {}),
       synced,
       errors,
     },
@@ -6839,6 +7391,7 @@ function parseArgs(argv) {
     replace: false,
     fix: false,
     dryRun: false,
+    stale: false,
     help: false,
     version: false,
     parseErrors: [],
@@ -6884,6 +7437,10 @@ function parseArgs(argv) {
     }
     if (arg === '--dry-run') {
       opts.dryRun = true;
+      continue;
+    }
+    if (arg === '--stale') {
+      opts.stale = true;
       continue;
     }
 
@@ -6986,7 +7543,7 @@ function formatUsageText() {
     '  trash restore [--replace] <id>                Restore a skill (and its tags) from the recycle bin',
     '  trash delete <id>                             Permanently delete a skill from the recycle bin',
     '  trash empty                                   Permanently delete all skills from the recycle bin',
-    '  resync [name...]                              Rebuild mirrors in registered workspaces & global dirs',
+    '  resync [--stale] [name...]                    Rebuild mirrors in registered workspaces & global dirs',
     '',
     'Global options:',
     '  --workspace <path>                            Target workspace directory (default: cwd)',
@@ -7372,6 +7929,17 @@ export function runCli(argv) {
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
+  if (opts.command !== 'resync' && opts.stale) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--stale is only valid with the resync command')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
   if ((opts.command === 'list' || opts.command === 'doctor') && opts.positionals.length > 0) {
     const payload = {
       ok: false,
@@ -7490,6 +8058,7 @@ export function runCli(argv) {
         library,
         home,
         names: opts.positionals,
+        stale: opts.stale,
       });
     }
   } catch (err) {

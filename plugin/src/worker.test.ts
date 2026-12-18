@@ -814,3 +814,23 @@ test('local discovery and selected imports use the focused host and quote select
   assert.equal(stale.error?.code, 'WORKSPACE_CHANGED')
   assert.equal(fake.commands.length, 2)
 })
+
+test('skills.resync passes --stale, optional names, and workspaceId guard', async () => {
+  const { worker, fake } = await start(answers({ ok: true, command: 'resync', stale: true, synced: ['alpha'], errors: [] }))
+  const res1 = await worker.request('skills.resync', { stale: true, workspaceId: ID })
+  assert.equal(res1.ok, true)
+  assert.match(fake.commands[0], / resync --stale --workspace /)
+
+  const res2 = await worker.request('skills.resync', { names: ['alpha'], workspaceId: ID })
+  assert.equal(res2.ok, true)
+  assert.match(fake.commands[1], / resync --workspace /)
+  assert.doesNotMatch(fake.commands[1], /--stale/)
+  assert.match(fake.commands[1], / -- 'alpha'; printf /)
+
+  const bad = await worker.request('skills.resync', { names: ['../escape'], workspaceId: ID })
+  assert.equal(bad.error?.code, 'invalid_name')
+
+  const changed = await worker.request('skills.resync', { stale: true, workspaceId: 'other' })
+  assert.equal(changed.error?.code, 'WORKSPACE_CHANGED')
+  assert.equal(fake.commands.length, 2)
+})

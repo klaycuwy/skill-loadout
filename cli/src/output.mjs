@@ -44,7 +44,7 @@ export function formatUsageText() {
     '  trash restore [--replace] <id>                Restore a skill (and its tags) from the recycle bin',
     '  trash delete <id>                             Permanently delete a skill from the recycle bin',
     '  trash empty                                   Permanently delete all skills from the recycle bin',
-    '  resync [name...]                              Rebuild mirrors in registered workspaces & global dirs',
+    '  resync [--stale] [name...]                    Rebuild mirrors in registered workspaces & global dirs',
     '',
     'Global options:',
     '  --workspace <path>                            Target workspace directory (default: cwd)',

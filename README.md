@@ -108,6 +108,7 @@ Also included: a **recycle bin** (deleted or replaced skills can be restored wit
 | `.codebuddy/skills` | CodeBuddy | symlink |
 
 On a local Windows workspace every folder uses mirror mode, so no admin rights or Developer Mode are needed.
+When a skill in the library is updated, refreshing the panel automatically syncs its mirror copies across all registered workspaces and global directories; copies you edited manually are never overwritten.
 Skill Loadout never overwrites or deletes a folder it did not create.
 
 ## Quick start

@@ -6,7 +6,7 @@ import {
   globalTargetsFor,
   installedAgents,
 } from '../constants.mjs';
-import { cmpAscii } from '../fs-utils.mjs';
+import { cmpAscii, dirsForAgents, pathsEqual } from '../fs-utils.mjs';
 import {
   countRegularFiles,
   countTrashEntries,
@@ -17,8 +17,8 @@ import {
   readLibrarySkills,
 } from '../library.mjs';
 import { readRecord } from '../record.mjs';
-import { registerWorkspace } from '../registry.mjs';
-import { inspectGlobalLink, inspectLink } from '../links.mjs';
+import { getTargetByDir, readWorkspaceRegistry, registerWorkspace } from '../registry.mjs';
+import { inspectGlobalLink, inspectLink, isStaleMirrorInfo } from '../links.mjs';
 import { serializeLinkInfo } from '../global-sync.mjs';
 
 export function cmdList({ workspace, library, home }) {
@@ -75,18 +75,29 @@ export function cmdList({ workspace, library, home }) {
   const libSkills = readLibrarySkills(library);
   const sortedNames = Array.from(libSkills.keys()).sort(cmpAscii);
 
+  const staleMirrorSet = new Set();
+
   const skills = sortedNames.map((name) => {
     const meta = libSkills.get(name);
+    const agents = enabledMap[name] ? [...enabledMap[name]] : [];
+    const enabledDirs = new Set(dirsForAgents(agents));
     const links = {};
     for (const target of TARGETS) {
-      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name));
+      const info = inspectLink(workspace, library, target, name);
+      links[target.dir] = serializeLinkInfo(info);
+      if (enabledDirs.has(target.dir) && isStaleMirrorInfo(info)) {
+        staleMirrorSet.add(name);
+      }
     }
     const globalLinks = {};
     const coverage = globalTargetsFor(metaRes.data, name);
     for (const gTarget of coverage.length ? coverage : GLOBAL_TARGETS) {
-      globalLinks[gTarget.key] = serializeLinkInfo(inspectGlobalLink(home, library, gTarget, name));
+      const gInfo = inspectGlobalLink(home, library, gTarget, name);
+      globalLinks[gTarget.key] = serializeLinkInfo(gInfo);
+      if (coverage.length && isStaleMirrorInfo(gInfo)) {
+        staleMirrorSet.add(name);
+      }
     }
-    const agents = enabledMap[name] ? [...enabledMap[name]] : [];
     return {
       name: meta.name,
       displayName: meta.displayName,
@@ -102,6 +113,31 @@ export function cmdList({ workspace, library, home }) {
       globalLinks,
     };
   });
+
+  // Also check other registered workspaces so the panel can auto-resync mirrors lagging elsewhere
+  // (read-only registry scan, cheap stat/inode mirror checks).
+  const reg = readWorkspaceRegistry(library, { pruneWrite: false });
+  if (reg.ok) {
+    for (const ws of reg.workspaces) {
+      if (pathsEqual(ws, workspace)) continue;
+      const otherRec = readRecord(ws);
+      if (!otherRec.ok) continue;
+      for (const [name, wsAgents] of Object.entries(otherRec.record.enabled)) {
+        if (!libSkills.has(name) || staleMirrorSet.has(name)) continue;
+        for (const dir of dirsForAgents(wsAgents)) {
+          const target = getTargetByDir(dir);
+          if (!target || target.mode !== 'mirror') continue;
+          const info = inspectLink(ws, library, target, name);
+          if (isStaleMirrorInfo(info)) {
+            staleMirrorSet.add(name);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const staleMirrors = Array.from(staleMirrorSet).sort(cmpAscii);
 
   const missingFromLibrary = Object.keys(enabledMap)
     .filter((name) => !libSkills.has(name))
@@ -138,6 +174,7 @@ export function cmdList({ workspace, library, home }) {
       },
       skills,
       missingFromLibrary,
+      staleMirrors,
       canDiscover: true,
       trashCount: countTrashEntries(library),
       errors: [],

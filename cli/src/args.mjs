@@ -20,6 +20,7 @@ export function parseArgs(argv) {
     replace: false,
     fix: false,
     dryRun: false,
+    stale: false,
     help: false,
     version: false,
     parseErrors: [],
@@ -65,6 +66,10 @@ export function parseArgs(argv) {
     }
     if (arg === '--dry-run') {
       opts.dryRun = true;
+      continue;
+    }
+    if (arg === '--stale') {
+      opts.stale = true;
       continue;
     }
 

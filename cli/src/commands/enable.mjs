@@ -150,9 +150,15 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
     const links = {};
     let skillHadError = false;
 
+    // Pre-inspect existing targets before mutating any mirror so rebuilding/removing one target
+    // cannot drop a shared hard-link's nlink to 1 before another target in this workspace is judged.
+    // Targets that were initially missing are re-inspected in-loop in case an alias folder becomes live.
+    const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
+
     for (const target of TARGETS) {
       const targetDirAbs = path.join(workspace, target.dir);
-      const info = inspectLink(workspace, library, target, name);
+      const cachedInfo = preInspected.get(target.dir);
+      const info = cachedInfo && cachedInfo.status !== 'missing' ? cachedInfo : inspectLink(workspace, library, target, name);
 
       // Aliased folder: everything happens in its primary folder (findTargetDirAlias).
       if (info.alias) {
@@ -383,8 +389,12 @@ export function cmdDisable({ workspace, library, names }) {
     const links = {};
     let skillHadError = false;
 
+    // Pre-inspect all target folders before removing any mirror so removing one target cannot drop
+    // a shared hard-link's nlink to 1 before another target in this workspace is judged.
+    const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
+
     for (const target of TARGETS) {
-      const info = inspectLink(workspace, library, target, name);
+      const info = preInspected.get(target.dir);
 
       // Aliased folder: its entry is removed through the primary folder (findTargetDirAlias).
       if (info.alias) {

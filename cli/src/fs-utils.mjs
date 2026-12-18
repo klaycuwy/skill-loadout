@@ -157,18 +157,27 @@ export function pathsEqual(a, b, platform = process.platform) {
  * so `withCanonicalCache` remembers the answers for the duration of one such command.
  */
 let canonicalCache = null;
+let libTreeCache = null;
 
 export function withCanonicalCache(fn) {
   const outer = canonicalCache;
   const outerDirs = dirNamesCache;
+  const outerTrees = libTreeCache;
   canonicalCache = outer || new Map();
   dirNamesCache = outerDirs || new Map();
+  libTreeCache = outerTrees || new Map();
   try {
     return fn();
   } finally {
     canonicalCache = outer;
     dirNamesCache = outerDirs;
+    libTreeCache = outerTrees;
   }
+}
+
+/** Per-command library tree cache active only inside `withCanonicalCache` (read-only commands). */
+export function getLibTreeCache() {
+  return libTreeCache;
 }
 
 export function canonicalPath(inputPath) {

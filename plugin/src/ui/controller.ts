@@ -14,6 +14,7 @@ import {
   type PluginActionResponse,
   type PluginInfo,
   type RemoveResult,
+  type ResyncResult,
   type SkillsResponse,
   type TargetInfo,
   type ToggleResult,
@@ -434,6 +435,73 @@ export class PanelController {
         list: null,
         error: response.error ?? null
       })
+    }
+
+    // Older host CLIs omit `staleMirrors`. When the CLI reports stale mirrors, silently resync
+    // them across all registered workspaces and global directories once, then reload the list.
+    const staleMirrors = response.result?.staleMirrors
+    if (Array.isArray(staleMirrors) && staleMirrors.length > 0) {
+      let resync: SkillsResponse<ResyncResult>
+      try {
+        resync = (await this.bridge.plugin.request(
+          'skills.resync',
+          { stale: true, ...this.workspaceGuard() },
+          { signal, timeoutMs: 60_000 }
+        )) as SkillsResponse<ResyncResult>
+      } catch (err) {
+        resync = failure<ResyncResult>(err)
+      }
+      if (signal.aborted || this.signal.aborted || this.disposed) return
+
+      // Refresh the list once after resync (never re-triggering auto-resync in this cycle).
+      let refreshed: SkillsResponse<ListResult>
+      try {
+        refreshed = (await this.bridge.plugin.request('skills.list', undefined, {
+          signal,
+          timeoutMs: 60_000
+        })) as SkillsResponse<ListResult>
+      } catch (err) {
+        refreshed = failure<ListResult>(err)
+      }
+      if (signal.aborted || this.signal.aborted || this.disposed) return
+
+      const refreshedTarget = refreshed.target !== undefined ? refreshed.target : nextTarget
+      this.listWorkspaceId = refreshedTarget?.workspaceId ?? null
+
+      // Surface per-skill resync failures (e.g. protected copies in another workspace or I/O
+      // errors) on the matching skill card using the existing card notice slot.
+      const resyncNotices: Record<string, string> = { ...this.state.skillNotices }
+      for (const err of resync.result?.errors ?? []) {
+        if (err.name && err.message) {
+          resyncNotices[err.name] = err.message
+        }
+      }
+
+      if (refreshed.result) {
+        this.rememberList(refreshedTarget?.workspaceId, refreshed.result)
+        const topError = refreshed.ok
+          ? !resync.ok &&
+            resync.error &&
+            resync.error.code !== 'LINK_CONFLICT' &&
+            resync.error.code !== 'WORKSPACE_CHANGED' &&
+            !(resync.result?.errors?.some((e) => Boolean(e.name)))
+            ? resync.error
+            : null
+          : (refreshed.error ?? null)
+        this.patchState({
+          target: refreshedTarget,
+          list: refreshed.result,
+          skillNotices: resyncNotices,
+          error: topError
+        })
+        response = refreshed
+      } else {
+        this.patchState({
+          target: refreshedTarget,
+          skillNotices: resyncNotices,
+          error: refreshed.error ?? resync.error ?? null
+        })
+      }
     }
 
     // Older host CLIs have no discovery command. Keep their list usable.
