@@ -1,5 +1,5 @@
-// The mascot cast of the promo video: pixel-art fan versions of the DeepSeek whale, GPT, Claude (Clawd)
-// and Gemini, one for each agent the plugin serves (Codex = GPT, Antigravity = Gemini, CodeBuddy = DeepSeek).
+// The mascot cast of the promo video, one per agent the plugin serves: pixel-art fan versions of Claude
+// (Clawd), GPT (Codex) and Gemini (Antigravity), plus an original headphone buddy for CodeBuddy.
 // They never talk: everything is told with jumps, squashes, eye expressions and small pixel emotes.
 //
 // Exports static CSS and HTML for the stage, the per-frame runtime injected into the page (pure function
@@ -9,7 +9,7 @@ const CELL = 7 // stage pixels per sprite pixel
 
 // ---- Sprites ----------------------------------------------------------------------------------------
 // Each grid row is a string; every character is looked up in `legend` → [colour, group]. Groups are
-// animated separately (legs walk, arms wave, tails wag, the whale's spout puffs). Eyes are not in the
+// animated separately (legs walk, arms wave, tails wag, CodeBuddy's ear cups pump). Eyes are not in the
 // grid: they are drawn per frame from `eyes` boxes, so they can blink and change expression.
 // `natural` is the way the drawing faces (-1 left, 1 right); the runtime mirrors it when needed.
 const SPRITES = {
@@ -78,32 +78,28 @@ const SPRITES = {
     eyes: [[1, 5, 2, 1], [8, 5, 2, 1]],
     eyeColor: '#141413'
   },
-  deepseek: {
-    natural: -1,
+  // CodeBuddy: an original character (no official mascot exists). Same template as the others,
+  // in the blue-violet of the CodeBuddy logo, wearing headphones with teal ear cups ("Buddy").
+  codebuddy: {
+    natural: 1,
     rows: [
-      '......t....t.......',
-      '.....t.s..s.t......',
-      '.......st.ts.......',
-      '........ss.........',
-      '........ts.........',
-      '........ss......X..',
-      '................XXX',
-      '................XXX',
-      '....dddddddddd.XXX.',
-      '.ddbbbbbbbbbbbbdd..',
-      '..dbbbbbbbbbbbbdd..',
-      '..bbbbbbbbbbbbbb...',
-      '..bbwwwwwwwwwwbb...',
-      '...bwwwwwwwwwwb....',
-      '....pppppppppp.....'
+      '...hhhhhhhhhh...',
+      '..h..........h..',
+      '..pppppppppppp..',
+      '..pppppppppppp..',
+      'CCppppppppppppCC',
+      'CCppppppppppppCC',
+      'CCppppppppppppCC',
+      '..pppppppppppp..',
+      '..pppppppppppp..',
+      '..pppppppppppp..',
+      '...A.B....A.B...',
+      '...A.B....A.B...'
     ],
     legend: {
-      b: ['#4e6fff', 'body'], d: ['#3450cf', 'body'], w: ['#e5f0ff', 'body'], p: ['#a8cbff', 'body'],
-      s: ['#3d8bff', 'spout'], t: ['#5b8fb9', 'spout'], X: ['#4e6fff', 'tail']
+      p: ['#6C4DFF', 'body'], h: ['#3b3b46', 'body'], C: ['#32E6B9', 'cups'], A: ['#6C4DFF', 'legsA'], B: ['#6C4DFF', 'legsB']
     },
-    // The whale's resting eyes are little "^" carets (as in the drawing), so "normal" looks happy.
-    eyes: [[4, 8, 3, 2], [11, 8, 3, 2]],
-    caretEyes: true,
+    eyes: [[4, 5, 2, 1], [10, 5, 2, 1]],
     eyeColor: '#141413'
   }
 }
@@ -113,7 +109,7 @@ const ORIGIN = {
   clawd: { armL: '100% 100%', armR: '0% 100%' },
   gpt: { armL: '100% 50%', armR: '0% 50%', tail: '0% 100%' },
   gemini: { tail: '0% 100%' },
-  deepseek: { tail: '0% 100%', spout: '50% 100%' }
+  codebuddy: { cups: '50% 50%' }
 }
 
 // ---- Emotes: tiny pixel signs that pop up above a head ------------------------------------------------
@@ -134,7 +130,7 @@ const EMOTE_CELL = 6
 // hops: travel jumps [start, end, height]; jumps: jumps on the spot [t, height, duration];
 // squash: extra squashes [t, amount] (landings are added automatically); moods: eye expressions
 // [start, end, mood] (last match wins); emotes: [start, end, kind]; look: facing overrides [start, end, dir].
-const ALL = ['clawd', 'gpt', 'gemini', 'deepseek']
+const ALL = ['clawd', 'gpt', 'gemini', 'codebuddy']
 const shared = (i) => ({
   moods: [
     [1.3 + i * 0.25, 2.9, 'happy'], [4.0, 5.0, 'wide'], [5.0, 6.25, 'sad'], [7.4, 9.0, 'happy'],
@@ -201,7 +197,7 @@ const CAST = {
     emotes: [[1.8, 2.8, 'hum'], [7.65, 8.8, 'heart'], [10.45, 11.3, 'excl'], [12.85, 13.9, 'heart'], [14.3, 15.9, 'sweat'], [16.8, 18.9, 'hum']],
     look: [[9.8, 25.2, 1]]
   },
-  deepseek: {
+  codebuddy: {
     path: [
       [0, 1250, -160, 'glide'], [1.5, 1250, -160, 'glide'], [2.0, 1250, 960, 'drop'],
       [3.05, 1250, 960, 'glide'], [3.65, 1584, 900, 'glide'], // under the CodeBuddy folder
@@ -214,9 +210,9 @@ const CAST = {
     hops: [[3.05, 3.65, 120], [6.45, 7.1, 200], [9.15, 9.8, 220], [27.95, 28.5, 220]],
     jumps: [[2.5, 30, 0.3], [7.75, 35, 0.34], [11.55, 110, 0.5], [12.9, 90, 0.5], [20.15, 60, 0.4], [22.3, 120, 0.58], [30.85, 35, 0.34], [31.85, 35, 0.34]],
     moods: [[14.3, 15.4, 'wide']],
-    emotes: [[1.8, 2.8, 'hum'], [7.8, 8.8, 'heart'], [11.55, 12.4, 'excl'], [12.9, 13.9, 'heart'], [14.35, 15.3, 'excl'], [16.8, 18.9, 'hum']],
+    emotes: [[1.8, 2.8, 'hum'], [7.8, 8.8, 'heart'], [11.55, 12.6, 'note'], [12.9, 13.9, 'heart'], [14.35, 15.3, 'excl'], [16.8, 18.9, 'hum']],
     look: [[9.8, 14.3, 1], [14.3, 15.4, -1], [15.4, 25.2, 1]], // turns to look at the sad Gemini
-    spout: [[2.05, 2.7], [7.8, 8.5], [11.6, 12.5], [12.95, 13.6], [22.35, 23.0], [30.9, 31.6]] // water spout puffs up
+    jam: [[2.05, 2.8], [7.8, 8.6], [11.6, 12.6], [12.95, 13.7], [22.35, 23.2], [30.9, 31.8]] // grooves to its headphones
   }
 }
 // Merge the shared beats (same moments for everyone) into each character; per-character entries come last
@@ -247,7 +243,7 @@ function spriteSvg(id) {
     ;(groups[group] ??= []).push(`<rect x="${x}" y="${y}" width="1.02" height="1.02" fill="${color}"/>`)
   }))
   // Draw order: tail and legs behind the body, arms and props in front.
-  const order = ['tail', 'legsA', 'legsB', 'body', 'spout', 'prop', 'armL', 'armR']
+  const order = ['tail', 'legsA', 'legsB', 'body', 'cups', 'prop', 'armL', 'armR']
   const parts = order.filter((g) => groups[g]).map((g) => {
     const origin = ORIGIN[id]?.[g] ?? '50% 50%'
     return `<g id="${id}-${g}" style="transform-origin:${origin}">${groups[g].join('')}</g>`
@@ -343,6 +339,8 @@ function castRuntime(DATA) {
     for (const [a, b, m] of c.moods) if (t >= a && t < b) mood = m
     if (mood === 'sad') squash = Math.max(squash, 0.12)
     for (const r of c.shake) if (within(t, r)) x += Math.sin(t * 60) * 4
+    // Grooving to the headphones: a quick head bob on every beat.
+    for (const r of c.jam ?? []) if (within(t, r)) y -= 6 * Math.abs(Math.sin((t - r[0]) * Math.PI * 4))
     return { x, y, walking, facing, squash, stretch, air, mood }
   }
 
@@ -392,12 +390,12 @@ function castRuntime(DATA) {
       // Gemini reads its book: the book lifts a little when happy.
       const prop = part(id, 'prop')
       if (prop) prop.style.transform = 'translateY(' + (s.mood === 'happy' ? -0.5 * Math.abs(Math.sin(t * 8)) : 0) + 'px)'
-      // The whale's spout puffs up on cue and gently bobs otherwise.
-      const spout = part(id, 'spout')
-      if (spout) {
-        const puff = (c.spout ?? []).find((r) => within(t, r))
-        const v = puff ? Math.sin(Math.PI * clamp((t - puff[0]) / (puff[1] - puff[0]))) : 0
-        spout.style.transform = 'scale(' + (1 + 0.35 * v) + ',' + (1 + 0.1 * Math.sin(t * 5) + 0.9 * v) + ')'
+      // CodeBuddy's ear cups pump to the beat while it grooves (see the head bob in stateAt).
+      const cups = part(id, 'cups')
+      if (cups) {
+        const jam = (c.jam ?? []).find((r) => within(t, r))
+        const beat = jam ? Math.abs(Math.sin((t - jam[0]) * Math.PI * 4)) : 0
+        cups.style.transform = 'scale(' + (1 + 0.3 * beat) + ')'
       }
 
       // Emote above the head.
@@ -454,7 +452,7 @@ export function castSoundEvents() {
     boing: dedupe(all.flatMap((c) => c.jumps.map(([t]) => t).concat(c.hops.map(([t0]) => t0)))),
     thud: dedupe(all.flatMap((c) => c.path.filter((k) => k[3] === 'drop').map((k) => k[0]).concat(c.hops.map(([, t1]) => t1)))),
     tap: CAST.clawd.typing.flatMap(([a, b]) => Array.from({ length: Math.floor((b - a) / 0.12) }, (_, i) => a + i * 0.12)),
-    splash: CAST.deepseek.spout.map(([t]) => t),
+    tune: CAST.codebuddy.jam.map(([t]) => t),
     blip: dedupe(all.flatMap((c) => c.emotes.filter(([, , k]) => k === 'heart' || k === 'excl' || k === 'q').map(([t]) => t)), 0.15)
   }
 }

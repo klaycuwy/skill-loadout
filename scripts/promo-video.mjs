@@ -129,7 +129,7 @@ const toggleTarget = (step) => {
 // Cursor clicks: [t, x, y] in stage pixels (the toggles, the + button, the globe of a category).
 const CLICKS = [...TOGGLES.map((s) => [s.t, ...toggleTarget(s)]), [17.5, 1527, 103], [22.1, 1632, 280]]
 
-// The mascots (Clawd, GPT, Gemini, the DeepSeek whale) live in promo-cast.mjs.
+// The mascots (Clawd, GPT, Gemini, the CodeBuddy headphone buddy) live in promo-cast.mjs.
 
 /** Sound effect times, taken from the same timeline as the animation so sound and picture agree. */
 function soundEvents() {
@@ -143,7 +143,7 @@ function soundEvents() {
     chirpUp: TOGGLES.filter((s) => s.on).map((s) => s.t + 0.05),
     chirpDown: TOGGLES.filter((s) => !s.on).map((s) => s.t + 0.05),
     shimmer: [17.8, 22.1], // the highlight rings
-    ...castSoundEvents(), // boing, thud, tap, splash, blip
+    ...castSoundEvents(), // boing, thud, tap, tune, blip
     chime: [S.outro[0] + 0.25],
     beatFrom: S.toggle[0],
     beatTo: S.where[1]
