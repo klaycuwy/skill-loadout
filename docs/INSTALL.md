@@ -152,6 +152,8 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
 
   脚本会写到 `%USERPROFILE%\.orca-skill-library\bin\orca-skill.mjs` 和 `orca-skill.cmd`，同样不会自动加入 `PATH`；可直接用完整路径调用，或自行把 `%USERPROFILE%\.orca-skill-library\bin` 加入 `PATH`。
 
+- **可选：本机 Windows 端到端自检脚本**：在仓库根目录执行 `node plugin/scripts/e2e-windows.mjs`（需 Node.js 22.18+），按插件真实本地路径跑完所有核心场景并打印中文汇总表；全程仅在系统临时目录中运行，绝不触碰你真实的 skill 库和智能体配置。
+
 - **同步 skill 库和分类（服务器 ↔ 本机 Windows，使用本机 SSH）**：
 
   同步是**“源端覆盖目标端”的单向操作**：`sync-from-server` 把服务器当源端、本机 Windows 当目标端；`sync-to-server` 反过来把本机 Windows 当源端、服务器当目标端。两个方向都：
