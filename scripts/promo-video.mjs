@@ -150,8 +150,8 @@ function soundEvents() {
   }
 }
 
-const BLOCKS_SVG = (size) =>
-  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="14" y="3" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/></svg>`
+const BRAND_SVG = (size) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 10h8"/><path d="M8 18h8"/><path d="M8 22v-6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v6"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>`
 
 const FOLDERS = [
   { dir: '.claude/skills', agent: 'claude', name: 'Claude Code' },
@@ -165,7 +165,7 @@ const SKILLS = ['code-review/', 'pdf/', 'api-docs/']
 const featureScene = (id, title, points, img, extra = '') => `
   <div class="scene" id="${id}">
     <div class="feat-text">
-      <div class="brand a" data-a="up" data-d="0"><span class="tile">${BLOCKS_SVG(26)}</span>Skill Loadout</div>
+      <div class="brand a" data-a="up" data-d="0"><span class="tile">${BRAND_SVG(26)}</span>Skill Loadout</div>
       <h2 class="a" data-a="up" data-d="0.1">${title}</h2>
       <ul>${points.map((p, i) => `<li class="a" data-a="up" data-d="${0.35 + i * 0.25}">${p}</li>`).join('')}</ul>
     </div>
@@ -254,7 +254,7 @@ const html = (lang) => {
 <div class="bg" id="bg"></div>
 
 <div class="scene" id="intro">
-  <span class="tile a" data-a="scale" data-d="0">${BLOCKS_SVG(72)}</span>
+  <span class="tile a" data-a="scale" data-d="0">${BRAND_SVG(72)}</span>
   <h1 class="a" data-a="up" data-d="0.3">Skill Loadout</h1>
   <div class="tag a" data-a="up" data-d="0.6">${t.tagline}</div>
   <div class="agents">${['claude', 'codex', 'antigravity', 'codebuddy'].map((id, i) => `<img class="agent a" data-a="pop" data-d="${1.0 + i * 0.15}" src="${logo(id)}" alt="">`).join('')}</div>
@@ -289,7 +289,7 @@ ${featureScene('global', t.globalTitle, t.globalPoints, shot(lang, 'preview-conf
 
 <div class="scene" id="where">
   <div class="feat-text">
-    <div class="brand a" data-a="up" data-d="0"><span class="tile">${BLOCKS_SVG(26)}</span>Skill Loadout</div>
+    <div class="brand a" data-a="up" data-d="0"><span class="tile">${BRAND_SVG(26)}</span>Skill Loadout</div>
     <h2 class="a" data-a="up" data-d="0.1">${t.whereTitle}</h2>
     <ul>${t.wherePoints.map((p, i) => `<li class="a" data-a="up" data-d="${0.35 + i * 0.25}">${p}</li>`).join('')}</ul>
   </div>
@@ -300,7 +300,7 @@ ${featureScene('global', t.globalTitle, t.globalPoints, shot(lang, 'preview-conf
 </div>
 
 <div class="scene" id="outro">
-  <span class="tile a" data-a="scale" data-d="0">${BLOCKS_SVG(60)}</span>
+  <span class="tile a" data-a="scale" data-d="0">${BRAND_SVG(60)}</span>
   <h1 class="a" data-a="up" data-d="0.2">${t.outroTitle}</h1>
   <div class="cmd mono a" data-a="up" data-d="0.5"><b>$</b> ${t.outroCmd}</div>
   <p class="a" data-a="up" data-d="0.8">${t.outroSub}</p>

@@ -123,9 +123,13 @@ export function iconSpinner(size = 14): string {
   return `<span class="spinner" style="width:${size}px;height:${size}px" aria-hidden="true"></span>`
 }
 
-/** Skill Loadout brand glyph: three fanned cards, the front one solid. Drawn in currentColor. */
+/**
+ * Skill Loadout brand glyph: Lucide "backpack" (a loadout is the gear you pack before setting out).
+ * Replaced Lucide "blocks", which is identical to Orca's own plugins icon in the left sidebar.
+ * Keep it in sync with the panel icon path in orca-plugin.json and the store/promo images.
+ */
 export function iconBrand(size = 14): string {
-  return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="14" y="3" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/></svg>`
+  return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 10h8"/><path d="M8 18h8"/><path d="M8 22v-6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v6"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>`
 }
 
 export function iconMinus(size = 12): string {

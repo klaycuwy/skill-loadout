@@ -10,7 +10,7 @@ English · [简体中文](README.zh-CN.md)
 
 ![version](https://img.shields.io/badge/version-1.1.0-a78bfa)
 ![license](https://img.shields.io/badge/license-MIT-blue)
-![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.259-6d28d9)
+![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.274-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20Windows-555)
 
