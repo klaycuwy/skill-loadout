@@ -58,12 +58,14 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 <tr>
 <td width="50%" valign="top">
 
-### 贴 GitHub 链接安装
+### 搜索 skills.sh 或贴 GitHub 链接安装
 
-- 面板右上角 **＋**，粘贴公开仓库或其中某个文件夹的链接
-- 自动找出里面所有带 `SKILL.md` 的 skill，勾选安装
-- 同名 skill 会提示，旧版本进回收站
+- 点面板右上角 **＋**，直接打字即可搜索 **skills.sh** 目录（按安装量排序），也可以粘贴公开 GitHub 仓库或文件夹链接
+- 点搜索结果右侧的 **＋** 可扫描其 GitHub 仓库并一键安装单个 skill；贴链接则会列出仓库里所有带 `SKILL.md` 的 skill 勾选安装
+- 已在库里的 skill 会标出「库里有」或「同名」，覆盖前的旧版本进回收站
 - 超过大小上限的 skill 不会安装
+
+> **第三方服务与隐私说明：** 在 **＋** 输入框里输入非链接关键词时，插件 worker 会将输入的搜索词直接发送到 `https://skills.sh/api/search` 查询结果；直接粘贴 GitHub 链接不会请求 skills.sh。
 
 </td>
 <td width="50%"><img src="plugin/assets/store/screenshot-install.png" alt="贴 GitHub 链接安装 skill"></td>
@@ -135,7 +137,7 @@ bash ~/skill-loadout/scripts/install-server.sh
 
 ### 3. 添加 skill
 
-用面板右上角 **＋** 从 GitHub 安装，或者直接把 skill 文件夹复制进库：
+用面板右上角 **＋** 搜索 skills.sh 或从 GitHub 安装，或者直接把 skill 文件夹复制进库：
 
 ```sh
 cp -r /path/to/my-skill ~/.orca-skill-library/skills/

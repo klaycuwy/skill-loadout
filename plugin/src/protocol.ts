@@ -71,6 +71,8 @@ export type SkillItem = {
   links: Record<string, LinkInfo>
   tags?: string[]
   fileCount?: number
+  /** Recorded install source (e.g. GitHub owner/repo) when available from library metadata. */
+  source?: { type?: string; repo?: string }
 }
 
 export type LocalSource = {
@@ -266,6 +268,20 @@ export type InstallResult = OrcaSkillResult & {
   failed: { name: string; error: CliError }[]
 }
 
+/** One catalog entry returned by skills.sh search. */
+export type SkillSearchEntry = {
+  name: string
+  source: string
+  skillId: string
+  installs: number
+}
+
+/** Answer payload for `skills.search` (does not go through the server CLI). */
+export type SkillSearchResult = {
+  query: string
+  results: SkillSearchEntry[]
+}
+
 export type CheckUpdateResult = {
   root: string
   branch: string
@@ -298,7 +314,7 @@ export type PluginActionResponse<T> = {
 }
 
 /** `result` is present whenever orca-skill replied, also when `ok` is false (e.g. conflicts). */
-export type SkillsResponse<T extends OrcaSkillResult = OrcaSkillResult> = {
+export type SkillsResponse<T = OrcaSkillResult> = {
   ok: boolean
   target: TargetInfo | null
   result?: T
@@ -348,6 +364,7 @@ declare module 'orca' {
       input: { token: string; names: string[]; replace?: boolean; workspaceId?: string }
       output: SkillsResponse<InstallResult>
     }
+    'skills.search': { input: { query: string }; output: SkillsResponse<SkillSearchResult> }
     'plugin.info': { input: undefined; output: PluginInfo }
     'plugin.checkUpdate': { input: undefined; output: PluginActionResponse<CheckUpdateResult> }
     'plugin.update': { input: undefined; output: PluginActionResponse<UpdateResult> }

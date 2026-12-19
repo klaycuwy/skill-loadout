@@ -834,3 +834,90 @@ test('skills.resync passes --stale, optional names, and workspaceId guard', asyn
   assert.equal(changed.error?.code, 'WORKSPACE_CHANGED')
   assert.equal(fake.commands.length, 2)
 })
+
+test('skills.search fetches skills.sh directly, filters duplicates, sorts descending, and honours base URL env', async () => {
+  const seenUrls: string[] = []
+  const fakeFetch: typeof fetch = (async (input) => {
+    seenUrls.push(String(input))
+    return new Response(
+      JSON.stringify({
+        query: 'front end',
+        searchType: 'fuzzy',
+        skills: [
+          { id: 'a/b/low', source: 'a/b', skillId: 'low', name: 'low', installs: 999 },
+          { id: 'dup/r/x', source: 'dup/r', skillId: 'dup-one', name: 'dup-one', installs: 999999, isDuplicate: true },
+          { id: 'c/d/high', source: 'c/d', skillId: 'high', name: 'high', installs: 1_300_000 },
+          { id: 'e/f/bad-count', source: 'e/f', skillId: 'zeroed', name: 'zeroed', installs: 'not-a-number' },
+          { id: 'broken', source: 'x/y', name: 'missing-skillId', installs: 500 },
+          { id: 'g/h/mid', source: 'g/h', skillId: 'mid', name: 'mid', installs: 53_000 }
+        ],
+        count: 6
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }) as typeof fetch
+
+  const savedBase = process.env.ORCA_SKILL_SKILLSSH_BASE
+  process.env.ORCA_SKILL_SKILLSSH_BASE = 'https://mock.skills.test/'
+  try {
+    // No focused workspace and no CLI needed: search runs purely in the worker via fetch.
+    const { worker, fake, host } = await start(
+      {},
+      { focused: null, deps: { fetch: fakeFetch } }
+    )
+    const res = await worker.request('skills.search', { query: '  front end  ' })
+    assert.equal(res.ok, true)
+    assert.equal(res.target, null)
+    assert.deepEqual(seenUrls, ['https://mock.skills.test/api/search?q=front%20end&limit=20'])
+    assert.deepEqual(res.result, {
+      query: 'front end',
+      results: [
+        { name: 'high', source: 'c/d', skillId: 'high', installs: 1_300_000 },
+        { name: 'mid', source: 'g/h', skillId: 'mid', installs: 53_000 },
+        { name: 'low', source: 'a/b', skillId: 'low', installs: 999 },
+        { name: 'zeroed', source: 'e/f', skillId: 'zeroed', installs: 0 }
+      ]
+    })
+    assert.equal(fake.calls.length, 0)
+    assert.equal(host.calls.length, 0)
+  } finally {
+    if (savedBase === undefined) delete process.env.ORCA_SKILL_SKILLSSH_BASE
+    else process.env.ORCA_SKILL_SKILLSSH_BASE = savedBase
+  }
+})
+
+test('skills.search handles bad JSON, unexpected shape, HTTP errors, and unreachable network', async () => {
+  const cases: { name: string; fetchFn: typeof fetch; expectedCode: string }[] = [
+    {
+      name: 'bad JSON',
+      fetchFn: (async () => new Response('<html>gateway</html>', { status: 200 })) as typeof fetch,
+      expectedCode: 'search_bad_response'
+    },
+    {
+      name: 'missing skills array',
+      fetchFn: (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch,
+      expectedCode: 'search_bad_response'
+    },
+    {
+      name: 'HTTP 503',
+      fetchFn: (async () => new Response('unavailable', { status: 503 })) as typeof fetch,
+      expectedCode: 'search_unreachable'
+    },
+    {
+      name: 'network error',
+      fetchFn: (async () => {
+        throw new TypeError('fetch failed')
+      }) as typeof fetch,
+      expectedCode: 'search_unreachable'
+    }
+  ]
+
+  for (const tc of cases) {
+    const { worker, fake } = await start({}, { focused: null, deps: { fetch: tc.fetchFn } })
+    const res = await worker.request('skills.search', { query: 'pdf' })
+    assert.equal(res.ok, false, tc.name)
+    assert.equal(res.target, null, tc.name)
+    assert.equal(res.error?.code, tc.expectedCode, tc.name)
+    assert.equal(fake.calls.length, 0, tc.name)
+  }
+})

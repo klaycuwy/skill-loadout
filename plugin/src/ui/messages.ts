@@ -34,8 +34,12 @@ export const CODEBUDDY_CURRENT_SESSION_HINT = (): string =>
   )
 
 export const INSTALL_URL_PLACEHOLDER = (): string =>
-  L('GitHub 链接：仓库或其中的文件夹', 'GitHub link: a repository or a folder in it')
+  L('搜索 skills.sh，或粘贴 GitHub 链接', 'Search skills.sh, or paste a GitHub link')
 export const INSTALL_TOOLTIP = (): string => L('从 GitHub 安装', 'Install from GitHub')
+export const SEARCH_EMPTY_TEXT = (): string => L('skills.sh 上没有找到', 'Nothing on skills.sh')
+export const SEARCH_ERROR_TEXT = (): string =>
+  L('skills.sh 暂时连不上，可以直接粘贴 GitHub 链接', 'skills.sh is not answering; paste a GitHub link instead')
+export const SEARCH_GITHUB_ONLY_TIP = (): string => L('只支持 GitHub 来源', 'GitHub sources only')
 export const TRASH_TOOLTIP = (): string => L('回收站', 'Recycle bin')
 
 export function formatTrashButtonTooltip(count: number): string {
@@ -121,6 +125,54 @@ export function formatInstallDone(names: readonly string[]): string {
   return L(
     `已安装 ${joinNames(names)}，在下方列表里按 Agent 开启。`,
     `Installed ${joinNames(names)}. Turn them on per agent in the list below.`
+  )
+}
+
+/** Meta line above skills.sh search results. */
+export function formatSearchMeta(count: number): string {
+  return L(`skills.sh · ${count} 个结果`, `skills.sh · ${count} ${count === 1 ? 'result' : 'results'}`)
+}
+
+/** Abbreviates skills.sh install counts (999, 1.3K, 916K, 1.3M); identical in zh and en. */
+export function formatInstallCount(count: number): string {
+  const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+  if (n < 1_000) return String(n)
+  const formatUnit = (value: number, unit: string): string => {
+    if (value < 10) {
+      const rounded = Math.round(value * 10) / 10
+      if (rounded >= 10) return `10${unit}`
+      return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}${unit}`
+    }
+    return `${Math.round(value)}${unit}`
+  }
+  if (n < 999_500) return formatUnit(n / 1_000, 'K')
+  if (n < 999_500_000) return formatUnit(n / 1_000_000, 'M')
+  return formatUnit(n / 1_000_000_000, 'B')
+}
+
+// Two real-world causes, verified against live skills.sh data: the scan stops at 200 skills in
+// very large repositories, and the skills.sh index can still list skills a repository has since
+// removed or renamed. Each case gets its own hint so the user knows what to do next.
+export function formatSearchSkillNotFound(name: string, source: string, truncated = false): string {
+  if (truncated) {
+    return L(
+      `${source} 里的 skill 超过 200 个，只读了前 200 个，没有 ${q(name)}。请在 GitHub 上找到它所在的文件夹，粘贴那个链接。`,
+      `${source} has more than 200 skills and only the first 200 were read; ${q(name)} is not among them. Paste the GitHub link of its folder instead.`
+    )
+  }
+  return L(
+    `在 ${source} 里没有找到 ${q(name)}，可能已被仓库删除或改名（skills.sh 的索引会滞后）。`,
+    `${q(name)} was not found in ${source}; the repository may have removed or renamed it (the skills.sh index can lag).`
+  )
+}
+
+export function formatSearchCandidateProblem(
+  name: string,
+  problem: { code: string; message?: string }
+): string {
+  return L(
+    `${q(name)}无法安装：${formatInstallProblem(problem.code)}。`,
+    `Cannot install ${q(name)}: ${formatInstallProblem(problem.code)}.`
   )
 }
 
@@ -456,6 +508,18 @@ export function formatSkillError(error: SkillError): FormattedError {
       return {
         title: L('未安装 git', 'git is not installed'),
         message: L('从 GitHub 安装需要当前环境有 git 命令。', 'Installing from GitHub needs the git command here.'),
+        showDetails: false
+      }
+    case 'SEARCH_SKILL_NOT_FOUND':
+      return {
+        title: L('仓库里没找到这个 skill', 'Skill not found in repository'),
+        message: error.message,
+        showDetails: false
+      }
+    case 'SEARCH_CANDIDATE_PROBLEM':
+      return {
+        title: L('无法安装这个 skill', 'Cannot install this skill'),
+        message: error.message,
         showDetails: false
       }
     case 'no_focused_workspace':

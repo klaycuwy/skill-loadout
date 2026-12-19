@@ -59,12 +59,14 @@ own machine's global setup.
 <tr>
 <td width="50%" valign="top">
 
-### Install from a GitHub link
+### Search skills.sh or install from a GitHub link
 
-- Paste a public repo or folder link with the **＋** button
-- Every `SKILL.md` in it is found and listed
-- Skills that already exist are flagged; the old copy goes to the recycle bin
+- Click **＋** to search the **skills.sh** catalog as you type (sorted by installs), or paste any public GitHub repo / folder link
+- Click **＋** on a search result to scan its GitHub repo and install that single skill, or pick from every `SKILL.md` in a pasted link
+- Skills already in the library are flagged (same source vs. same name); replaced copies go to the recycle bin
 - Skills over the size limit are skipped
+
+> **Third-party / Privacy:** When you type a non-URL search query in the **＋** box, the plugin worker sends the query text directly to `https://skills.sh/api/search` to list matching skills. Pasting a GitHub link does not query skills.sh.
 
 </td>
 <td width="50%"><img src="docs/images/en/screenshot-install.png" alt="Install skills from a GitHub link"></td>
@@ -140,7 +142,7 @@ bash ~/skill-loadout/scripts/install-server.sh
 
 ### 3. Add skills
 
-Use the **＋** button in the panel to install from GitHub, or copy skill folders into the library:
+Use the **＋** button in the panel to search skills.sh or install from a GitHub link, or copy skill folders into the library:
 
 ```sh
 cp -r /path/to/my-skill ~/.orca-skill-library/skills/

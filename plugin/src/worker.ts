@@ -16,6 +16,8 @@ import type {
   PluginActionResponse,
   ResyncResult,
   SkillError,
+  SkillSearchEntry,
+  SkillSearchResult,
   SkillsResponse,
   TargetInfo,
   UpdateResult
@@ -53,11 +55,20 @@ export type WorkerDeps = {
   selfUpdateOptions?: Partial<SelfUpdateOptions>
   timeoutMs?: number
   pollIntervalMs?: number
+  /** Overrides global fetch for skills.sh search; tests pass a fake. */
+  fetch?: typeof fetch
+  /** Overrides skills.sh base URL (otherwise ORCA_SKILL_SKILLSSH_BASE or https://skills.sh). */
+  skillsShBaseUrl?: string
+  /** Timeout for skills.sh search in ms (defaults to 10 s). */
+  searchTimeoutMs?: number
 }
 
 const DEFAULT_TIMEOUT_MS = 45_000
 /** Downloading a repository may take the server's whole git timeout (120 s). */
 const INSTALL_TIMEOUT_MS = 150_000
+const DEFAULT_SKILLSSH_BASE = 'https://skills.sh'
+const DEFAULT_SEARCH_TIMEOUT_MS = 10_000
+const SEARCH_LIMIT = 20
 
 function toSkillError(err: unknown): SkillError {
   if (err instanceof SkillSyncError) {
@@ -128,6 +139,126 @@ export function isUsableFailedResult(command: SkillCommand, result: unknown): bo
 function stringSetting(settings: Record<string, unknown>, key: string): string {
   const value = settings[key]
   return typeof value === 'string' ? value : ''
+}
+
+function resolveSkillsShBase(override?: string): string {
+  const raw = (override ?? process.env.ORCA_SKILL_SKILLSSH_BASE ?? DEFAULT_SKILLSSH_BASE).trim()
+  return (raw || DEFAULT_SKILLSSH_BASE).replace(/\/+$/, '')
+}
+
+/**
+ * Searches skills.sh directly from the worker using global fetch (never the server CLI or a
+ * terminal, so local Windows and remote SSH workspaces behave identically). Defensively validates
+ * the response shape, drops duplicates, and sorts by install count descending.
+ */
+async function searchSkillsSh(
+  rawQuery: unknown,
+  requestSignal: AbortSignal,
+  options: { fetchFn?: typeof fetch; baseUrl?: string; timeoutMs?: number }
+): Promise<SkillsResponse<SkillSearchResult>> {
+  if (typeof rawQuery !== 'string') {
+    return {
+      ok: false,
+      target: null,
+      error: { code: 'invalid_input', message: 'query must be a string.' }
+    }
+  }
+  const query = rawQuery.trim()
+  if (!query) {
+    return { ok: true, target: null, result: { query: '', results: [] } }
+  }
+
+  const fetchFn = options.fetchFn ?? globalThis.fetch
+  if (typeof fetchFn !== 'function') {
+    return {
+      ok: false,
+      target: null,
+      error: { code: 'search_unreachable', message: 'fetch is not available in this runtime.' }
+    }
+  }
+
+  const base = resolveSkillsShBase(options.baseUrl)
+  const url = `${base}/api/search?q=${encodeURIComponent(query)}&limit=${SEARCH_LIMIT}`
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS
+
+  // Combine the caller's AbortSignal with a local timeout and always clear the timer on finish.
+  const controller = new AbortController()
+  let timedOut = false
+  const onCallerAbort = () => controller.abort(requestSignal.reason)
+  if (requestSignal.aborted) {
+    controller.abort(requestSignal.reason)
+  } else {
+    requestSignal.addEventListener('abort', onCallerAbort, { once: true })
+  }
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(new Error(`skills.sh search timed out after ${timeoutMs} ms`))
+  }, timeoutMs)
+
+  try {
+    const res = await fetchFn(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal
+    })
+    if (!res.ok) {
+      return {
+        ok: false,
+        target: null,
+        error: { code: 'search_unreachable', message: `skills.sh returned HTTP ${res.status}.` }
+      }
+    }
+
+    let data: unknown
+    try {
+      data = await res.json()
+    } catch {
+      return {
+        ok: false,
+        target: null,
+        error: { code: 'search_bad_response', message: 'skills.sh returned invalid JSON.' }
+      }
+    }
+
+    if (!data || typeof data !== 'object' || !Array.isArray((data as { skills?: unknown }).skills)) {
+      return {
+        ok: false,
+        target: null,
+        error: { code: 'search_bad_response', message: 'skills.sh response is missing a skills array.' }
+      }
+    }
+
+    const results: SkillSearchEntry[] = []
+    for (const item of (data as { skills: unknown[] }).skills) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      if (rec.isDuplicate === true) continue
+      const name = typeof rec.name === 'string' ? rec.name.trim() : ''
+      const source = typeof rec.source === 'string' ? rec.source.trim() : ''
+      const skillId = typeof rec.skillId === 'string' ? rec.skillId.trim() : ''
+      if (!name || !source || !skillId) continue
+      const installs =
+        typeof rec.installs === 'number' && Number.isFinite(rec.installs) && rec.installs >= 0
+          ? rec.installs
+          : 0
+      results.push({ name, source, skillId, installs })
+    }
+    // The skills.sh API does not sort by install count; sort descending here.
+    results.sort((a, b) => b.installs - a.installs)
+    return { ok: true, target: null, result: { query, results } }
+  } catch (err) {
+    return {
+      ok: false,
+      target: null,
+      error: {
+        code: timedOut ? 'search_timeout' : 'search_unreachable',
+        message: errorMessageOf(err)
+      }
+    }
+  } finally {
+    clearTimeout(timer)
+    requestSignal.removeEventListener('abort', onCallerAbort)
+  }
 }
 
 export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => void {
@@ -395,6 +526,14 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           replace: raw.replace === true
         }
       }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
+    )
+    // Direct worker-side catalog search (no terminal, no server CLI, works on local & remote alike).
+    orca.panels.handle('skills.search', (input, { signal }) =>
+      searchSkillsSh((input as { query?: unknown } | null)?.query, signal, {
+        fetchFn: deps.fetch,
+        baseUrl: deps.skillsShBaseUrl,
+        timeoutMs: deps.searchTimeoutMs
+      })
     )
 
     async function handlePluginAction<T>(

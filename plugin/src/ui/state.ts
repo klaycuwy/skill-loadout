@@ -11,6 +11,7 @@ import {
   type RemoveResult,
   type SkillError,
   type SkillItem,
+  type SkillSearchEntry,
   type TargetInfo,
   type ToggleResult,
   type TrashItem,
@@ -58,6 +59,7 @@ export type PendingAction =
   | { kind: 'deleteConfirm'; skill: string }
   | { kind: 'installScan' }
   | { kind: 'install' }
+  | { kind: 'installSearch'; key: string }
   | { kind: 'trashList' }
   | { kind: 'trashRestore'; id: string }
   | { kind: 'trashDelete'; id: string }
@@ -75,13 +77,49 @@ export type TrashUiState = {
   confirm: TrashConfirmAction | null
 }
 
-/** The 「从 GitHub 安装」 box: a link, then the skills found in it. */
+/** Overwrite confirmation after clicking "+" on a skills.sh entry already in the library. */
+export type InstallSearchConfirm = {
+  /** Stable key identifying the clicked search row. */
+  key: string
+  /** Download token returned by `skills.installScan`. */
+  token: string
+  /** Matched candidate name in the scanned repository. */
+  name: string
+  /** Original `owner/repo` source from the search result. */
+  source: string
+}
+
+/** The install box: searches skills.sh as you type, or scans a pasted GitHub link. */
 export type InstallUiState = {
   url: string
   scan: InstallScanResult | null
-  /** Names ticked for install. */
+  /** Names ticked for install (GitHub link flow). */
   selected: string[]
   error: SkillError | null
+  /** Latest skills.sh query whose results or error are shown. */
+  searchQuery: string | null
+  /** Null before any search finishes; array once a search succeeds. */
+  searchResults: SkillSearchEntry[] | null
+  /** True while a skills.sh search request is in flight (does not lock the panel). */
+  searchLoading: boolean
+  /** True when the last skills.sh search failed (unreachable / invalid JSON). */
+  searchError: boolean
+  /** Overwrite confirmation for a single skills.sh result that already exists in the library. */
+  quickConfirm: InstallSearchConfirm | null
+}
+
+export function createEmptyInstallState(): InstallUiState {
+  return {
+    url: '',
+    scan: null,
+    selected: [],
+    error: null,
+    searchQuery: null,
+    searchResults: null,
+    searchLoading: false,
+    searchError: false,
+    quickConfirm: null
+  }
 }
 
 export type CachedUpdateCheck = {
@@ -578,6 +616,63 @@ export function getInstallOverwrites(install: InstallUiState | null): string[] {
   return install.scan.candidates
     .filter((c) => c.exists && install.selected.includes(c.name))
     .map((c) => c.name)
+}
+
+const GITHUB_OWNER_RE = /^[A-Za-z0-9_-]+$/
+const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+$/
+
+/** Whether the install box text looks like a GitHub link (keeps the original scan flow). */
+export function isGithubLinkInput(value: string): boolean {
+  const trimmed = value.trim()
+  return /^(?:https?:\/\/|(?:www\.)?github\.com\/)/i.test(trimmed)
+}
+
+/** Non-link text with at least 2 non-space characters triggers live skills.sh search. */
+export function hasSearchableQuery(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed || isGithubLinkInput(trimmed)) return false
+  return trimmed.replace(/\s+/g, '').length >= 2
+}
+
+/**
+ * Whether a skills.sh `source` string is a plain GitHub `owner/repo` slug.
+ * Rejects hostnames with dots (e.g. `gitlab.com/foo`), full URLs, extra path segments, and `..`.
+ */
+export function isGithubRepoSource(source: string): boolean {
+  const parts = source.split('/')
+  if (parts.length !== 2) return false
+  const [owner, repo] = parts
+  if (!owner || !repo) return false
+  if (repo === '.' || repo === '..') return false
+  return GITHUB_OWNER_RE.test(owner) && GITHUB_REPO_RE.test(repo)
+}
+
+/** Stable identifier for a skills.sh result row (used for per-row busy spinner & confirm). */
+export function searchEntryKey(entry: Pick<SkillSearchEntry, 'source' | 'skillId' | 'name'>): string {
+  return `${entry.source}::${entry.skillId}::${entry.name}`
+}
+
+export type SearchLibraryStatus = 'none' | 'in_library' | 'same_name'
+
+/**
+ * Compares a skills.sh result against the loaded library list:
+ * - same name + same recorded GitHub source repo -> `'in_library'` (green badge, no `+`)
+ * - same name + different or unknown source -> `'same_name'` (yellow badge, keep `+`)
+ * - otherwise -> `'none'`
+ */
+export function getSearchLibraryStatus(
+  skills: readonly SkillItem[] | undefined,
+  entry: Pick<SkillSearchEntry, 'source' | 'skillId' | 'name'>
+): SearchLibraryStatus {
+  if (!skills) return 'none'
+  const existing =
+    skills.find((s) => s.name === entry.skillId) ?? skills.find((s) => s.name === entry.name)
+  if (!existing) return 'none'
+  const recordedRepo = existing.source?.repo?.trim()
+  if (recordedRepo && recordedRepo.toLowerCase() === entry.source.trim().toLowerCase()) {
+    return 'in_library'
+  }
+  return 'same_name'
 }
 
 // Old CLIs and hosts without usable signals must keep all controls available.

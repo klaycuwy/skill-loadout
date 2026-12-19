@@ -1084,6 +1084,11 @@ button:focus-visible, input:focus-visible {
   line-height: 16px;
 }
 
+.install-badge--success {
+  color: var(--ss-success);
+  background: var(--ss-success-bg);
+}
+
 .install-badge--warning {
   color: var(--ss-warning);
   background: var(--ss-warning-bg);
@@ -1098,6 +1103,107 @@ button:focus-visible, input:focus-visible {
   margin: 0;
   font-size: 11.5px;
   color: var(--ss-warning);
+}
+
+/* skills.sh live search inside the install box */
+.install-search-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+}
+
+.install-search-error {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--ss-radius-sm);
+  border: 1px solid var(--ss-warning-border);
+  background: var(--ss-warning-bg);
+  color: var(--ss-warning);
+  font-size: 11.5px;
+}
+
+.install-search-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--orca-border);
+  border-radius: var(--ss-radius-sm);
+}
+
+.install-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.install-search-row + .install-search-row {
+  border-top: 1px solid var(--orca-border);
+}
+
+.install-search-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.install-search-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.install-search-source {
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.install-search-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--orca-muted-foreground);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.install-search-add {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--ss-radius-sm);
+  background: var(--orca-primary);
+  color: var(--orca-primary-foreground);
+  transition: filter 120ms var(--ss-ease);
+}
+
+.install-search-add:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.install-search-confirm {
+  padding: 8px 10px;
 }
 
 .install-box .dialog-btn {

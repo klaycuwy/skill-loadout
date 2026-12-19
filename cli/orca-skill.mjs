@@ -3607,6 +3607,13 @@ function cmdList({ workspace, library, home }) {
         staleMirrorSet.add(name);
       }
     }
+    // Expose recorded install source repo when present so the panel can tell same-source skills
+    // apart from same-name skills from a different repository without inflating payload size.
+    const rawSource = metaRes.data.skills[name]?.source;
+    const source =
+      rawSource && typeof rawSource.repo === 'string' && rawSource.repo
+        ? { type: typeof rawSource.type === 'string' ? rawSource.type : 'github', repo: rawSource.repo }
+        : undefined;
     return {
       name: meta.name,
       displayName: meta.displayName,
@@ -3614,6 +3621,7 @@ function cmdList({ workspace, library, home }) {
       path: meta.path,
       tags: getSkillTagsFromMeta(metaRes.data, name),
       fileCount: countRegularFiles(meta.path),
+      ...(source ? { source } : {}),
       enabled: agents.length > 0,
       agents,
       global: isSkillGlobal(metaRes.data, name),

@@ -12,7 +12,7 @@ The panel follows Orca's language: Chinese when Orca is set to Chinese, English 
 - 从 ＋ 进入「导入本地 skill」可取消忽略，地球旁的断链按钮可撤销该 skill 导入的全局链接
 - 按 Workspace 开关 skill，也可以只给指定的智能体启用
 - 按分类管理 skill，整类设为"全局"后对所有项目生效
-- 面板右上角 ＋ 从公开 GitHub 仓库检测并安装 skill
+- 面板右上角 ＋ 搜索 skills.sh 目录或从公开 GitHub 仓库检测并安装 skill（输入搜索词时会将关键词发送到 `skills.sh`）
 - 删除的 skill 进回收站，可以还原
 - 远程 Linux 服务器 Workspace 和 Windows 本机 Workspace 都支持
 
@@ -65,7 +65,7 @@ The worker runs on your desktop client and picks one of two execution paths:
 
 ## Requests
 
-The worker declares 18 panel requests (types in [`src/protocol.ts`](./src/protocol.ts)):
+The worker declares 19 panel requests (types in [`src/protocol.ts`](./src/protocol.ts)):
 
 `skills.target`, `skills.list`, `skills.enable {names, workspaceId?}`,
 `skills.disable {names, workspaceId?}`, `skills.setAgents {name, agents, workspaceId?}`,
@@ -74,7 +74,9 @@ The worker declares 18 panel requests (types in [`src/protocol.ts`](./src/protoc
 `skills.trashList {workspaceId?}`, `skills.trashRestore {id, replace?, workspaceId?}`,
 `skills.trashDelete {id, workspaceId?}`, `skills.trashEmpty {workspaceId?}`,
 `skills.installScan {url, workspaceId?}`,
-`skills.install {token, names, replace?, workspaceId?}`, `plugin.info`, `plugin.checkUpdate`, `plugin.update`.
+`skills.install {token, names, replace?, workspaceId?}`, `skills.search {query}`, `plugin.info`, `plugin.checkUpdate`, `plugin.update`.
+
+- `skills.search` runs directly in the plugin worker via `fetch` against `https://skills.sh/api/search` (overridable with `ORCA_SKILL_SKILLSSH_BASE` for tests) and never invokes the server CLI or a terminal. Third-party privacy note: typed non-URL queries in the **＋** box are sent to `skills.sh`.
 
 - Library-level requests (`setTags`, `setGlobalCategory`, `remove`, `doctor`, `installScan`,
   `install`, and all `trash*` requests) also carry the `workspaceId` shown in the panel; if the

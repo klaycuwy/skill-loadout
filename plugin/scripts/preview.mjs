@@ -177,6 +177,23 @@ const SCENARIOS = [
       document.querySelector('input[data-action="install-pick"][data-name="code-review"]')?.click();
     `
   },
+  // skills.sh search in the install box: typing a non-link query lists catalog results
+  // (snapshot of the live skills.sh answer for "code-review", 2026-12-19). The library already
+  // holds a code-review without a recorded source, so that row shows the "same name" badge.
+  ...['dark', 'light'].map((theme) => ({
+    name: theme === 'dark' ? 'preview-search' : 'preview-search-light',
+    theme,
+    height: 760,
+    behind: 0,
+    afterLoadScript: `
+      document.querySelector('button[data-action="open-install"]')?.click();
+      await new Promise((r) => setTimeout(r, 30));
+      const input = document.querySelector('input[data-action="install-url"]');
+      input.value = 'code-review';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 500));
+    `
+  })),
   {
     name: 'preview-update',
     theme: 'dark',
@@ -381,6 +398,18 @@ function buildScenarioHtml(scenario) {
                   c('canvas-design', 'Create beautiful visual art in .png and .pdf documents using design philosophy.', { problem: { code: 'IMPORT_TOO_LARGE', message: 'too large' } })
                 ]
               } };
+            }
+            if (name === 'skills.search') {
+              const e = (name, source, installs) => ({ name, source, skillId: name, installs });
+              return { ok: true, target: null, result: { query: 'code-review', results: [
+                e('code-review', 'mattpocock/skills', 1027888),
+                e('requesting-code-review', 'obra/superpowers', 317390),
+                e('receiving-code-review', 'obra/superpowers', 274128),
+                e('code-review-and-quality', 'addyosmani/agent-skills', 109431),
+                e('convex-reviewer', 'convex/agent-skills', 56240),
+                e('bmad-code-review', 'bmad-code-org/bmad-method', 36107),
+                e('code-review-excellence', 'wshobson/agents', 32345)
+              ] } };
             }
             if (name === 'plugin.checkUpdate') {
               return { ok: true, result: FIXTURE.checkUpdate };

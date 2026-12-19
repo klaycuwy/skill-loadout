@@ -139,6 +139,13 @@ describe('orca-skill install command', () => {
         installedAt: undefined,
       }
     );
+    // list surfaces the recorded install source repo for installed skills and omits it for local ones.
+    const listed = runCliJson(['list'], { workspace: root, library, env });
+    assert.equal(listed.status, 0, listed.stderr);
+    const listedAlpha = listed.json.skills.find((s) => s.name === 'alpha');
+    const listedBeta = listed.json.skills.find((s) => s.name === 'beta');
+    assert.deepEqual(listedAlpha.source, { type: 'github', repo: 'acme/pack' });
+    assert.equal(listedBeta.source, undefined);
     // The download is removed once used.
     assert.deepEqual(fs.readdirSync(path.join(library, '.downloads')), []);
     const again = runCliJson(['install', '--from', scan.json.token, '--', 'alpha'], { library, env });

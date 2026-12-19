@@ -20,7 +20,9 @@ import {
   NO_WORKSPACE_RETRY_MAX,
   NO_WORKSPACE_RETRY_MS,
   PanelController,
-  type FrameBridge
+  SEARCH_DEBOUNCE_MS,
+  type FrameBridge,
+  type Scheduler
 } from './controller'
 import {
   collectTagCounts,
@@ -29,13 +31,20 @@ import {
   formatAllAgentsTooltip,
   formatGlobalEnableConfirm,
   formatGlobalToggleTooltip,
+  formatInstallCount,
   formatRemoveConfirm,
+  formatSearchMeta,
   formatTargetLine,
   formatUpdateTooltip,
   formatSkillError,
   gitFailureHint,
+  INSTALL_URL_PLACEHOLDER,
   parseTagInput,
-  summarizeSkillStatus
+  SEARCH_EMPTY_TEXT,
+  SEARCH_ERROR_TEXT,
+  SEARCH_GITHUB_ONLY_TIP,
+  summarizeSkillStatus,
+  formatSearchSkillNotFound
 } from './messages'
 import { getLang, langFromLocale, setLang } from './i18n'
 import { renderPanelHtml } from './render'
@@ -44,6 +53,7 @@ import {
   createInitialState,
   getSkillSections,
   getVisibleSkills,
+  isPanelBusy,
   selectCategory,
   toggleGlobalConfirm,
   UPDATE_CHECK_STORAGE_KEY,
@@ -137,7 +147,10 @@ type MockBridge = FrameBridge & {
 }
 
 function createMockBridge(options: {
-  requests?: Record<string, (input: unknown) => unknown | Promise<unknown>>
+  requests?: Record<
+    string,
+    (input: unknown, reqOptions?: { signal?: AbortSignal; timeoutMs?: number }) => unknown | Promise<unknown>
+  >
   storage?: Record<string, unknown>
 }): MockBridge {
   const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
@@ -145,12 +158,12 @@ function createMockBridge(options: {
   return {
     stored,
     plugin: {
-      async request(name, input) {
+      async request(name, input, reqOptions) {
         const handler = options.requests?.[name]
         if (!handler) {
           return { ok: false, error: { code: 'unknown_method', message: `Unhandled ${name}` } }
         }
-        return await handler(input)
+        return await handler(input, reqOptions)
       }
     },
     on(event, handler) {
@@ -2622,10 +2635,20 @@ test('English: messages and errors have no Chinese left', async () => {
       'output_truncated', 'REMOVE_BLOCKED', 'remote_runtime_unavailable', 'WORKSPACE_CHANGED', 'SKILL_IS_GLOBAL',
       'TRASH_NOT_FOUND', 'SKILL_EXISTS', 'invalid_agent', 'INVALID_TAG', 'INVALID_NAME', 'plugin_repo_dirty',
       'plugin_repo_diverged', 'plugin_managed_by_orca', 'plugin_repo_not_found', 'plugin_repo_mismatch',
-      'git_not_found', 'git_failed', 'something_else'
+      'git_not_found', 'git_failed', 'SEARCH_SKILL_NOT_FOUND', 'SEARCH_CANDIDATE_PROBLEM', 'something_else'
     ]) {
       const f = formatSkillError({ code, message: 'detail (a, b)' })
       assert.ok(!CJK.test(f.title) && !CJK.test(f.message), `${code}: ${f.title} / ${f.message}`)
+    }
+    for (const text of [
+      INSTALL_URL_PLACEHOLDER(),
+      SEARCH_EMPTY_TEXT(),
+      SEARCH_ERROR_TEXT(),
+      SEARCH_GITHUB_ONLY_TIP(),
+      formatSearchMeta(1),
+      formatSearchMeta(8)
+    ]) {
+      assert.ok(!CJK.test(text), `Chinese left in search string: ${text}`)
     }
     const skill = makeList().skills.find((s) => s.name === 'gamma')!
     const summary = summarizeSkillStatus(skill.agents, skill.links, makeList().targets)
@@ -2930,4 +2953,443 @@ test('auto-resyncs stale mirrors on list and silently reloads once; skips resync
   await flushMicrotasks()
   assert.deepEqual(legacyCalls, ['skills.list'])
   legacyPanel.dispose()
+})
+
+test('skills.sh search: input mode switching, debounce, stale response drop, badges, empty and error states', async () => {
+  // Verify install count formatting matches the spec in both zh and en.
+  assert.equal(formatInstallCount(0), '0')
+  assert.equal(formatInstallCount(999), '999')
+  assert.equal(formatInstallCount(1000), '1K')
+  assert.equal(formatInstallCount(1300), '1.3K')
+  assert.equal(formatInstallCount(9950), '10K')
+  assert.equal(formatInstallCount(48_000), '48K')
+  assert.equal(formatInstallCount(916_000), '916K')
+  assert.equal(formatInstallCount(999_500), '1M')
+  assert.equal(formatInstallCount(1_300_000), '1.3M')
+
+  // Manual scheduler so debounce timers run deterministically without real sleeps.
+  const timers: { fn: () => void; ms: number; cancelled: boolean }[] = []
+  const schedule: Scheduler = (fn, ms) => {
+    const entry = { fn, ms, cancelled: false }
+    timers.push(entry)
+    return () => {
+      entry.cancelled = true
+    }
+  }
+  const flushTimers = () => {
+    for (const t of [...timers]) {
+      if (!t.cancelled) {
+        t.cancelled = true
+        t.fn()
+      }
+    }
+  }
+
+  const searchCalls: { query: string; signal?: AbortSignal }[] = []
+  const pendingSearches = new Map<string, (value: unknown) => void>()
+  const scanCalls: string[] = []
+
+  const libraryList = makeListResultFixture('/srv/w', LIB, [
+    makeSkillFixture('/srv/w', LIB, 'impeccable', {
+      agents: [],
+      source: { type: 'github', repo: 'PBAKAUS/impeccable' }
+    }),
+    makeSkillFixture('/srv/w', LIB, 'frontend-design', {
+      agents: [],
+      source: { type: 'github', repo: 'anthropics/skills' }
+    }),
+    makeSkillFixture('/srv/w', LIB, 'no-source-skill', {
+      agents: []
+    })
+  ])
+
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: libraryList }),
+      'skills.search': (input, options) => {
+        const query = (input as { query: string }).query
+        searchCalls.push({ query, signal: options?.signal })
+        return new Promise((resolve) => {
+          pendingSearches.set(query, resolve)
+        })
+      },
+      'skills.installScan': (input) => {
+        const url = (input as { url: string }).url
+        scanCalls.push(url)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'install',
+            phase: 'scan',
+            workspace: '/srv/w',
+            library: LIB,
+            token: 'a'.repeat(24),
+            source: { owner: 'acme', repo: 'pack', ref: null, path: '', url, commit: '1'.repeat(40) },
+            candidates: [],
+            truncated: false,
+            errors: []
+          }
+        }
+      }
+    }
+  })
+
+  const controller = new PanelController(bridge, undefined, undefined, schedule)
+  controller.start()
+  await flushMicrotasks()
+
+  controller.openInstall()
+  let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('搜索 skills.sh，或粘贴 GitHub 链接'))
+
+  // Fewer than 2 non-space characters must not schedule a search.
+  controller.updateInstallUrl('f')
+  controller.updateInstallUrl(' f ')
+  assert.equal(timers.length, 0)
+  assert.equal(searchCalls.length, 0)
+
+  // Typing triggers a 300 ms debounce; typing again cancels the first timer.
+  controller.updateInstallUrl('fr')
+  assert.equal(timers.length, 1)
+  assert.equal(timers[0].ms, SEARCH_DEBOUNCE_MS)
+  controller.updateInstallUrl('old')
+  assert.equal(timers[0].cancelled, true)
+  assert.equal(timers.length, 2)
+  flushTimers()
+  await flushMicrotasks()
+  assert.deepEqual(searchCalls.map((c) => c.query), ['old'])
+  assert.equal(controller.getState().install?.searchLoading, true)
+  // Searching must not lock the panel or disable typing.
+  assert.equal(isPanelBusy(controller.getState()), false)
+
+  // Start a newer query while "old" is still in flight; "old" is aborted and its late reply ignored.
+  controller.updateInstallUrl('frontend')
+  assert.equal(searchCalls[0].signal?.aborted, true)
+  flushTimers()
+  await flushMicrotasks()
+  assert.deepEqual(searchCalls.map((c) => c.query), ['old', 'frontend'])
+
+  // Resolve the newer query first, then resolve the stale older query afterwards.
+  pendingSearches.get('frontend')!({
+    ok: true,
+    target: null,
+    result: {
+      query: 'frontend',
+      results: [
+        { name: 'frontend-design', source: 'anthropics/skills', skillId: 'frontend-design', installs: 1_300_000 },
+        { name: 'design-taste-frontend', source: 'leonxlnx/taste-skill', skillId: 'design-taste-frontend', installs: 916_000 },
+        { name: 'frontend-design', source: 'pbakaus/impeccable', skillId: 'frontend-design', installs: 53_000 },
+        { name: 'impeccable', source: 'pbakaus/impeccable', skillId: 'impeccable', installs: 48_000 },
+        { name: 'no-source-skill', source: 'other/repo', skillId: 'no-source-skill', installs: 999 },
+        { name: 'external-one', source: 'gitlab.com/org/repo', skillId: 'external-one', installs: 500 }
+      ]
+    }
+  })
+  await flushMicrotasks()
+  pendingSearches.get('old')!({
+    ok: true,
+    target: null,
+    result: {
+      query: 'old',
+      results: [{ name: 'stale-entry', source: 'stale/repo', skillId: 'stale-entry', installs: 10 }]
+    }
+  })
+  await flushMicrotasks()
+
+  assert.equal(controller.getState().install?.searchQuery, 'frontend')
+  assert.equal(controller.getState().install?.searchResults?.length, 6)
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('skills.sh · 6 个结果'))
+  assert.ok(!html.includes('stale-entry'))
+  assert.ok(html.includes('1.3M'))
+  assert.ok(html.includes('916K'))
+  assert.ok(html.includes('53K'))
+  assert.ok(html.includes('48K'))
+  assert.ok(html.includes('999'))
+  // Same name + same source (case-insensitive) -> green "✓ 库里有" badge and NO "+" button for those rows.
+  assert.ok(html.includes('install-badge--success">✓ 库里有</span>'))
+  assert.ok(!html.includes('data-action="install-search-pick" data-index="0"'))
+  assert.ok(!html.includes('data-action="install-search-pick" data-index="3"'))
+  // Fresh row keeps an enabled "+" button.
+  assert.ok(html.includes('data-action="install-search-pick" data-index="1" data-skill="design-taste-frontend" data-source="leonxlnx/taste-skill" title="安装" aria-label="安装">'))
+  // Same name + different source (index 2) and same name + missing source (index 4) -> yellow "同名" + keep "+".
+  assert.ok(html.includes('install-badge--warning">同名</span>'))
+  assert.ok(html.includes('data-action="install-search-pick" data-index="2"'))
+  assert.ok(html.includes('data-action="install-search-pick" data-index="4"'))
+  // Non-GitHub source (index 5) -> disabled "+" with tooltip "只支持 GitHub 来源".
+  assert.ok(html.includes('data-index="5" data-skill="external-one" data-source="gitlab.com/org/repo" title="只支持 GitHub 来源" aria-label="只支持 GitHub 来源" disabled'))
+
+  // English rendering of search results has no Chinese left.
+  await inEnglish(() => {
+    const enHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+    const text = enHtml.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<svg[\s\S]*?<\/svg>/g, '')
+    assert.ok(!CJK.test(text), `Chinese left: ${text.match(/.{0,40}[\u4e00-\u9fff]+.{0,40}/)?.[0]}`)
+    assert.ok(enHtml.includes('skills.sh · 6 results'))
+    assert.ok(enHtml.includes('✓ In library'))
+    assert.ok(enHtml.includes('Same name'))
+    assert.ok(enHtml.includes('GitHub sources only'))
+  })
+
+  // Empty search result renders the empty hint.
+  controller.updateInstallUrl('zzznope')
+  flushTimers()
+  await flushMicrotasks()
+  pendingSearches.get('zzznope')!({ ok: true, target: null, result: { query: 'zzznope', results: [] } })
+  await flushMicrotasks()
+  assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('skills.sh 上没有找到'))
+
+  // Unreachable / error renders fallback hint and never breaks the GitHub link path.
+  controller.updateInstallUrl('broken')
+  flushTimers()
+  await flushMicrotasks()
+  pendingSearches.get('broken')!({
+    ok: false,
+    target: null,
+    error: { code: 'search_unreachable', message: 'offline' }
+  })
+  await flushMicrotasks()
+  assert.ok(
+    renderPanelHtml(controller.getState(), TEST_ASSETS).includes(
+      'skills.sh 暂时连不上，可以直接粘贴 GitHub 链接'
+    )
+  )
+
+  // Pasting a GitHub link clears search state, skips skills.search, and runs skills.installScan.
+  const searchCountBeforeLink = searchCalls.length
+  for (const link of ['github.com/acme/pack', 'www.github.com/acme/pack', 'https://github.com/acme/pack']) {
+    controller.updateInstallUrl(link)
+    flushTimers()
+    assert.equal(searchCalls.length, searchCountBeforeLink)
+    assert.equal(controller.getState().install?.searchResults, null)
+    assert.equal(controller.getState().install?.searchError, false)
+  }
+  await controller.scanInstall()
+  assert.deepEqual(scanCalls, ['https://github.com/acme/pack'])
+  controller.dispose()
+})
+
+test('skills.sh search "+" click: scan and install single, overwrite confirm, not found, and problem error', async () => {
+  const received: { name: string; input: unknown }[] = []
+  let listCalls = 0
+  let resolveScan: ((value: unknown) => void) | null = null
+  let nextScanResult: unknown = null
+
+  const candidate = (name: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    displayName: name,
+    description: `${name} desc`,
+    path: `skills/${name}`,
+    fileCount: 1,
+    totalBytes: 10,
+    exists: false,
+    problem: null,
+    ...extra
+  })
+
+  const makeScanResponse = (url: string, candidates: unknown[]) => ({
+    ok: true,
+    target: remoteTarget,
+    result: {
+      ok: true,
+      command: 'install',
+      phase: 'scan',
+      workspace: '/srv/w',
+      library: LIB,
+      token: 'b'.repeat(24),
+      source: { owner: 'owner', repo: 'repo', ref: null, path: '', url, commit: '2'.repeat(40) },
+      candidates,
+      truncated: false,
+      errors: []
+    }
+  })
+
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: makeListResultFixture('/srv/w', LIB, [
+            makeSkillFixture('/srv/w', LIB, 'existing-skill', { agents: [] })
+          ])
+        }
+      },
+      'skills.search': (input) => ({
+        ok: true,
+        target: null,
+        result: {
+          query: (input as { query: string }).query,
+          results: [
+            { name: 'Fresh Display', source: 'acme/fresh-repo', skillId: 'fresh-skill', installs: 12_000 },
+            { name: 'existing-skill', source: 'acme/other-repo', skillId: 'existing-skill', installs: 5_000 },
+            { name: 'missing-skill', source: 'acme/empty-repo', skillId: 'missing-skill', installs: 1_000 },
+            { name: 'huge-skill', source: 'acme/huge-repo', skillId: 'huge-skill', installs: 500 }
+          ]
+        }
+      }),
+      'skills.installScan': (input) => {
+        received.push({ name: 'skills.installScan', input })
+        if (nextScanResult === 'DEFER') {
+          return new Promise((resolve) => {
+            resolveScan = resolve
+          })
+        }
+        return nextScanResult
+      },
+      'skills.install': (input) => {
+        received.push({ name: 'skills.install', input })
+        const names = (input as { names: string[] }).names
+        const replace = (input as { replace?: boolean }).replace === true
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: {
+            ok: true,
+            command: 'install',
+            phase: 'install',
+            workspace: '/srv/w',
+            library: LIB,
+            installed: names.map((name) => ({
+              name,
+              path: `skills/${name}`,
+              replaced: replace,
+              trashedPath: replace ? '/trash' : null,
+              fileCount: 1
+            })),
+            failed: [],
+            errors: []
+          }
+        }
+      }
+    }
+  })
+
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+
+  // 1. Click "+" on a fresh skill: spinner on clicked row, other "+" disabled, scan -> install single -> refresh list.
+  controller.openInstall()
+  controller.updateInstallUrl('fresh')
+  await controller.scanInstall() // triggers immediate skills.search for non-URL input
+  const entries = controller.getState().install!.searchResults!
+  assert.equal(entries.length, 4)
+
+  nextScanResult = 'DEFER'
+  const freshPromise = controller.installFromSearch(entries[0])
+  await flushMicrotasks()
+  assert.equal(isPanelBusy(controller.getState()), true)
+  let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  // Clicked row (index 0) shows spinner; all "+" buttons are disabled while busy.
+  assert.ok(html.includes('data-index="0" data-skill="fresh-skill" data-source="acme/fresh-repo" title="安装" aria-label="安装" disabled><span class="spinner"'))
+  assert.ok(html.includes('data-index="1" data-skill="existing-skill" data-source="acme/other-repo" title="安装" aria-label="安装" disabled><svg'))
+
+  const listsBefore = listCalls
+  resolveScan!(
+    makeScanResponse('https://github.com/acme/fresh-repo', [
+      candidate('other-in-repo'),
+      candidate('fresh-skill')
+    ])
+  )
+  await freshPromise
+  assert.deepEqual(received, [
+    {
+      name: 'skills.installScan',
+      input: { url: 'https://github.com/acme/fresh-repo', workspaceId: remoteTarget.workspaceId }
+    },
+    {
+      name: 'skills.install',
+      input: {
+        token: 'b'.repeat(24),
+        names: ['fresh-skill'],
+        replace: false,
+        workspaceId: remoteTarget.workspaceId
+      }
+    }
+  ])
+  assert.equal(controller.getState().install, null)
+  assert.equal(listCalls, listsBefore + 1)
+  assert.ok(controller.getState().installNotice?.includes('fresh-skill'))
+
+  // 2. Click "+" on an existing skill -> warning overwrite confirmation -> confirm installs with replace: true.
+  received.length = 0
+  controller.openInstall()
+  controller.updateInstallUrl('existing')
+  await controller.scanInstall()
+  const existingEntries = controller.getState().install!.searchResults!
+  nextScanResult = makeScanResponse('https://github.com/acme/other-repo', [
+    candidate('existing-skill', { exists: true })
+  ])
+  await controller.installFromSearch(existingEntries[1])
+  // Must stop for confirmation before calling skills.install.
+  assert.equal(received.length, 1)
+  assert.equal(received[0].name, 'skills.installScan')
+  assert.equal(controller.getState().install?.quickConfirm?.name, 'existing-skill')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('将覆盖库里已有的 existing-skill'))
+  assert.ok(html.includes('data-action="install-search-confirm"'))
+  assert.ok(html.includes('覆盖并安装'))
+
+  // English confirmation has no Chinese left.
+  await inEnglish(() => {
+    const enHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+    const text = enHtml.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<svg[\s\S]*?<\/svg>/g, '')
+    assert.ok(!CJK.test(text), `Chinese left: ${text.match(/.{0,40}[\u4e00-\u9fff]+.{0,40}/)?.[0]}`)
+    assert.ok(enHtml.includes('Replace and install'))
+  })
+
+  const listsBeforeReplace = listCalls
+  await controller.confirmSearchInstall()
+  assert.deepEqual(received[1], {
+    name: 'skills.install',
+    input: {
+      token: 'b'.repeat(24),
+      names: ['existing-skill'],
+      replace: true,
+      workspaceId: remoteTarget.workspaceId
+    }
+  })
+  assert.equal(controller.getState().install, null)
+  assert.equal(listCalls, listsBeforeReplace + 1)
+
+  // 3. Candidate not found in scanned repo -> error callout in the box naming the skill/repo.
+  received.length = 0
+  controller.openInstall()
+  controller.updateInstallUrl('missing')
+  await controller.scanInstall()
+  const missEntries = controller.getState().install!.searchResults!
+  nextScanResult = makeScanResponse('https://github.com/acme/empty-repo', [candidate('unrelated')])
+  await controller.installFromSearch(missEntries[2])
+  assert.equal(received.length, 1)
+  assert.equal(controller.getState().install?.error?.code, 'SEARCH_SKILL_NOT_FOUND')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('acme/empty-repo'))
+  assert.ok(html.includes('missing-skill'))
+
+  // 4. Candidate has a problem (e.g. IMPORT_TOO_LARGE) -> error callout naming the reason.
+  nextScanResult = makeScanResponse('https://github.com/acme/huge-repo', [
+    candidate('huge-skill', { problem: { code: 'IMPORT_TOO_LARGE', message: 'too big' } })
+  ])
+  await controller.installFromSearch(missEntries[3])
+  assert.equal(controller.getState().install?.error?.code, 'SEARCH_CANDIDATE_PROBLEM')
+  html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('huge-skill'))
+  assert.ok(html.includes('超过 50 MiB'))
+
+  controller.dispose()
+})
+
+// A skill missing from a scanned repo has two real causes (seen on live skills.sh data): a repo
+// with more than 200 skills where the scan stopped early, and a stale skills.sh index entry.
+test('search install: not-found message explains truncated scans and stale index entries', async () => {
+  assert.ok(formatSearchSkillNotFound('x', 'o/r', true).includes('200'))
+  assert.ok(formatSearchSkillNotFound('x', 'o/r', true).includes('粘贴'))
+  assert.ok(formatSearchSkillNotFound('x', 'o/r').includes('改名'))
+  await inEnglish(() => {
+    assert.ok(!CJK.test(formatSearchSkillNotFound('x', 'o/r', true)))
+    assert.ok(!CJK.test(formatSearchSkillNotFound('x', 'o/r')))
+  })
 })

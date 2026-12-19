@@ -15,6 +15,8 @@ import {
   type PluginInfo,
   type RemoveResult,
   type ResyncResult,
+  type SkillSearchEntry,
+  type SkillSearchResult,
   type SkillsResponse,
   type TargetInfo,
   type ToggleResult,
@@ -27,6 +29,8 @@ import {
 import {
   computeNextAgents,
   formatInstallDone,
+  formatSearchCandidateProblem,
+  formatSearchSkillNotFound,
   formatTrashDeletedNotice,
   formatTrashEmptiedNotice,
   formatTrashRestoredNotice
@@ -37,13 +41,17 @@ import {
   applySetAgentsSuccess,
   CATEGORY_ORDER_STORAGE_KEY,
   COLLAPSED_SECTIONS_STORAGE_KEY,
+  createEmptyInstallState,
   createInitialState,
   defaultInstallSelection,
   getInstallOverwrites,
   getOrderedTagCounts,
+  hasSearchableQuery,
   activeCardAgents,
   selectableAgents,
   isCategoryGlobal,
+  isGithubLinkInput,
+  isGithubRepoSource,
   isPanelBusy,
   isValidCachedUpdateCheck,
   openCategoryRenameState,
@@ -53,6 +61,7 @@ import {
   parseSkillSummaries,
   renameCategoryInOrder,
   reorderCategories,
+  searchEntryKey,
   selectCategory,
   shouldAutoCheckUpdate,
   SKILL_SUMMARIES_STORAGE_KEY,
@@ -87,7 +96,7 @@ export type FrameBridge = {
 
 export type StateListener = (state: PanelState, meta?: { inputOnly?: boolean }) => void
 
-function failure<T extends OrcaSkillResult>(err: unknown): SkillsResponse<T> {
+function failure<T = OrcaSkillResult>(err: unknown): SkillsResponse<T> {
   const code = (err as { code?: unknown } | null)?.code
   return {
     ok: false,
@@ -125,6 +134,8 @@ const defaultScheduler: Scheduler = (fn, ms) => {
  */
 export const NO_WORKSPACE_RETRY_MS = 3_000
 export const NO_WORKSPACE_RETRY_MAX = 10
+/** Debounce delay before querying skills.sh as the user types in the install box. */
+export const SEARCH_DEBOUNCE_MS = 300
 
 function withSkillAgents(
   list: ListResult | null,
@@ -167,6 +178,12 @@ export class PanelController {
   private noWorkspaceRetryCancel: (() => void) | null = null
   /** Retries used in the current round; a load the user or Orca starts begins a new round. */
   private noWorkspaceRetryCount = 0
+  /** Cancels the pending skills.sh search debounce timer. */
+  private searchDebounceCancel: (() => void) | null = null
+  /** Aborts the in-flight skills.sh search request when a newer query supersedes it. */
+  private searchAbort: AbortController | null = null
+  /** Monotonic counter so stale skills.sh responses never overwrite a newer query. */
+  private searchSeq = 0
 
   constructor(
     bridge: FrameBridge,
@@ -205,6 +222,9 @@ export class PanelController {
       next = { ...next, revalidating: false }
       // The rest of the cached list still needs its reload once the change is done.
       this.queuedBackgroundRefresh = true
+    }
+    if (this.state.install !== null && next.install === null) {
+      this.cancelInstallSearch()
     }
     this.state = next
     for (const listener of this.listeners) {
@@ -395,6 +415,7 @@ export class PanelController {
   dispose(): void {
     this.disposed = true
     this.stopNoWorkspaceRetry()
+    this.cancelInstallSearch()
     this.abortController.abort()
     for (const d of this.disposables) {
       try {
@@ -1310,32 +1331,166 @@ export class PanelController {
     this.drainQueuedRefresh()
   }
 
+  private cancelInstallSearch(): void {
+    if (this.searchDebounceCancel) {
+      this.searchDebounceCancel()
+      this.searchDebounceCancel = null
+    }
+    if (this.searchAbort) {
+      this.searchAbort.abort()
+      this.searchAbort = null
+    }
+    this.searchSeq += 1
+  }
+
   openInstall(): void {
     if (this.state.install !== null) return
+    this.cancelInstallSearch()
     this.patchState({
       localOpen: false,
-      install: { url: '', scan: null, selected: [], error: null },
+      install: createEmptyInstallState(),
       installNotice: null,
       trash: null
     })
   }
 
   closeInstall(): void {
-    if (this.state.pendingAction?.kind === 'installScan' || this.state.pendingAction?.kind === 'install') {
+    const kind = this.state.pendingAction?.kind
+    if (kind === 'installScan' || kind === 'install' || kind === 'installSearch') {
       return
     }
+    this.cancelInstallSearch()
     if (this.state.install !== null) this.patchState({ install: null })
   }
 
   updateInstallUrl(value: string): void {
     const install = this.state.install
     if (!install) return
-    // Typing keeps the field as it is; a new link drops the old result.
-    const reset = install.scan !== null || install.error !== null
+    this.cancelInstallSearch()
+
+    if (hasSearchableQuery(value)) {
+      // Search mode: drop any old GitHub scan/error/overwrite prompt and schedule a debounced search.
+      const clearVisual =
+        install.scan !== null ||
+        install.error !== null ||
+        install.searchError ||
+        install.searchLoading ||
+        install.quickConfirm !== null
+      const nextInstall = {
+        ...install,
+        url: value,
+        ...(clearVisual
+          ? {
+              scan: null,
+              selected: [],
+              error: null,
+              searchError: false,
+              searchLoading: false,
+              quickConfirm: null
+            }
+          : {})
+      }
+      this.setState({ ...this.state, install: nextInstall }, { inputOnly: !clearVisual })
+      const query = value.trim()
+      const seq = this.searchSeq
+      this.searchDebounceCancel = this.schedule(() => {
+        this.searchDebounceCancel = null
+        void this.runSkillsSearch(query, seq)
+      }, SEARCH_DEBOUNCE_MS)
+      return
+    }
+
+    // GitHub link mode or too-short input: drop any old scan, error, or search results.
+    const reset =
+      install.scan !== null ||
+      install.error !== null ||
+      install.searchQuery !== null ||
+      install.searchResults !== null ||
+      install.searchLoading ||
+      install.searchError ||
+      install.quickConfirm !== null
     this.setState(
-      { ...this.state, install: { ...install, url: value, ...(reset ? { scan: null, selected: [], error: null } : {}) } },
+      {
+        ...this.state,
+        install: {
+          ...install,
+          url: value,
+          ...(reset
+            ? {
+                scan: null,
+                selected: [],
+                error: null,
+                searchQuery: null,
+                searchResults: null,
+                searchLoading: false,
+                searchError: false,
+                quickConfirm: null
+              }
+            : {})
+        }
+      },
       { inputOnly: !reset }
     )
+  }
+
+  private async runSkillsSearch(query: string, seq: number): Promise<void> {
+    if (this.disposed || this.signal.aborted || seq !== this.searchSeq) return
+    const install = this.state.install
+    if (!install || install.url.trim() !== query || !hasSearchableQuery(query)) return
+
+    const searchAbort = new AbortController()
+    this.searchAbort = searchAbort
+    this.patchState({
+      install: {
+        ...install,
+        scan: null,
+        selected: [],
+        error: null,
+        searchLoading: true,
+        searchError: false,
+        quickConfirm: null
+      }
+    })
+
+    let response: SkillsResponse<SkillSearchResult>
+    try {
+      response = (await this.bridge.plugin.request(
+        'skills.search',
+        { query },
+        { signal: searchAbort.signal, timeoutMs: 15_000 }
+      )) as SkillsResponse<SkillSearchResult>
+    } catch (err) {
+      response = failure<SkillSearchResult>(err)
+    } finally {
+      if (this.searchAbort === searchAbort) this.searchAbort = null
+    }
+
+    // Ignore stale replies from older queries, closed boxes, or disposed controllers.
+    if (this.disposed || this.signal.aborted || seq !== this.searchSeq) return
+    const current = this.state.install
+    if (!current) return
+
+    if (response.ok && response.result) {
+      this.patchState({
+        install: {
+          ...current,
+          searchQuery: response.result.query,
+          searchResults: response.result.results,
+          searchLoading: false,
+          searchError: false
+        }
+      })
+    } else {
+      this.patchState({
+        install: {
+          ...current,
+          searchQuery: query,
+          searchResults: null,
+          searchLoading: false,
+          searchError: true
+        }
+      })
+    }
   }
 
   toggleInstallPick(name: string): void {
@@ -1352,9 +1507,30 @@ export class PanelController {
     if (!install || isPanelBusy(this.state)) return
     const url = install.url.trim()
     if (!url) return
+
+    // Non-GitHub text runs an immediate skills.sh search instead of scanning as a repo URL.
+    if (!isGithubLinkInput(url)) {
+      if (hasSearchableQuery(url)) {
+        this.cancelInstallSearch()
+        await this.runSkillsSearch(url, this.searchSeq)
+      }
+      return
+    }
+
+    this.cancelInstallSearch()
     this.patchState({
       pendingAction: { kind: 'installScan' },
-      install: { ...install, scan: null, selected: [], error: null }
+      install: {
+        ...install,
+        scan: null,
+        selected: [],
+        error: null,
+        searchQuery: null,
+        searchResults: null,
+        searchLoading: false,
+        searchError: false,
+        quickConfirm: null
+      }
     })
 
     let response: SkillsResponse<InstallScanResult>
@@ -1382,6 +1558,166 @@ export class PanelController {
           scan,
           selected: scan ? defaultInstallSelection(scan) : [],
           error: scan ? null : (response.error ?? { code: 'request_failed', message: 'No reply.' })
+        }
+      })
+    }
+    this.patchState({ pendingAction: null })
+    this.drainQueuedRefresh()
+  }
+
+  /**
+   * Clicking "+" on a skills.sh result scans its GitHub repo, finds the matching skill, and either
+   * installs it straight away or asks for overwrite confirmation when the library already has it.
+   */
+  async installFromSearch(entry: SkillSearchEntry): Promise<void> {
+    const install = this.state.install
+    if (!install || isPanelBusy(this.state) || !isGithubRepoSource(entry.source)) return
+    this.cancelInstallSearch()
+    const key = searchEntryKey(entry)
+    this.patchState({
+      pendingAction: { kind: 'installSearch', key },
+      install: { ...install, error: null, quickConfirm: null, searchLoading: false }
+    })
+
+    let scanRes: SkillsResponse<InstallScanResult>
+    try {
+      scanRes = (await this.bridge.plugin.request(
+        'skills.installScan',
+        { url: `https://github.com/${entry.source}`, ...this.workspaceGuard() },
+        { signal: this.signal, timeoutMs: 180_000 }
+      )) as SkillsResponse<InstallScanResult>
+    } catch (err) {
+      scanRes = failure<InstallScanResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(scanRes)) return
+
+    const current = this.state.install
+    if (!current) {
+      this.patchState({ pendingAction: null })
+      this.drainQueuedRefresh()
+      return
+    }
+
+    if (!scanRes.ok || !scanRes.result) {
+      this.patchState({
+        pendingAction: null,
+        install: {
+          ...current,
+          error: scanRes.error ?? { code: 'request_failed', message: 'No reply.' }
+        }
+      })
+      this.drainQueuedRefresh()
+      return
+    }
+
+    const scan = scanRes.result
+    const candidate =
+      scan.candidates.find((c) => c.name === entry.skillId) ??
+      scan.candidates.find((c) => c.name === entry.name) ??
+      null
+
+    if (!candidate || !scan.token) {
+      this.patchState({
+        pendingAction: null,
+        install: {
+          ...current,
+          error: {
+            code: 'SEARCH_SKILL_NOT_FOUND',
+            message: formatSearchSkillNotFound(entry.skillId || entry.name, entry.source, scan.truncated === true)
+          }
+        }
+      })
+      this.drainQueuedRefresh()
+      return
+    }
+
+    if (candidate.problem !== null) {
+      this.patchState({
+        pendingAction: null,
+        install: {
+          ...current,
+          error: {
+            code: 'SEARCH_CANDIDATE_PROBLEM',
+            message: formatSearchCandidateProblem(candidate.name, candidate.problem)
+          }
+        }
+      })
+      this.drainQueuedRefresh()
+      return
+    }
+
+    if (candidate.exists) {
+      // Ask before replacing an existing library copy, keeping the scan token for the confirm click.
+      this.patchState({
+        pendingAction: null,
+        install: {
+          ...current,
+          quickConfirm: {
+            key,
+            token: scan.token,
+            name: candidate.name,
+            source: entry.source
+          }
+        }
+      })
+      this.drainQueuedRefresh()
+      return
+    }
+
+    await this.finishSingleSearchInstall(scan.token, candidate.name, false)
+  }
+
+  async confirmSearchInstall(): Promise<void> {
+    const install = this.state.install
+    const confirm = install?.quickConfirm
+    if (!install || !confirm || isPanelBusy(this.state)) return
+    this.patchState({
+      pendingAction: { kind: 'installSearch', key: confirm.key },
+      install: { ...install, error: null }
+    })
+    await this.finishSingleSearchInstall(confirm.token, confirm.name, true)
+  }
+
+  cancelSearchInstallConfirm(): void {
+    const install = this.state.install
+    if (!install?.quickConfirm || isPanelBusy(this.state)) return
+    this.patchState({ install: { ...install, quickConfirm: null } })
+  }
+
+  private async finishSingleSearchInstall(
+    token: string,
+    name: string,
+    replace: boolean
+  ): Promise<void> {
+    let response: SkillsResponse<InstallResult>
+    try {
+      response = (await this.bridge.plugin.request(
+        'skills.install',
+        { token, names: [name], replace, ...this.workspaceGuard() },
+        { signal: this.signal, timeoutMs: 180_000 }
+      )) as SkillsResponse<InstallResult>
+    } catch (err) {
+      response = failure<InstallResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(response)) return
+
+    const installed = response.result?.installed.map((i) => i.name) ?? []
+    if (installed.length > 0) {
+      this.patchState({
+        install: null,
+        installNotice: formatInstallDone(installed),
+        ...(response.error ? { error: response.error } : {})
+      })
+      await this.fetchList()
+      if (this.signal.aborted || this.disposed) return
+    } else if (this.state.install) {
+      this.patchState({
+        install: {
+          ...this.state.install,
+          quickConfirm: null,
+          error: response.error ?? { code: 'request_failed', message: 'Nothing was installed.' }
         }
       })
     }

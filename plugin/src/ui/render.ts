@@ -31,11 +31,16 @@ import {
   COUPLED_CODEX_ANTIGRAVITY_HINT,
   FOOTER_HINT,
   formatInstallButton,
+  formatInstallCount,
   formatInstallOverwrite,
   formatInstallProblem,
   formatInstallSourceLine,
+  formatSearchMeta,
   INSTALL_TOOLTIP,
   INSTALL_URL_PLACEHOLDER,
+  SEARCH_EMPTY_TEXT,
+  SEARCH_ERROR_TEXT,
+  SEARCH_GITHUB_ONLY_TIP,
   truncateDescription,
   formatAgentTooltip,
   formatAllAgentsTooltip,
@@ -68,6 +73,7 @@ import {
   getCategorySkillCount,
   getInstallOverwrites,
   getOrderedTagCounts,
+  getSearchLibraryStatus,
   selectableAgents,
   getResolvedAgents,
   activeCardAgents,
@@ -75,8 +81,11 @@ import {
   getSkillSections,
   getTrashBadgeCount,
   isCategoryGlobal,
+  isGithubLinkInput,
+  isGithubRepoSource,
   isPanelBusy,
   isSectionCollapsed,
+  searchEntryKey,
   type PanelState,
   type SectionId
 } from './state'
@@ -216,15 +225,32 @@ function renderInstallBox(state: PanelState): string {
   if (!install) return ''
   const scanning = state.pendingAction?.kind === 'installScan'
   const installing = state.pendingAction?.kind === 'install'
+  const searchInstalling = state.pendingAction?.kind === 'installSearch'
+  const searchInstallKey = searchInstalling && state.pendingAction?.kind === 'installSearch'
+    ? state.pendingAction.key
+    : null
   const busy = isPanelBusy(state)
+  const linkMode = isGithubLinkInput(install.url)
+  const submitLabel = linkMode ? L('检测', 'Scan') : L('搜索', 'Search')
 
   const inputRow = `<div class="install-row">
     <input type="text" class="install-input" data-action="install-url" placeholder="${escapeHtml(INSTALL_URL_PLACEHOLDER())}" value="${escapeHtml(install.url)}" spellcheck="false" autocomplete="off"${busy ? ' disabled' : ''} />
-    <button type="button" class="icon-btn icon-btn--sm icon-btn--accent" data-action="install-scan" title="${L('检测', 'Scan')}" aria-label="${L('检测', 'Scan')}"${busy ? ' disabled' : ''}>${scanning ? iconSpinner(13) : iconSearch(13)}</button>
-    <button type="button" class="icon-btn icon-btn--sm" data-action="close-install" title="${L('关闭', 'Close')}" aria-label="${L('关闭', 'Close')}"${scanning || installing ? ' disabled' : ''}>${iconClose(13)}</button>
+    <button type="button" class="icon-btn icon-btn--sm icon-btn--accent" data-action="install-scan" title="${escapeHtml(submitLabel)}" aria-label="${escapeHtml(submitLabel)}"${busy ? ' disabled' : ''}>${scanning || install.searchLoading ? iconSpinner(13) : iconSearch(13)}</button>
+    <button type="button" class="icon-btn icon-btn--sm" data-action="close-install" title="${L('关闭', 'Close')}" aria-label="${L('关闭', 'Close')}"${scanning || installing || searchInstalling ? ' disabled' : ''}>${iconClose(13)}</button>
   </div>`
 
   const errorHtml = install.error ? renderErrorCallout(install.error) : ''
+
+  const confirm = install.quickConfirm
+  const confirmHtml = confirm
+    ? `<section class="callout callout--warning install-search-confirm" role="alert">
+        <p class="callout-body">${escapeHtml(formatInstallOverwrite([confirm.name]))}</p>
+        <div class="callout-actions">
+          <button type="button" class="dialog-btn dialog-btn--warning" data-action="install-search-confirm"${busy ? ' disabled' : ''}>${searchInstallKey === confirm.key ? iconSpinner(12) : ''}${L('覆盖并安装', 'Replace and install')}</button>
+          <button type="button" class="dialog-btn dialog-btn--ghost" data-action="install-search-cancel"${busy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
+        </div>
+      </section>`
+    : ''
 
   let resultHtml = ''
   const scan = install.scan
@@ -270,12 +296,51 @@ function renderInstallBox(state: PanelState): string {
           <button type="button" class="dialog-btn ${btnTone}" data-action="install-confirm"${busy || count === 0 ? ' disabled' : ''}>${installing ? iconSpinner(12) : ''}${escapeHtml(formatInstallButton(count, overwrites.length > 0))}</button>
         </div>`
     }
+  } else if (install.searchError) {
+    resultHtml = `<p class="install-search-error" role="status">${escapeHtml(SEARCH_ERROR_TEXT())}</p>`
+  } else if (install.searchResults !== null) {
+    if (install.searchResults.length === 0) {
+      resultHtml = `<p class="install-empty">${escapeHtml(SEARCH_EMPTY_TEXT())}</p>`
+    } else {
+      const rows = install.searchResults
+        .map((entry, index) => {
+          const key = searchEntryKey(entry)
+          const rowBusy = searchInstallKey === key
+          const libStatus = getSearchLibraryStatus(state.list?.skills, entry)
+          const githubOk = isGithubRepoSource(entry.source)
+          const countHtml = `<span class="install-search-count" title="${escapeHtml(String(entry.installs))}">${iconDownload(11)}<span>${escapeHtml(formatInstallCount(entry.installs))}</span></span>`
+          let actionHtml: string
+          if (libStatus === 'in_library') {
+            actionHtml = `<span class="install-badge install-badge--success">✓ ${L('库里有', 'In library')}</span>`
+          } else {
+            const warnBadge =
+              libStatus === 'same_name'
+                ? `<span class="install-badge install-badge--warning">${L('同名', 'Same name')}</span>`
+                : ''
+            const btnTip = githubOk ? L('安装', 'Install') : SEARCH_GITHUB_ONLY_TIP()
+            const btnDisabled = !githubOk || busy
+            actionHtml = `${warnBadge}<button type="button" class="install-search-add" data-action="install-search-pick" data-index="${index}" data-skill="${escapeHtml(entry.skillId)}" data-source="${escapeHtml(entry.source)}" title="${escapeHtml(btnTip)}" aria-label="${escapeHtml(btnTip)}"${btnDisabled ? ' disabled' : ''}>${rowBusy ? iconSpinner(12) : iconPlus(12)}</button>`
+          }
+          return `<li class="install-search-row">
+            <div class="install-search-main">
+              <span class="install-search-name" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</span>
+              <span class="install-search-source" title="${escapeHtml(entry.source)}">${escapeHtml(entry.source)}</span>
+            </div>
+            ${countHtml}
+            ${actionHtml}
+          </li>`
+        })
+        .join('')
+      resultHtml = `<div class="install-search-meta"><span>${escapeHtml(formatSearchMeta(install.searchResults.length))}</span><span>${L('按安装量', 'By installs')}</span></div>
+        <ul class="install-search-list">${rows}</ul>`
+    }
   }
 
   return `<section class="install-box" aria-label="${escapeHtml(INSTALL_TOOLTIP())}">
     ${state.localSkills.length ? `<button class="dialog-btn" data-action="local-open"${busy ? ' disabled' : ''}>${L('导入本地 skill（含已忽略）', 'Import local skills (including ignored)')}</button>` : ''}
     ${inputRow}
     ${errorHtml}
+    ${confirmHtml}
     ${resultHtml}
   </section>`
 }
@@ -1159,6 +1224,20 @@ export function mountPanelView(
       }
       case 'install-confirm':
         void controller.installSelected()
+        break
+      case 'install-search-pick': {
+        const index = Number(btn.dataset.index)
+        const entry = Number.isInteger(index)
+          ? controller.getState().install?.searchResults?.[index]
+          : undefined
+        if (entry) void controller.installFromSearch(entry)
+        break
+      }
+      case 'install-search-confirm':
+        void controller.confirmSearchInstall()
+        break
+      case 'install-search-cancel':
+        controller.cancelSearchInstallConfirm()
         break
       case 'dismiss-install-notice':
         controller.dismissInstallNotice()
