@@ -105,15 +105,15 @@ const featurePageHtml = ({ title, points, panels, textWidth, panelWidth }) =>
   )
 
 // All wording of the images, per language. zh-CN is what the Orca catalog shows (plugin/assets/store);
-// en is written to docs/images/en for the English README. The panel itself only has a Chinese UI, so
-// the panel screenshots stay as they are and only the text beside them is translated.
+// en is written to docs/images/en for the English README. The English images use the English panel
+// previews (plugin/.preview/en), so text and panel speak the same language.
 const TEXT = {
   'zh-CN': {
     lead: '一套 skill 库，四个智能体同时生效。<br>按 Workspace 开关，互不影响。',
     toggleTitle: '按 Workspace<br>开关 skill',
     togglePoints: ['四个智能体一起生效', '只影响当前 Workspace', '也可以只给某几个智能体启用', '远程服务器和 Windows 本机都支持', '深色、浅色主题都适配'],
-    installTitle: '贴一个 GitHub 链接，就能装 skill',
-    installPoints: ['自动找出仓库里的所有 skill', '同名 skill 会提示，旧版本进回收站', '超过大小上限的 skill 不会装'],
+    installTitle: '搜索 skills.sh，<br>或贴 GitHub 链接',
+    installPoints: ['边打字边搜，按安装量排序', '点「＋」只装你要的那一个', '贴链接：列出仓库里所有 skill', '同名会先问，旧版本进回收站'],
     globalTitle: '按分类管理<br>整类设为全局',
     globalPoints: ['给 skill 分类，按分类筛选', '设为全局后，所有项目、所有智能体都能用', '同名冲突、失效链接直接在卡片上提示']
   },
@@ -121,8 +121,8 @@ const TEXT = {
     lead: 'One skill library, four agents.<br>Switch skills per workspace.',
     toggleTitle: 'Toggle skills<br>per workspace',
     togglePoints: ['All four agents at once', 'Only this workspace changes', 'Or enable it for just some agents', 'Remote servers and local Windows', 'Dark and light themes'],
-    installTitle: 'Paste a GitHub link, install skills',
-    installPoints: ['Finds every skill in the repo', 'Same name? The old copy goes to the bin', 'Skips skills over the size limit'],
+    installTitle: 'Search skills.sh,<br>or paste a GitHub link',
+    installPoints: ['Search as you type, sorted by installs', 'Click + to install just that skill', 'A link lists every skill in the repo', 'Same name? It asks first'],
     globalTitle: 'Categories,<br>global in one click',
     globalPoints: ['Tag skills and filter by category', 'Global: every project, every agent', 'Problems flagged right on the card']
   }
@@ -173,7 +173,10 @@ const imagesFor = (T) => [
     html: featurePage({
       title: T.installTitle,
       points: T.installPoints,
-      panels: [{ src: preview('preview-install'), height: 540 }]
+      panels: [
+        { src: preview('preview-search'), height: 540 },
+        { src: preview('preview-install'), height: 540 }
+      ]
     })
   },
   {

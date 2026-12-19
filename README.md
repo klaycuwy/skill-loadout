@@ -8,11 +8,13 @@
 
 English · [简体中文](README.zh-CN.md)
 
-![version](https://img.shields.io/badge/version-1.1.0-a78bfa)
+![version](https://img.shields.io/badge/version-1.2.0-a78bfa)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.274-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20Windows-555)
+
+> **Early release:** four agents only (Claude Code, Codex, Antigravity, CodeBuddy), macOS not tested yet. See [Status and known limitations](#status-and-known-limitations).
 
 <img src="docs/images/en/cover.png" alt="Skill Loadout panel: one skill library, four agents" width="860">
 
@@ -22,7 +24,7 @@ English · [简体中文](README.zh-CN.md)
 
 <a href="docs/media/promo.en.mp4"><img src="docs/media/promo-poster.en.jpg" alt="Watch the 30-second Skill Loadout demo" width="720"></a>
 
-A 30-second tour: one library for four agents, per-workspace switches, installing from GitHub and global categories.
+A 30-second tour: one library for four agents, per-workspace switches, skills.sh search and global categories.
 [Watch the video](docs/media/promo.en.mp4) · [中文版](docs/media/promo.zh-CN.mp4)
 
 ## Why
@@ -112,6 +114,22 @@ Also included: a **recycle bin** (deleted or replaced skills can be restored wit
 On a local Windows workspace every folder uses mirror mode, so no admin rights or Developer Mode are needed.
 When a skill in the library is updated, refreshing the panel automatically syncs its mirror copies across all registered workspaces and global directories; copies you edited manually are never overwritten.
 Skill Loadout never overwrites or deletes a folder it did not create.
+
+## Status and known limitations
+
+Skill Loadout 1.2 is in daily use, but it is still an early release. Please read this before installing:
+
+- **Four agents only.** It manages skills for Claude Code, Codex, Antigravity and CodeBuddy. Other agents Orca can run (Cursor, Gemini CLI, GitHub Copilot, OpenCode, Grok, Kiro, Qoder and others) are **not adapted yet**: their skill folders are not written.
+- **macOS has not been tested**, neither as a remote server nor as a local workspace.
+- **Tested setups:** remote Linux servers, local Linux workspaces and local Windows workspaces. A Windows machine used as a *remote server* is not supported.
+- **skills.sh search uses an undocumented API**, the one the `skills` CLI uses. If skills.sh changes it, search stops working; pasting a GitHub link keeps working.
+- **Installs come from public GitHub repositories only.** Other git hosts are not supported in the install box; local folders can be imported or copied into the library.
+- A repository scan lists at most 200 skills. For a very large repository, paste the link of the skill's own folder.
+- **No update-from-source yet.** Skills installed from GitHub are not re-checked for newer versions; install again to update. (Edits you make to the library itself do reach every workspace.)
+- The panel does not watch the disk. It refreshes when opened, when the workspace changes, after each action and on ⟳.
+- Agents see changes in **new** conversations; open ones usually need a restart.
+
+Bug reports and agent requests are welcome in [Issues](https://github.com/klaycuwy/skill-loadout/issues).
 
 ## Quick start
 

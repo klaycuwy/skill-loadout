@@ -8,7 +8,7 @@
 
 [English](README.md) · 简体中文
 
-![version](https://img.shields.io/badge/version-1.1.0-a78bfa)
+![version](https://img.shields.io/badge/version-1.2.0-a78bfa)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.274-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
@@ -22,7 +22,7 @@
 
 <a href="docs/media/promo.zh-CN.mp4"><img src="docs/media/promo-poster.zh-CN.jpg" alt="观看 30 秒 Skill Loadout 演示" width="720"></a>
 
-30 秒看完：一套 skill 库供四个智能体使用、按工作区开关、从 GitHub 安装、整类设为全局。
+30 秒看完：一套 skill 库供四个智能体使用、按工作区开关、搜索 skills.sh 安装、整类设为全局。
 [观看视频](docs/media/promo.zh-CN.mp4) · [English](docs/media/promo.en.mp4)
 
 ## 为什么做这个
@@ -90,6 +90,8 @@ Windows 本机之间**双向同步** skill 库。
 
 ## 工作原理
 
+> **早期版本**：目前只适配四个智能体（Claude Code、Codex、Antigravity、CodeBuddy），尚未在 macOS 上测试。详见[当前状态与已知限制](#当前状态与已知限制)。
+
 <img src="docs/images/how-it-works.zh-CN.png" alt="Skill Loadout 工作原理" width="100%">
 
 - skill 库在 `~/.orca-skill-library/skills/`（Windows 为 `%USERPROFILE%\.orca-skill-library\skills\`），
@@ -107,6 +109,22 @@ Windows 本机之间**双向同步** skill 库。
 | `.codebuddy/skills` | CodeBuddy | 软链接 |
 
 Windows 本机工作区全部使用镜像模式，不需要管理员权限或开发者模式。库里的 skill 更新后，面板刷新时会自动同步所有工作区和全局目录里的副本；你手动改过的副本不会被覆盖。不是本工具创建的目录，它绝不会覆盖或删除。
+
+## 当前状态与已知限制
+
+Skill Loadout 1.2 已经在日常使用，但还是早期版本。安装前请先看一下：
+
+- **只适配了四个智能体**：Claude Code、Codex、Antigravity、CodeBuddy。Orca 能运行的其他智能体（Cursor、Gemini CLI、GitHub Copilot、OpenCode、Grok、Kiro、Qoder 等）**还没有适配**，不会写入它们的 skill 目录。
+- **没有在 macOS 上测试过**，无论是作为远程服务器还是本机工作区。
+- **已测试的环境**：远程 Linux 服务器、Linux 本机工作区、Windows 本机工作区。把 Windows 电脑当作*远程服务器*暂不支持。
+- **skills.sh 搜索用的是未公开的接口**（`skills` 命令行工具在用的那个）。如果 skills.sh 改了接口，搜索会失效；贴 GitHub 链接安装不受影响。
+- **只能从公开的 GitHub 仓库安装**。安装框不支持其他 git 托管平台；本地文件夹可以用「导入」或直接复制进库。
+- 扫描一个仓库最多列出 200 个 skill。仓库特别大时，请贴那个 skill 所在文件夹的链接。
+- **还不能从来源自动更新**：从 GitHub 装的 skill 不会检查新版本，需要重新安装来更新。（你直接改库里的 skill，会同步到所有工作区。）
+- 面板不监听磁盘变化：打开面板、切换工作区、每次操作后以及点 ⟳ 时才刷新。
+- 智能体要在**新对话**里才能看到变化，已打开的对话通常需要重启。
+
+欢迎在 [Issues](https://github.com/klaycuwy/skill-loadout/issues) 反馈问题或提出想适配的智能体。
 
 ## 快速开始
 

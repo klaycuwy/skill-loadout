@@ -2,7 +2,7 @@
 
 Skill Loadout 分两部分：
 
-- **CLI `orca-skill`**（v1.1.0，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux 服务器需要在服务器上安装，macOS 服务器尚未测试；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
+- **CLI `orca-skill`**（v1.2.0，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux 服务器需要在服务器上安装，macOS 服务器尚未测试；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
 - **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区通过本地 `orca` 命令执行服务器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行插件自带的 `orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用硬链接/复制镜像模式，无需管理员权限或开发者模式）。
 
 按下面顺序做一遍即可。示例中的 `/服务器上的/工作区/路径`、`user@your-server` 和 `alice` 都是占位符。CLI 示例使用安装脚本的默认完整路径 `~/.orca-skill-library/bin/orca-skill`（脚本不会自动把它加入 `PATH`）；如果想直接输入 `orca-skill`，请自行把 `~/.orca-skill-library/bin` 加入 `PATH`（Windows 本机把 `%USERPROFILE%\.orca-skill-library\bin` 加入 `PATH`），或继续使用下面的完整路径。
@@ -35,7 +35,7 @@ Skill Loadout 分两部分：
    ```
    Library:   /home/你的用户名/.orca-skill-library
    Installed: /home/你的用户名/.orca-skill-library/bin/orca-skill
-   Smoke check: ok (1.1.0)
+   Smoke check: ok (1.2.0)
    ```
 
    脚本会创建 `~/.orca-skill-library/bin` 和 `~/.orca-skill-library/skills`，把 CLI 复制到 `~/.orca-skill-library/bin/orca-skill`（权限 0755），并检查 Node.js 版本（需要 Node.js 20+）。重复运行是安全的。脚本不会修改 `PATH`；下面所有 CLI 示例都使用完整路径。

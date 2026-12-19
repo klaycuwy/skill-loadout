@@ -16,6 +16,13 @@ The panel follows Orca's language: Chinese when Orca is set to Chinese, English 
 - 删除的 skill 进回收站，可以还原
 - 远程 Linux 服务器 Workspace 和 Windows 本机 Workspace 都支持
 
+## 已知限制 / Known limitations
+
+- 只适配 Claude Code、Codex、Antigravity、CodeBuddy 四个智能体，其他智能体还没有适配。Four agents only for now.
+- 没有在 macOS 上测试过。已测试：远程 Linux 服务器、Linux 本机、Windows 本机。macOS is untested.
+- skills.sh 搜索用的是未公开的接口，失效时仍可贴 GitHub 链接安装。The skills.sh search API is undocumented.
+- 只能从公开 GitHub 仓库安装，装好的 skill 暂不会自动检查新版本。GitHub installs only; no update-from-source yet.
+
 ## 安装后还要做什么
 
 - **Windows 本机 Workspace**：装好即可用（插件自带 CLI），需要本机有 Node.js 20+。
@@ -36,6 +43,7 @@ skill 库在 `~/.orca-skill-library/skills/`（Windows 为 `%USERPROFILE%\.orca-
 （远程 Workspace）或本机 Node.js（Windows 本机 Workspace）。它只读写 skill 库、各 Workspace 里的
 `.claude/skills`、`.agents/skills`、`.agent/skills`、`.codebuddy/skills` 和 `.orca-skills.json`，
 以及你设为全局的分类对应的用户级 skill 目录。
+联网只有两处：在 ＋ 框里输入搜索词时把关键词发给 `skills.sh`，安装时从 GitHub 下载仓库。插件不收集任何使用数据。
 
 ---
 

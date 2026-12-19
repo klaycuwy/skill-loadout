@@ -1,3 +1,4 @@
+// v1.2: the install scene shows the skills.sh search (preview-search) instead of the GitHub scan.
 // Builds the ~30 s promo video of Skill Loadout, in English and Chinese:
 //
 //   node plugin/scripts/preview.mjs && node plugin/scripts/preview.mjs --theme light
@@ -53,8 +54,8 @@ const TEXT = {
     library: 'Shared skill library',
     toggleTitle: 'Toggle skills<br>per workspace',
     togglePoints: ['Tap a logo: one agent', 'Tap the stack: all four', 'Only this workspace changes'],
-    installTitle: 'Install from<br>a GitHub link',
-    installPoints: ['Finds every SKILL.md in the repo', 'Same name? The old copy goes to the bin'],
+    installTitle: 'Search skills.sh,<br>install in one click',
+    installPoints: ['Results sorted by installs', 'Or paste any GitHub link', 'Same name? It asks first'],
     globalTitle: 'Categories,<br>global in one click',
     globalPoints: ['A global category: every project, every agent', 'Problems flagged right on the card'],
     whereTitle: 'Works where you work',
@@ -74,8 +75,8 @@ const TEXT = {
     library: '共享 skill 库',
     toggleTitle: '按工作区<br>开关 skill',
     togglePoints: ['点图标：单个智能体', '点叠层按钮：四个一起', '只影响当前工作区'],
-    installTitle: '贴一个 GitHub 链接<br>就能安装',
-    installPoints: ['自动找出仓库里所有 SKILL.md', '同名 skill 会提示，旧版本进回收站'],
+    installTitle: '搜索 skills.sh<br>一键安装',
+    installPoints: ['结果按安装量排好序', '也能直接贴 GitHub 链接', '同名会先问，旧版本进回收站'],
     globalTitle: '按分类管理<br>整类设为全局',
     globalPoints: ['全局分类：所有项目、所有智能体', '冲突和失效链接直接在卡片上提示'],
     whereTitle: '在哪都能用',
@@ -284,7 +285,7 @@ const html = (lang) => {
 </div>
 
 ${featureScene('toggle', t.toggleTitle, t.togglePoints, shot(lang, 'preview-normal'), TOGGLES.flatMap((step) => step.stickers.map((st) => `<div class="sticker" data-on="${step.t + (st.delay ?? 0)}" data-off="${st.until ?? 99}" style="left:${st.dst[0]}px;top:${st.dst[1]}px;width:${st.w ?? 61}px;background-image:url('${shot(lang, 'preview-normal')}');background-position:${-st.src[0]}px ${-st.src[1]}px"></div>`)).join(''))}
-${featureScene('install', t.installTitle, t.installPoints, shot(lang, 'preview-install'), '<div class="ring" id="install-ring" style="left:22px;top:176px;width:896px;height:680px"></div>')}
+${featureScene('install', t.installTitle, t.installPoints, shot(lang, 'preview-search'), '<div class="ring" id="install-ring" style="left:22px;top:176px;width:896px;height:800px"></div>')}
 ${featureScene('global', t.globalTitle, t.globalPoints, shot(lang, 'preview-confirm'), '<div class="ring" id="global-ring" style="left:22px;top:374px;width:896px;height:188px"></div>')}
 
 <div class="scene" id="where">
