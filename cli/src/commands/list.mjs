@@ -211,6 +211,7 @@ export function chooseExitCode(errors) {
       c === 'REMOVE_BLOCKED' ||
       c === 'LOCK_TIMEOUT' ||
       c === 'IO_ERROR' ||
+      c === 'FILE_IN_USE' ||
       c === 'GIT_EXCLUDE_ERROR' ||
       c === 'WORKSPACE_ACCESS_ERROR'
     ) {

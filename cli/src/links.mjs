@@ -3,7 +3,9 @@ import path from 'node:path';
 import { MIRROR_MARKER_FILENAME, SKILL_FILENAME, TARGETS } from './constants.mjs';
 import {
   canonicalPath,
+  dirsForAgents,
   knownMissing,
+  normalizeAgents,
   pathsEqual,
   realpathSyncNative,
   isGitMetadataEntry,
@@ -14,7 +16,7 @@ import { getTargetByDir, sha256File } from './registry.mjs';
 import {
   isToolGeneratedEntry,
   readMirrorMarker,
-  safeRemoveDirectory,
+  removeMirrorDirectory,
   scanLibrarySkillTree,
 } from './mirror.mjs';
 import { isPathInside } from './commands/import.mjs';
@@ -184,6 +186,35 @@ function isFileKeptInTrash(libraryRoot, skillName, relPosix, absPath, lst, sha25
   return false;
 }
 
+const POSSIBLE_LEFTOVER_DETAIL =
+  'existing directory without our marker, but everything in it is identical to the library version: ' +
+  'probably left over when an older version could not finish removing it. If you do not need it, delete this folder yourself and try again';
+
+/**
+ * Whether an unmarked folder holds nothing but (some of) the library's own files. Versions up to
+ * v1.2.1 left such folders behind when a file was open: they deleted the marker first. A copy the
+ * user made or kept on purpose can look exactly the same, so this only improves the message; the
+ * folder is never removed on this evidence.
+ */
+function isIdenticalToLibrary(dirPath, libraryRoot, skillName) {
+  if (!hasValidSkillInLibrary(libraryRoot, skillName)) return false;
+  const same = (dir, prefix, tree) =>
+    fs.readdirSync(dir, { withFileTypes: true }).every((d) => {
+      if (isToolGeneratedEntry(d.name, d.isDirectory())) return true;
+      const abs = path.join(dir, d.name);
+      const rel = prefix + d.name;
+      if (d.isSymbolicLink()) return tree.symlinks.get(rel) === fs.readlinkSync(abs);
+      if (d.isDirectory()) return tree.dirs.has(rel) && same(abs, `${rel}/`, tree);
+      const lib = tree.files.get(rel);
+      return lib !== undefined && fs.lstatSync(abs).size === lib.size && sha256File(abs) === sha256File(lib.absPath);
+    });
+  try {
+    return same(dirPath, '', scanLibrarySkillTree(getExpectedSkillDir(libraryRoot, skillName)));
+  } catch {
+    return false;
+  }
+}
+
 function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
   const linkPath = path.join(workspace, targetDir, skillName);
   if (knownMissing(linkPath)) {
@@ -251,6 +282,16 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
   // Real directory: check ownership marker
   const markerRes = readMirrorMarker(linkPath);
+  if (!markerRes.exists && isIdenticalToLibrary(linkPath, libraryRoot, skillName)) {
+    return {
+      status: 'conflict',
+      owned: false,
+      possibleLeftover: true,
+      mode: 'mirror',
+      path: linkPath,
+      detail: POSSIBLE_LEFTOVER_DETAIL,
+    };
+  }
   if (!markerRes.valid) {
     return {
       status: 'conflict',
@@ -794,6 +835,21 @@ export function inspectGlobalLink(homeDir, libraryRoot, gTarget, skillName) {
 }
 
 /**
+ * Those of `agents` whose folder still holds an entry of ours. After a removal that only partly
+ * worked (a file was open), this is what the project record must say, so that it matches the disk
+ * and the same command can simply be run again.
+ */
+export function agentsStillLinked(workspace, libraryRoot, skillName, agents) {
+  const left = new Set(
+    TARGETS.filter((target) => {
+      const info = inspectLink(workspace, libraryRoot, target, skillName);
+      return info.alias ? info.status === 'linked' : info.owned || info.userModified;
+    }).map((target) => target.dir)
+  );
+  return normalizeAgents(agents.filter((id) => dirsForAgents([id]).every((dir) => left.has(dir))));
+}
+
+/**
  * Safely remove an entry previously verified as owned & unmodified.
  */
 export function removeManagedEntry(entryPath, { isMirror, legacySymlink }) {
@@ -802,7 +858,7 @@ export function removeManagedEntry(entryPath, { isMirror, legacySymlink }) {
     if (lst.isSymbolicLink() || !lst.isDirectory()) {
       throw new Error('mirror target changed to non-directory');
     }
-    safeRemoveDirectory(entryPath);
+    removeMirrorDirectory(entryPath);
   } else {
     if (!lst.isSymbolicLink()) {
       throw new Error('target changed to non-symlink');

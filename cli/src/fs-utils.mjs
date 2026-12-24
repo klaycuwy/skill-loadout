@@ -62,6 +62,64 @@ export function renameSyncSafe(src, dst) {
   withWinRetry(() => fs.renameSync(src, dst));
 }
 
+/**
+ * A file under `dirPath` that another program holds open, or null when none can be named. Windows
+ * reports such a file only when it is touched itself, so each one is renamed to its own name, which
+ * needs the same access as deleting it and changes nothing.
+ */
+function findBusyFile(dirPath) {
+  let dirents;
+  try {
+    dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const d of dirents) {
+    const child = path.join(dirPath, d.name);
+    if (d.isDirectory()) {
+      const found = findBusyFile(child);
+      if (found) return found;
+    } else if (d.isFile()) {
+      try {
+        fs.renameSync(child, child);
+      } catch (err) {
+        if (err && err.code === 'EBUSY') return child;
+      }
+    }
+  }
+  return null;
+}
+
+/** Turn "EPERM: rename a folder" into an error that says which file to close. Others pass through. */
+function explainBusy(err, dirPath) {
+  if (!err || (err.code !== 'EBUSY' && !isWinRetryableError(err))) return err;
+  const file = findBusyFile(dirPath);
+  const what = file
+    ? `${file} is open in another program`
+    : `a file in ${dirPath} is open in another program, or a program uses it as its current folder`;
+  const busy = new Error(`${what} (${err.code}). Nothing in this folder was changed; close that program and try again`);
+  busy.code = 'FILE_IN_USE';
+  return busy;
+}
+
+/**
+ * Rename a skill folder. On Windows this fails as a whole, changing nothing, while any file inside
+ * is open. That makes it the safe first step of every removal: deleting file by file would stop
+ * halfway at the open one.
+ */
+export function renameDirSync(src, dst) {
+  try {
+    renameSyncSafe(src, dst);
+  } catch (err) {
+    throw explainBusy(err, src);
+  }
+}
+
+/** IO_ERROR for a caught error, or FILE_IN_USE when another program is in the way. */
+export function ioError(message, err, extra) {
+  return makeError(err && err.code === 'FILE_IN_USE' ? 'FILE_IN_USE' : 'IO_ERROR', `${message}: ${err.message}`, extra);
+}
+
 export function unlinkSyncSafe(targetPath) {
   withWinRetry(() => {
     try {

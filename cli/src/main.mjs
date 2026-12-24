@@ -14,6 +14,7 @@ import {
   withCanonicalCache,
 } from './fs-utils.mjs';
 import { acquireLibraryLock, lockTimeoutResult, releaseLibraryLock } from './lock.mjs';
+import { sweepLeftovers } from './mirror.mjs';
 import { LOCAL_COMMANDS, cmdLocal } from './commands/local.mjs';
 import { cmdList } from './commands/list.mjs';
 import { cmdDisable, cmdEnable } from './commands/enable.mjs';
@@ -284,6 +285,7 @@ export function runCli(argv) {
         createdLibrary = fs.mkdirSync(library, { recursive: true }) !== undefined;
       }
       locked = acquireLibraryLock(library);
+      if (locked) sweepLeftovers({ library, home, workspace });
     }
     if (changes && !locked) {
       result = lockTimeoutResult({ command: opts.command, workspace, library });

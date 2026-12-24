@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { MIRROR_MARKER_FILENAME, SKILL_FILENAME } from './constants.mjs';
-import { formatTimestamp, makeError, renameSyncSafe, rmDirBestEffort, unlinkSyncSafe } from './fs-utils.mjs';
-import { allocateTrashPath, readLibraryMeta, writeTrashMetaBestEffort } from './library.mjs';
-import { readMirrorMarker, safeRemoveDirectory } from './mirror.mjs';
+import { formatTimestamp, makeError, renameDirSync, rmDirBestEffort, unlinkSyncSafe } from './fs-utils.mjs';
+import { allocateTrashPath, readLibraryMeta, removeTrashMetaBestEffort, writeTrashMetaBestEffort } from './library.mjs';
+import { readMirrorMarker, removeMirrorDirectory } from './mirror.mjs';
 
 // ---------------------------------------------------------------------------
 // Mirrors the user has edited
@@ -26,20 +26,23 @@ export function mirrorModifiedError(name, mirrorPath) {
   );
 }
 
-/** Move a folder, falling back to copy + delete when the trash is on another file system. */
+/**
+ * Move a folder, falling back to copy + delete when the trash is on another file system. If it
+ * fails, the original is complete and there is no copy in the trash.
+ */
 function moveDirectory(src, dst) {
   try {
-    renameSyncSafe(src, dst);
+    renameDirSync(src, dst);
   } catch (err) {
     if (!err || err.code !== 'EXDEV') throw err;
     try {
       fs.cpSync(src, dst, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
-    } catch (copyErr) {
-      // The original is still complete; do not leave half a copy in the trash.
+      // Fails before it deletes anything when a file is open.
+      removeMirrorDirectory(src);
+    } catch (moveErr) {
       rmDirBestEffort(dst);
-      throw copyErr;
+      throw moveErr;
     }
-    safeRemoveDirectory(src);
   }
 }
 
@@ -66,7 +69,12 @@ export function settleModifiedMirror(library, name, mirrorPath, choice, { worksp
     meta: metaRes.ok ? metaRes.data.skills[name] : null,
     from: { workspace, target, path: mirrorPath },
   });
-  moveDirectory(mirrorPath, alloc.path);
+  try {
+    moveDirectory(mirrorPath, alloc.path);
+  } catch (err) {
+    removeTrashMetaBestEffort(library, alloc.id);
+    throw err;
+  }
   try {
     // The marker describes a mirror; a restored skill must not carry it into the library.
     unlinkSyncSafe(path.join(alloc.path, MIRROR_MARKER_FILENAME));

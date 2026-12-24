@@ -22,6 +22,7 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { holdOpen } from '../../cli/test/support/hold-open.mjs'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(scriptDir, '../..')
@@ -207,7 +208,7 @@ const results = []
 async function runScenario(id, name, fn) {
   const modes = new Set()
   const started = Date.now()
-  process.stdout.write(`[${id}/11] ${name} ... `)
+  process.stdout.write(`[${id}/12] ${name} ... `)
   try {
     const detail = (await fn(modes)) || ''
     const ms = Date.now() - started
@@ -708,6 +709,43 @@ await runScenario(11, '8 个进程同时启用不同 skill 并改分类，不丢
   assert.deepEqual(names.filter((name) => meta.skills[name]?.tags?.[0] !== `t-${name}`), [], 'every tag must be saved')
   assert.equal(fs.existsSync(path.join(tmpLibrary, '.orca-skill.lock')), false, 'no lock left behind')
   return '记录与分类均 8/8，无残留锁'
+})
+
+// ---------------------------------------------------------------------------
+// Scenario 12: another program has a file of a managed copy open (real Windows file locking)
+// ---------------------------------------------------------------------------
+createLibrarySkill('held-demo', '---\nname: held-demo\ndescription: Open file test\n---\nv1\n', { 'ref/more.txt': 'more\n' })
+
+await runScenario(12, '文件被占用时停用：副本保持完整，释放后重试即可完成', async (modes) => {
+  if (process.platform !== 'win32') throw new SkipScenarioError('只有 Windows 会锁住打开的文件')
+  const names = ['held-demo']
+  const copy = path.join(wsA, '.agents/skills/held-demo')
+  const recorded = () => JSON.parse(fs.readFileSync(path.join(wsA, '.orca-skills.json'), 'utf8')).enabled['held-demo']
+  for (const rel of ['SKILL.md', 'ref/more.txt', '.orca-skill-managed.json']) {
+    assert.equal((await runCmd(wsA, { subcommand: 'enable', names }, { modes })).ok, true)
+    const before = fs.readdirSync(copy, { recursive: true }).sort()
+    // As the CLI spells it: the temp folder can be given as a short name (RUNNER~1).
+    const file = path.join(fs.realpathSync.native(copy), ...rel.split('/'))
+    const release = await holdOpen(file)
+    let res
+    try {
+      res = await runCmd(wsA, { subcommand: 'disable', names }, { modes })
+    } finally {
+      await release()
+    }
+    assert.equal(res.errors[0]?.code, 'FILE_IN_USE', JSON.stringify(res.errors))
+    assert.ok(res.errors[0].message.includes(file), `the open file is named: ${res.errors[0].message}`)
+    assert.deepEqual(fs.readdirSync(copy, { recursive: true }).sort(), before, 'nothing in the copy was deleted')
+    assert.deepEqual(recorded(), ['antigravity', 'codex'], 'the record says what is still on disk')
+    assert.equal(fs.existsSync(path.join(wsA, '.claude/skills/held-demo')), false)
+
+    const again = await runCmd(wsA, { subcommand: 'disable', names }, { modes })
+    assert.equal(again.ok, true, JSON.stringify(again.errors))
+    assert.equal(fs.existsSync(copy), false)
+    assert.equal(recorded(), undefined)
+    assert.deepEqual(fs.readdirSync(path.dirname(copy)).filter((n) => n.includes('.orca-skill-')), [], 'nothing hidden left')
+  }
+  return 'SKILL.md、子目录文件、管理标记三种占用都不留半截，重试成功'
 })
 
 // ---------------------------------------------------------------------------

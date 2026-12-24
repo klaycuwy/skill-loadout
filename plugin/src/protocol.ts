@@ -46,6 +46,8 @@ export type LinkInfo = {
   action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error' | 'shared' | 'trashed' | 'kept'
   /** The managed copy here was edited by the user; it is never overwritten or removed without a choice. */
   userModified?: boolean
+  /** An unmarked folder that only holds library files: maybe left by an interrupted removal, never deleted. */
+  possibleLeftover?: boolean
   target?: string
   detail?: string
 }
@@ -167,6 +169,7 @@ export type DoctorResult = OrcaSkillResult & {
     fixable: boolean
     /** `doctor --fix` leaves it alone until it is given a ModifiedChoice. */
     userModified?: boolean
+    possibleLeftover?: boolean
   }[]
   fixed: { action: string; name: string; target?: string; path?: string }[]
 }

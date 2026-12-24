@@ -10,6 +10,7 @@ import {
   writeFileAtomic,
 } from './fs-utils.mjs';
 import { inspectManagedTargetEntry } from './links.mjs';
+import { isMirrorLeftover } from './mirror.mjs';
 
 // ---------------------------------------------------------------------------
 // Git info/exclude management
@@ -105,7 +106,11 @@ export function updateGitExclude(workspace, libraryRoot) {
       continue;
     }
     for (const d of dirents) {
-      if (d.name.startsWith('.')) continue;
+      if (d.name.startsWith('.')) {
+        // Still being deleted (a file in it was open): it must not end up in a commit meanwhile.
+        if (isMirrorLeftover(libraryRoot, dirPath, d.name)) ownedLinks.push(`${prefix}${target.dir}/${d.name}`);
+        continue;
+      }
       const check = inspectManagedTargetEntry(workspace, libraryRoot, target, d.name);
       if (check.managed) {
         ownedLinks.push(`${prefix}${target.dir}/${d.name}`);

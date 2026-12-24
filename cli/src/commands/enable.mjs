@@ -5,6 +5,7 @@ import {
   canonicalPath,
   dirsForAgents,
   isValidSkillName,
+  ioError,
   makeError,
   normalizeAgents,
   parseAgentsFlag,
@@ -19,7 +20,7 @@ import { cloneEnabledMap, normalizeEnabledMap, readRecord, writeRecord } from '.
 import { registerWorkspace } from '../registry.mjs';
 import { buildAndInstallMirror } from '../mirror.mjs';
 import { mirrorModifiedError, settleModifiedMirror } from '../modified.mjs';
-import { findTargetDirAlias, inspectLink, removeManagedEntry } from '../links.mjs';
+import { agentsStillLinked, findTargetDirAlias, inspectLink, removeManagedEntry } from '../links.mjs';
 import { serializeLinkInfo } from '../global-sync.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
 import { chooseExitCode } from './list.mjs';
@@ -154,6 +155,7 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
     const expectedTarget = canonicalPath(getExpectedSkillDir(library, name));
     const links = {};
     let skillHadError = false;
+    let removalFailed = false;
 
     // Pre-inspect existing targets before mutating any of them. Targets that were initially missing are re-inspected in-loop in case an alias folder becomes live.
     const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
@@ -240,7 +242,7 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
           } catch (err) {
             skillHadError = true;
             errors.push(
-              makeError('IO_ERROR', `Failed to sync mirror for ${name} at ${info.path}: ${err.message}`, {
+              ioError(`Failed to sync mirror for ${name} at ${info.path}`, err, {
                 name,
                 path: info.path,
               })
@@ -279,8 +281,9 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
             );
           } catch (err) {
             skillHadError = true;
+            removalFailed = true;
             errors.push(
-              makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+              ioError(`Failed to remove managed entry ${info.path}`, err, {
                 name,
                 path: info.path,
               })
@@ -295,6 +298,7 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
           links[target.dir] = settled.link;
           if (settled.error) {
             skillHadError = true;
+            removalFailed = true;
             errors.push(settled.error);
           }
           continue;
@@ -305,6 +309,8 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
       }
     }
 
+    // A folder that could not be cleared (a file in it is open) is still in use: its agents stay on.
+    if (removalFailed) agents = normalizeAgents([...agents, ...agentsStillLinked(workspace, library, name, prevAgents)]);
     enabledMap[name] = [...agents];
     mutatedRecord = true;
     results.push({ name, ok: !skillHadError, enabled: true, agents: [...agents], links });
@@ -361,7 +367,7 @@ function settleInWorkspace({ workspace, library, name, target, info, modified })
   } catch (err) {
     return {
       link: serializeLinkInfo(info, 'error'),
-      error: makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${info.path}: ${err.message}`, {
+      error: ioError(`Failed to ${modified} the edited copy at ${info.path}`, err, {
         name,
         path: info.path,
       }),
@@ -447,8 +453,8 @@ export function cmdDisable({ workspace, library, names, modified }) {
       results.push({ name, ok: false, wasEnabled, enabled: wasEnabled, agents: prevAgents, links });
       continue;
     }
-    // An entry of ours that could not be removed is still in use: keep the skill recorded so the
-    // panel shows it as on and the user can retry.
+    // An entry of ours that could not be removed is still in use: keep it recorded so the panel shows
+    // it as on and the user can retry.
     let ownEntryLeft = false;
 
     for (const target of TARGETS) {
@@ -480,7 +486,7 @@ export function cmdDisable({ workspace, library, names, modified }) {
           skillHadError = true;
           ownEntryLeft = true;
           errors.push(
-            makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+            ioError(`Failed to remove managed entry ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -514,7 +520,11 @@ export function cmdDisable({ workspace, library, names, modified }) {
     }
 
     if (ownEntryLeft && wasEnabled) {
-      results.push({ name, ok: false, wasEnabled, enabled: true, agents: prevAgents, links });
+      // The other folders are cleared already, so record only the agents that still have the skill.
+      const left = agentsStillLinked(workspace, library, name, prevAgents);
+      const agents = left.length > 0 ? left : prevAgents;
+      enabledMap[name] = [...agents];
+      results.push({ name, ok: false, wasEnabled, enabled: true, agents, links });
       continue;
     }
     delete enabledMap[name];

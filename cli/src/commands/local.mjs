@@ -18,6 +18,7 @@ import {
   makeError,
   normalizeAgents,
   pathsEqual,
+  renameDirSync,
 } from '../fs-utils.mjs';
 import { parseSkillFrontmatter } from '../frontmatter.mjs';
 import {
@@ -32,7 +33,7 @@ import {
 } from '../library.mjs';
 import { readRecord, writeRecord } from '../record.mjs';
 import { readWorkspaceRegistry, sha256File, sha256String } from '../registry.mjs';
-import { readMirrorMarker } from '../mirror.mjs';
+import { deleteHiddenFolder, readMirrorMarker, retiredMirrorPath } from '../mirror.mjs';
 import {
   inspectLink,
   inspectManagedTargetEntry,
@@ -257,7 +258,7 @@ function adoptLocal(ctx, meta, row, index) {
   const token = crypto.randomBytes(12).toString('hex');
   const stage = path.join(getLibrarySkillsDir(library), '.local-' + token);
   function move(from, to) {
-    fs.renameSync(from, to);
+    renameDirSync(from, to);
     undo.push(() => {
       if (fs.lstatSync(from, { throwIfNoEntry: false })) throw new Error('Restore manually from ' + to);
       fs.renameSync(to, from);
@@ -290,7 +291,7 @@ function adoptLocal(ctx, meta, row, index) {
     const check = inspectManagedTargetEntry(root, library, t, name);
     if (check.managed && check.userModified) throw new Error('Modified mirror: ' + entry);
     if (check.managed) {
-      const backup = path.join(path.dirname(entry), '.managed-' + token);
+      const backup = retiredMirrorPath(entry);
       move(entry, backup);
       cleanup.push(backup);
     } else if (fs.lstatSync(entry, { throwIfNoEntry: false })) {
@@ -372,7 +373,8 @@ function adoptLocal(ctx, meta, row, index) {
     });
   }
   for (const dir of cleanup) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Keep the backup if locked. */ }
+    // What an open file keeps alive stays hidden; replaced mirrors are finished by sweepLeftovers.
+    deleteHiddenFolder(dir);
   }
   return trash.map((item) => item.path);
 }

@@ -216,6 +216,64 @@ function renameSyncSafe(src, dst) {
   withWinRetry(() => fs.renameSync(src, dst));
 }
 
+/**
+ * A file under `dirPath` that another program holds open, or null when none can be named. Windows
+ * reports such a file only when it is touched itself, so each one is renamed to its own name, which
+ * needs the same access as deleting it and changes nothing.
+ */
+function findBusyFile(dirPath) {
+  let dirents;
+  try {
+    dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const d of dirents) {
+    const child = path.join(dirPath, d.name);
+    if (d.isDirectory()) {
+      const found = findBusyFile(child);
+      if (found) return found;
+    } else if (d.isFile()) {
+      try {
+        fs.renameSync(child, child);
+      } catch (err) {
+        if (err && err.code === 'EBUSY') return child;
+      }
+    }
+  }
+  return null;
+}
+
+/** Turn "EPERM: rename a folder" into an error that says which file to close. Others pass through. */
+function explainBusy(err, dirPath) {
+  if (!err || (err.code !== 'EBUSY' && !isWinRetryableError(err))) return err;
+  const file = findBusyFile(dirPath);
+  const what = file
+    ? `${file} is open in another program`
+    : `a file in ${dirPath} is open in another program, or a program uses it as its current folder`;
+  const busy = new Error(`${what} (${err.code}). Nothing in this folder was changed; close that program and try again`);
+  busy.code = 'FILE_IN_USE';
+  return busy;
+}
+
+/**
+ * Rename a skill folder. On Windows this fails as a whole, changing nothing, while any file inside
+ * is open. That makes it the safe first step of every removal: deleting file by file would stop
+ * halfway at the open one.
+ */
+function renameDirSync(src, dst) {
+  try {
+    renameSyncSafe(src, dst);
+  } catch (err) {
+    throw explainBusy(err, src);
+  }
+}
+
+/** IO_ERROR for a caught error, or FILE_IN_USE when another program is in the way. */
+function ioError(message, err, extra) {
+  return makeError(err && err.code === 'FILE_IN_USE' ? 'FILE_IN_USE' : 'IO_ERROR', `${message}: ${err.message}`, extra);
+}
+
 function unlinkSyncSafe(targetPath) {
   withWinRetry(() => {
     try {
@@ -1782,32 +1840,127 @@ function getTargetByDir(dir) {
 // ---------------------------------------------------------------------------
 
 /**
- * Recursively remove a real directory without ever following symlinks out of it.
+ * Removing a folder of ours takes two steps:
+ *   1. rename it to a hidden name next to it. On Windows that fails as a whole while a file inside
+ *      is open, so the folder is either untouched (and still managed) or gone for every reader;
+ *   2. delete the hidden folder. If that stops halfway, the removal still counts as done and
+ *      `sweepLeftovers` finishes it during a later command.
+ * Hidden names are never listed, linked or reported as a skill or conflict. `old` and `tmp` folders
+ * lie in agent folders that belong to the user, so there a sweep also wants our marker inside.
  */
-function safeRemoveDirectory(dirPath) {
-  const rootStat = fs.lstatSync(dirPath);
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error(`Refusing safeRemoveDirectory on non-directory: ${dirPath}`);
-  }
+const HIDDEN_MIRROR_RE = /^\.(.+)\.orca-skill-(?:old|tmp)-[0-9a-f]{12}$/;
+const HIDDEN_TRASH_RE = /^\.orca-skill-deleted-[0-9a-f]{12}$/;
+const randomTag = () => crypto.randomBytes(6).toString('hex');
 
-  function walkRemove(curDir) {
-    const entries = fs.readdirSync(curDir, { withFileTypes: true });
-    for (const d of entries) {
-      const childPath = path.join(curDir, d.name);
-      const lst = fs.lstatSync(childPath);
-      if (lst.isSymbolicLink()) {
-        unlinkSyncSafe(childPath);
-      } else if (lst.isDirectory()) {
-        walkRemove(childPath);
-        rmdirSyncSafe(childPath);
-      } else {
-        unlinkSyncSafe(childPath);
-      }
+/** Hidden name that a managed entry gets while it is being replaced or removed. */
+function retiredMirrorPath(entryPath, kind = 'old') {
+  return path.join(path.dirname(entryPath), `.${path.basename(entryPath)}.orca-skill-${kind}-${randomTag()}`);
+}
+
+/**
+ * Delete a hidden folder without ever following symlinks out of it. Goes on past files that cannot
+ * be deleted; the marker goes last, because it is what proves that the rest is ours. Never throws.
+ */
+function deleteHiddenFolder(dirPath) {
+  const attempt = (fn) => {
+    try {
+      fn();
+      return true;
+    } catch (err) {
+      return Boolean(err && err.code === 'ENOENT');
+    }
+  };
+  const empty = (dir, isRoot) => {
+    let dirents;
+    try {
+      dirents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    let done = true;
+    for (const d of dirents) {
+      if (isRoot && d.name === MIRROR_MARKER_FILENAME) continue;
+      const child = path.join(dir, d.name);
+      // A junction is reported as a symlink, never as a directory.
+      const gone = d.isDirectory() ? empty(child, false) && attempt(() => rmdirSyncSafe(child)) : attempt(() => unlinkSyncSafe(child));
+      if (!gone) done = false;
+    }
+    return done;
+  };
+  let st;
+  try {
+    st = fs.lstatSync(dirPath);
+  } catch {
+    return;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    attempt(() => unlinkSyncSafe(dirPath));
+    return;
+  }
+  if (empty(dirPath, true) && attempt(() => unlinkSyncSafe(path.join(dirPath, MIRROR_MARKER_FILENAME)))) {
+    attempt(() => rmdirSyncSafe(dirPath));
+  }
+}
+
+function assertRealDirectory(dirPath) {
+  const st = fs.lstatSync(dirPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`Refusing to remove a non-directory: ${dirPath}`);
+}
+
+/** Remove a managed copy. Throws only if it is still there, complete. */
+function removeMirrorDirectory(dirPath) {
+  assertRealDirectory(dirPath);
+  const hidden = retiredMirrorPath(dirPath);
+  renameDirSync(dirPath, hidden);
+  deleteHiddenFolder(hidden);
+}
+
+/** Delete a trash entry for good. Throws only if it is still there, complete. */
+function deleteTrashEntry(entryDir) {
+  assertRealDirectory(entryDir);
+  const hidden = path.join(path.dirname(entryDir), `.orca-skill-deleted-${randomTag()}`);
+  renameDirSync(entryDir, hidden);
+  deleteHiddenFolder(hidden);
+}
+
+/** Whether `<targetDir>/<name>` is a hidden folder of ours that a removal could not finish. */
+function isMirrorLeftover(libraryRoot, targetDir, name) {
+  const match = HIDDEN_MIRROR_RE.exec(name);
+  if (!match) return false;
+  const dir = path.join(targetDir, name);
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return false;
+    if (fs.readdirSync(dir).length === 0) return true;
+  } catch {
+    return false;
+  }
+  const { valid, marker } = readMirrorMarker(dir);
+  return valid && marker.skill === match[1] && isPathInside(canonicalPath(getLibrarySkillsDir(libraryRoot)), canonicalPath(marker.library));
+}
+
+/** Finish removals that an open file or a crash interrupted. Call it under the library lock. */
+function sweepLeftovers({ library, home, workspace }) {
+  const names = (dir) => {
+    try {
+      return fs.readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+  const reg = readWorkspaceRegistry(library, { pruneWrite: false });
+  const targetDirs = new Set(ALL_GLOBAL_TARGETS.map((t) => path.join(home, t.relDir)));
+  for (const ws of [workspace, ...(reg.ok ? reg.workspaces : [])]) {
+    for (const t of TARGETS) targetDirs.add(path.join(ws, t.dir));
+  }
+  for (const dir of targetDirs) {
+    for (const name of names(dir)) {
+      if (isMirrorLeftover(library, dir, name)) deleteHiddenFolder(path.join(dir, name));
     }
   }
-
-  walkRemove(dirPath);
-  rmdirSyncSafe(dirPath);
+  const trashRoot = getTrashRoot(library);
+  for (const name of names(trashRoot)) {
+    if (HIDDEN_TRASH_RE.test(name)) deleteHiddenFolder(path.join(trashRoot, name));
+  }
 }
 
 /**
@@ -1841,7 +1994,7 @@ function copyMirrorFile(srcFile, dstFile, mode) {
  * `__pycache__/` there. Without this list that folder counted as "mirror modified by user" and the
  * skill could then never be disabled, resynced or removed. These entries are neither mirrored from
  * the library nor counted when a mirror is checked; removing a mirror still deletes them because
- * safeRemoveDirectory() deletes the whole folder. scripts/sync-*.mjs skip the same names.
+ * removeMirrorDirectory() removes the whole folder. scripts/sync-*.mjs skip the same names.
  */
 function isToolGeneratedEntry(name, isDirectory) {
   if (isDirectory) return name === '__pycache__';
@@ -1984,9 +2137,8 @@ function readMirrorMarker(mirrorDir) {
 function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
   fs.mkdirSync(targetDirAbs, { recursive: true });
   const destPath = path.join(targetDirAbs, skillName);
-  const rand = crypto.randomBytes(6).toString('hex');
-  const tmpNew = path.join(targetDirAbs, `.${skillName}.orca-skill-tmp-${rand}`);
-  const tmpOld = path.join(targetDirAbs, `.${skillName}.orca-skill-old-${rand}`);
+  const tmpNew = retiredMirrorPath(destPath, 'tmp');
+  const tmpOld = retiredMirrorPath(destPath);
 
   const tree = scanLibrarySkillTree(libSkillDir);
   const markerFiles = {};
@@ -2091,7 +2243,7 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
     if (!hadExisting) {
       renameSyncSafe(tmpNew, destPath);
     } else {
-      renameSyncSafe(destPath, tmpOld);
+      renameDirSync(destPath, tmpOld);
       try {
         renameSyncSafe(tmpNew, destPath);
       } catch (swapErr) {
@@ -2105,29 +2257,11 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
         throw swapErr;
       }
 
-      // Safely remove old entry (either legacy symlink or old mirror directory)
-      try {
-        const oldStat = fs.lstatSync(tmpOld);
-        if (oldStat.isSymbolicLink() || !oldStat.isDirectory()) {
-          unlinkSyncSafe(tmpOld);
-        } else {
-          safeRemoveDirectory(tmpOld);
-        }
-      } catch {
-        // best-effort cleanup of swapped-out temp dir
-      }
+      // Old entry: a legacy symlink or the previous mirror.
+      deleteHiddenFolder(tmpOld);
     }
   } catch (err) {
-    try {
-      const st = fs.lstatSync(tmpNew);
-      if (st.isDirectory() && !st.isSymbolicLink()) {
-        safeRemoveDirectory(tmpNew);
-      } else {
-        unlinkSyncSafe(tmpNew);
-      }
-    } catch {
-      // ignore cleanup error
-    }
+    deleteHiddenFolder(tmpNew);
     throw err;
   }
 
@@ -2162,20 +2296,23 @@ function mirrorModifiedError(name, mirrorPath) {
   );
 }
 
-/** Move a folder, falling back to copy + delete when the trash is on another file system. */
+/**
+ * Move a folder, falling back to copy + delete when the trash is on another file system. If it
+ * fails, the original is complete and there is no copy in the trash.
+ */
 function moveDirectory(src, dst) {
   try {
-    renameSyncSafe(src, dst);
+    renameDirSync(src, dst);
   } catch (err) {
     if (!err || err.code !== 'EXDEV') throw err;
     try {
       fs.cpSync(src, dst, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
-    } catch (copyErr) {
-      // The original is still complete; do not leave half a copy in the trash.
+      // Fails before it deletes anything when a file is open.
+      removeMirrorDirectory(src);
+    } catch (moveErr) {
       rmDirBestEffort(dst);
-      throw copyErr;
+      throw moveErr;
     }
-    safeRemoveDirectory(src);
   }
 }
 
@@ -2202,7 +2339,12 @@ function settleModifiedMirror(library, name, mirrorPath, choice, { workspace = n
     meta: metaRes.ok ? metaRes.data.skills[name] : null,
     from: { workspace, target, path: mirrorPath },
   });
-  moveDirectory(mirrorPath, alloc.path);
+  try {
+    moveDirectory(mirrorPath, alloc.path);
+  } catch (err) {
+    removeTrashMetaBestEffort(library, alloc.id);
+    throw err;
+  }
   try {
     // The marker describes a mirror; a restored skill must not carry it into the library.
     unlinkSyncSafe(path.join(alloc.path, MIRROR_MARKER_FILENAME));
@@ -2386,6 +2528,35 @@ function isFileKeptInTrash(libraryRoot, skillName, relPosix, absPath, lst, sha25
   return false;
 }
 
+const POSSIBLE_LEFTOVER_DETAIL =
+  'existing directory without our marker, but everything in it is identical to the library version: ' +
+  'probably left over when an older version could not finish removing it. If you do not need it, delete this folder yourself and try again';
+
+/**
+ * Whether an unmarked folder holds nothing but (some of) the library's own files. Versions up to
+ * v1.2.1 left such folders behind when a file was open: they deleted the marker first. A copy the
+ * user made or kept on purpose can look exactly the same, so this only improves the message; the
+ * folder is never removed on this evidence.
+ */
+function isIdenticalToLibrary(dirPath, libraryRoot, skillName) {
+  if (!hasValidSkillInLibrary(libraryRoot, skillName)) return false;
+  const same = (dir, prefix, tree) =>
+    fs.readdirSync(dir, { withFileTypes: true }).every((d) => {
+      if (isToolGeneratedEntry(d.name, d.isDirectory())) return true;
+      const abs = path.join(dir, d.name);
+      const rel = prefix + d.name;
+      if (d.isSymbolicLink()) return tree.symlinks.get(rel) === fs.readlinkSync(abs);
+      if (d.isDirectory()) return tree.dirs.has(rel) && same(abs, `${rel}/`, tree);
+      const lib = tree.files.get(rel);
+      return lib !== undefined && fs.lstatSync(abs).size === lib.size && sha256File(abs) === sha256File(lib.absPath);
+    });
+  try {
+    return same(dirPath, '', scanLibrarySkillTree(getExpectedSkillDir(libraryRoot, skillName)));
+  } catch {
+    return false;
+  }
+}
+
 function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
   const linkPath = path.join(workspace, targetDir, skillName);
   if (knownMissing(linkPath)) {
@@ -2453,6 +2624,16 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
   // Real directory: check ownership marker
   const markerRes = readMirrorMarker(linkPath);
+  if (!markerRes.exists && isIdenticalToLibrary(linkPath, libraryRoot, skillName)) {
+    return {
+      status: 'conflict',
+      owned: false,
+      possibleLeftover: true,
+      mode: 'mirror',
+      path: linkPath,
+      detail: POSSIBLE_LEFTOVER_DETAIL,
+    };
+  }
   if (!markerRes.valid) {
     return {
       status: 'conflict',
@@ -2996,6 +3177,21 @@ function inspectGlobalLink(homeDir, libraryRoot, gTarget, skillName) {
 }
 
 /**
+ * Those of `agents` whose folder still holds an entry of ours. After a removal that only partly
+ * worked (a file was open), this is what the project record must say, so that it matches the disk
+ * and the same command can simply be run again.
+ */
+function agentsStillLinked(workspace, libraryRoot, skillName, agents) {
+  const left = new Set(
+    TARGETS.filter((target) => {
+      const info = inspectLink(workspace, libraryRoot, target, skillName);
+      return info.alias ? info.status === 'linked' : info.owned || info.userModified;
+    }).map((target) => target.dir)
+  );
+  return normalizeAgents(agents.filter((id) => dirsForAgents([id]).every((dir) => left.has(dir))));
+}
+
+/**
  * Safely remove an entry previously verified as owned & unmodified.
  */
 function removeManagedEntry(entryPath, { isMirror, legacySymlink }) {
@@ -3004,7 +3200,7 @@ function removeManagedEntry(entryPath, { isMirror, legacySymlink }) {
     if (lst.isSymbolicLink() || !lst.isDirectory()) {
       throw new Error('mirror target changed to non-directory');
     }
-    safeRemoveDirectory(entryPath);
+    removeMirrorDirectory(entryPath);
   } else {
     if (!lst.isSymbolicLink()) {
       throw new Error('target changed to non-symlink');
@@ -3126,7 +3322,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
           }
         } catch (err) {
           errors.push(
-            makeError('IO_ERROR', `Failed to repair global ${gTarget.mode} for "${name}" at ${info.path}: ${err.message}`, {
+            ioError(`Failed to repair global ${gTarget.mode} for "${name}" at ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -3198,7 +3394,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
         });
       } catch (err) {
         errors.push(
-          makeError('IO_ERROR', `Failed to remove global managed entry ${check.path}: ${err.message}`, {
+          ioError(`Failed to remove global managed entry ${check.path}`, err, {
             name: d.name,
             path: check.path,
           })
@@ -3262,6 +3458,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
         for (const skillName of fullyGlobal) {
           const inRecord = Object.prototype.hasOwnProperty.call(nextEnabled, skillName);
           let removedAnyLink = false;
+          let removalFailed = false;
 
           // A project copy the user edited needs their decision first (disable --modified). Until
           // then the whole skill stays as it is here: clearing only the record used to orphan
@@ -3291,8 +3488,9 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
                 removedAnyLink = true;
                 linksRemoved = true;
               } catch (err) {
+                removalFailed = true;
                 errors.push(
-                  makeError('IO_ERROR', `Failed to remove project link ${info.path}: ${err.message}`, {
+                  ioError(`Failed to remove project link ${info.path}`, err, {
                     name: skillName,
                     path: info.path,
                   })
@@ -3302,7 +3500,10 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
           }
 
           if (inRecord) {
-            delete nextEnabled[skillName];
+            // Copies that could not be removed stay recorded; the next sync tries them again.
+            const left = removalFailed ? agentsStillLinked(wsPath, libraryRoot, skillName, nextEnabled[skillName]) : [];
+            if (left.length > 0) nextEnabled[skillName] = left;
+            else delete nextEnabled[skillName];
             recordChanged = true;
           }
 
@@ -3347,6 +3548,7 @@ function serializeLinkInfo(info, action) {
   if (info.hardlinked !== undefined) obj.hardlinked = info.hardlinked;
   // Lets the panel offer "trash" / "keep" instead of parsing `detail`.
   if (info.userModified) obj.userModified = true;
+  if (info.possibleLeftover) obj.possibleLeftover = true;
   if (action !== undefined) obj.action = action;
   if (info.target !== undefined) obj.target = info.target;
   if (info.detail !== undefined) obj.detail = info.detail;
@@ -3447,7 +3649,11 @@ function updateGitExclude(workspace, libraryRoot) {
       continue;
     }
     for (const d of dirents) {
-      if (d.name.startsWith('.')) continue;
+      if (d.name.startsWith('.')) {
+        // Still being deleted (a file in it was open): it must not end up in a commit meanwhile.
+        if (isMirrorLeftover(libraryRoot, dirPath, d.name)) ownedLinks.push(`${prefix}${target.dir}/${d.name}`);
+        continue;
+      }
       const check = inspectManagedTargetEntry(workspace, libraryRoot, target, d.name);
       if (check.managed) {
         ownedLinks.push(`${prefix}${target.dir}/${d.name}`);
@@ -3745,7 +3951,7 @@ function adoptLocal(ctx, meta, row, index) {
   const token = crypto.randomBytes(12).toString('hex');
   const stage = path.join(getLibrarySkillsDir(library), '.local-' + token);
   function move(from, to) {
-    fs.renameSync(from, to);
+    renameDirSync(from, to);
     undo.push(() => {
       if (fs.lstatSync(from, { throwIfNoEntry: false })) throw new Error('Restore manually from ' + to);
       fs.renameSync(to, from);
@@ -3778,7 +3984,7 @@ function adoptLocal(ctx, meta, row, index) {
     const check = inspectManagedTargetEntry(root, library, t, name);
     if (check.managed && check.userModified) throw new Error('Modified mirror: ' + entry);
     if (check.managed) {
-      const backup = path.join(path.dirname(entry), '.managed-' + token);
+      const backup = retiredMirrorPath(entry);
       move(entry, backup);
       cleanup.push(backup);
     } else if (fs.lstatSync(entry, { throwIfNoEntry: false })) {
@@ -3860,7 +4066,8 @@ function adoptLocal(ctx, meta, row, index) {
     });
   }
   for (const dir of cleanup) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Keep the backup if locked. */ }
+    // What an open file keeps alive stays hidden; replaced mirrors are finished by sweepLeftovers.
+    deleteHiddenFolder(dir);
   }
   return trash.map((item) => item.path);
 }
@@ -4110,6 +4317,7 @@ function chooseExitCode(errors) {
       c === 'REMOVE_BLOCKED' ||
       c === 'LOCK_TIMEOUT' ||
       c === 'IO_ERROR' ||
+      c === 'FILE_IN_USE' ||
       c === 'GIT_EXCLUDE_ERROR' ||
       c === 'WORKSPACE_ACCESS_ERROR'
     ) {
@@ -4264,6 +4472,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
     const expectedTarget = canonicalPath(getExpectedSkillDir(library, name));
     const links = {};
     let skillHadError = false;
+    let removalFailed = false;
 
     // Pre-inspect existing targets before mutating any of them. Targets that were initially missing are re-inspected in-loop in case an alias folder becomes live.
     const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
@@ -4350,7 +4559,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
           } catch (err) {
             skillHadError = true;
             errors.push(
-              makeError('IO_ERROR', `Failed to sync mirror for ${name} at ${info.path}: ${err.message}`, {
+              ioError(`Failed to sync mirror for ${name} at ${info.path}`, err, {
                 name,
                 path: info.path,
               })
@@ -4389,8 +4598,9 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
             );
           } catch (err) {
             skillHadError = true;
+            removalFailed = true;
             errors.push(
-              makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+              ioError(`Failed to remove managed entry ${info.path}`, err, {
                 name,
                 path: info.path,
               })
@@ -4405,6 +4615,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
           links[target.dir] = settled.link;
           if (settled.error) {
             skillHadError = true;
+            removalFailed = true;
             errors.push(settled.error);
           }
           continue;
@@ -4415,6 +4626,8 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
       }
     }
 
+    // A folder that could not be cleared (a file in it is open) is still in use: its agents stay on.
+    if (removalFailed) agents = normalizeAgents([...agents, ...agentsStillLinked(workspace, library, name, prevAgents)]);
     enabledMap[name] = [...agents];
     mutatedRecord = true;
     results.push({ name, ok: !skillHadError, enabled: true, agents: [...agents], links });
@@ -4471,7 +4684,7 @@ function settleInWorkspace({ workspace, library, name, target, info, modified })
   } catch (err) {
     return {
       link: serializeLinkInfo(info, 'error'),
-      error: makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${info.path}: ${err.message}`, {
+      error: ioError(`Failed to ${modified} the edited copy at ${info.path}`, err, {
         name,
         path: info.path,
       }),
@@ -4557,8 +4770,8 @@ function cmdDisable({ workspace, library, names, modified }) {
       results.push({ name, ok: false, wasEnabled, enabled: wasEnabled, agents: prevAgents, links });
       continue;
     }
-    // An entry of ours that could not be removed is still in use: keep the skill recorded so the
-    // panel shows it as on and the user can retry.
+    // An entry of ours that could not be removed is still in use: keep it recorded so the panel shows
+    // it as on and the user can retry.
     let ownEntryLeft = false;
 
     for (const target of TARGETS) {
@@ -4590,7 +4803,7 @@ function cmdDisable({ workspace, library, names, modified }) {
           skillHadError = true;
           ownEntryLeft = true;
           errors.push(
-            makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+            ioError(`Failed to remove managed entry ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -4624,7 +4837,11 @@ function cmdDisable({ workspace, library, names, modified }) {
     }
 
     if (ownEntryLeft && wasEnabled) {
-      results.push({ name, ok: false, wasEnabled, enabled: true, agents: prevAgents, links });
+      // The other folders are cleared already, so record only the agents that still have the skill.
+      const left = agentsStillLinked(workspace, library, name, prevAgents);
+      const agents = left.length > 0 ? left : prevAgents;
+      enabledMap[name] = [...agents];
+      results.push({ name, ok: false, wasEnabled, enabled: true, agents, links });
       continue;
     }
     delete enabledMap[name];
@@ -5045,7 +5262,7 @@ function cmdImport({ workspace, library, home, sourcePath, explicitName, replace
         Object.prototype.hasOwnProperty.call(existingMetaRes.data.skills, skillName)
           ? existingMetaRes.data.skills[skillName]
           : null;
-      renameSyncSafe(destDir, alloc.path);
+      renameDirSync(destDir, alloc.path);
       trashedPath = alloc.path;
       trashedId = alloc.id;
       writeTrashMetaBestEffort(library, trashedId, {
@@ -5057,12 +5274,12 @@ function cmdImport({ workspace, library, home, sourcePath, explicitName, replace
     }
 
     try {
-      renameSyncSafe(stagingDir, destDir);
+      renameDirSync(stagingDir, destDir);
     } catch (renameErr) {
       // Roll back trash move if final rename fails
       if (trashedPath && !fs.existsSync(destDir)) {
         try {
-          renameSyncSafe(trashedPath, destDir);
+          renameDirSync(trashedPath, destDir);
           if (trashedId) removeTrashMetaBestEffort(library, trashedId);
         } catch {
           // ignore rollback error
@@ -5082,7 +5299,7 @@ function cmdImport({ workspace, library, home, sourcePath, explicitName, replace
         name: skillName,
         source: sourceReal,
         destination: destDir,
-        errors: [makeError('IO_ERROR', `Failed to import skill "${skillName}": ${err.message}`, { name: skillName, path: destDir })],
+        errors: [ioError(`Failed to import skill "${skillName}"`, err, { name: skillName, path: destDir })],
       },
     };
   }
@@ -5694,6 +5911,7 @@ function scanDoctorIssues(workspace, library, record) {
               path: info.path,
               detail: info.detail,
               ...(info.userModified ? { userModified: true } : {}),
+              ...(info.possibleLeftover ? { possibleLeftover: true } : {}),
               message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, false) : ''}`,
               fixable: false,
             });
@@ -5722,6 +5940,7 @@ function scanDoctorIssues(workspace, library, record) {
               path: info.path,
               detail: info.detail,
               ...(info.userModified ? { userModified: true } : {}),
+              ...(info.possibleLeftover ? { possibleLeftover: true } : {}),
               message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, false) : ''}`,
               fixable: false,
             });
@@ -5890,6 +6109,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           path: info.path,
           detail: info.detail,
           ...(info.userModified ? { userModified: true } : {}),
+          ...(info.possibleLeftover ? { possibleLeftover: true } : {}),
           message: `Global conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, true) : ''}`,
           fixable: false,
         });
@@ -6042,7 +6262,7 @@ function cmdDoctor({ workspace, library, home, fix, modified }) {
           fixed.push({ action, scope: 'global', name: issue.name, target: issue.target, mode: issue.mode, path: issue.path });
         } catch (err) {
           runtimeErrors.push(
-            makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path })
+            ioError(`Failed to ${modified} the edited copy at ${issue.path}`, err, { name: issue.name, path: issue.path })
           );
         }
       }
@@ -6162,7 +6382,7 @@ function cmdDoctor({ workspace, library, home, fix, modified }) {
             });
           }
         } catch (err) {
-          runtimeErrors.push(makeError('IO_ERROR', `Failed to create ${target.mode} ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+          runtimeErrors.push(ioError(`Failed to create ${target.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
         }
       } else if (issue.type === 'broken_link' && issue.inRecord) {
         // Re-sync mirror or migrate legacy symlink for an enabled skill
@@ -6180,7 +6400,7 @@ function cmdDoctor({ workspace, library, home, fix, modified }) {
               path: issue.path,
             });
           } catch (err) {
-            runtimeErrors.push(makeError('IO_ERROR', `Failed to sync mirror ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+            runtimeErrors.push(ioError(`Failed to sync mirror ${issue.path}`, err, { name: issue.name, path: issue.path }));
           }
         }
       } else if (issue.type === 'unrecorded_link' || issue.type === 'broken_link') {
@@ -6197,7 +6417,7 @@ function cmdDoctor({ workspace, library, home, fix, modified }) {
               path: issue.path,
             });
           } catch (err) {
-            runtimeErrors.push(makeError('IO_ERROR', `Failed to remove ${target.mode} ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+            runtimeErrors.push(ioError(`Failed to remove ${target.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
           }
         }
       }
@@ -6408,7 +6628,7 @@ function cmdGlobal({ workspace, library, home, args, modified }) {
       try {
         settled.push(settleModifiedMirror(library, name, info.path, modified, { target: gTarget.key }));
       } catch (err) {
-        errors.push(makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path }));
+        errors.push(ioError(`Failed to ${modified} the edited copy at ${info.path}`, err, { name, path: info.path }));
       }
     }
     // Put the library version back where a trashed copy was, if the skill is still global. Folders
@@ -6935,19 +7155,24 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
   }
 
   const blockedResult = () => {
+    // The panel shows only this top error, so it has to say which file is in the way.
+    const reason = (errs) => {
+      const busy = errs.find((e) => e.code === 'FILE_IN_USE');
+      return busy ? `: ${busy.message}` : '';
+    };
     const errors =
       blockingWorkspaces.length > 0
         ? [
             makeError(
               'REMOVE_BLOCKED',
-              `Cannot remove skill "${name}": cleanup blocked in workspace ${blockingWorkspaces[0].path}`,
+              `Cannot remove skill "${name}": cleanup blocked in workspace ${blockingWorkspaces[0].path}${reason(blockingWorkspaces[0].errors)}`,
               { name, path: blockingWorkspaces[0].path }
             ),
           ]
         : [
             makeError(
               'REMOVE_BLOCKED',
-              `Cannot remove skill "${name}": global cleanup blocked at ${globalBlockingErrors[0].path}`,
+              `Cannot remove skill "${name}": global cleanup blocked at ${globalBlockingErrors[0].path}${reason(globalBlockingErrors)}`,
               { name, path: globalBlockingErrors[0].path }
             ),
           ];
@@ -7011,7 +7236,7 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
           });
         } catch (err) {
           wsBlockingErrors.push(
-            makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+            ioError(`Failed to remove managed entry ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -7025,7 +7250,7 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
           settled.push(settleModifiedMirror(library, name, info.path, modified, { workspace: wsPath, target: target.dir }));
         } catch (err) {
           wsBlockingErrors.push(
-            makeError('IO_ERROR', `Failed to ${modified || 'remove'} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path })
+            ioError(`Failed to ${modified || 'remove'} the edited copy at ${info.path}`, err, { name, path: info.path })
           );
         }
         continue;
@@ -7037,7 +7262,10 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
     if (rec.exists || inRecord) {
       try {
         const nextEnabled = cloneEnabledMap(rec.record.enabled);
-        delete nextEnabled[name];
+        // Copies that could not be removed stay recorded, so the record matches the disk.
+        const left = wsBlockingErrors.length > 0 ? agentsStillLinked(wsPath, library, name, nextEnabled[name] || []) : [];
+        if (left.length > 0) nextEnabled[name] = left;
+        else delete nextEnabled[name];
         writeRecord(wsPath, nextEnabled);
       } catch (err) {
         wsBlockingErrors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
@@ -7071,7 +7299,7 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
           settled.push(settleModifiedMirror(library, name, info.path, modified, { target: gTarget.key }));
         } catch (err) {
           globalBlockingErrors.push(
-            makeError('IO_ERROR', `Failed to ${modified || 'remove'} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path })
+            ioError(`Failed to ${modified || 'remove'} the edited copy at ${info.path}`, err, { name, path: info.path })
           );
         }
         continue;
@@ -7085,7 +7313,7 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
           globalRemoved.push({ name, dir: gTarget.key, mode: gTarget.mode, path: info.path });
         } catch (err) {
           globalBlockingErrors.push(
-            makeError('IO_ERROR', `Failed to remove global managed entry ${info.path}: ${err.message}`, {
+            ioError(`Failed to remove global managed entry ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -7112,7 +7340,7 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
   try {
     const ts = formatTimestamp();
     const alloc = allocateTrashPath(library, name, ts);
-    renameSyncSafe(skillDir, alloc.path);
+    renameDirSync(skillDir, alloc.path);
     trashedTo = canonicalPath(alloc.path);
     writeTrashMetaBestEffort(library, alloc.id, {
       name,
@@ -7132,7 +7360,7 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
         dryRun: false,
         workspaces: wsReports,
         trashedTo: null,
-        errors: [makeError('IO_ERROR', `Failed to move "${name}" to trash: ${err.message}`, { name, path: skillDir })],
+        errors: [ioError(`Failed to move "${name}" to trash`, err, { name, path: skillDir })],
       },
     };
   }
@@ -7298,11 +7526,11 @@ function cmdTrash({ workspace, library, home, args, replace }) {
       const entryDir = path.join(trashRoot, id);
       if (!isValidTrashSkillDir(library, id)) continue;
       try {
-        safeRemoveDirectory(entryDir);
+        deleteTrashEntry(entryDir);
         removeTrashMetaBestEffort(library, id);
         deletedIds.push(id);
       } catch (err) {
-        errors.push(makeError('IO_ERROR', `Failed to permanently delete "${id}": ${err.message}`, { name: id, path: entryDir }));
+        errors.push(ioError(`Failed to permanently delete "${id}"`, err, { name: id, path: entryDir }));
       }
     }
 
@@ -7402,7 +7630,7 @@ function cmdTrash({ workspace, library, home, args, replace }) {
 
   if (action === 'delete') {
     try {
-      safeRemoveDirectory(entryDir);
+      deleteTrashEntry(entryDir);
       removeTrashMetaBestEffort(library, id);
     } catch (err) {
       return {
@@ -7415,7 +7643,7 @@ function cmdTrash({ workspace, library, home, args, replace }) {
           library,
           id,
           name: isValidSkillName(targetName) ? targetName : null,
-          errors: [makeError('IO_ERROR', `Failed to permanently delete "${id}": ${err.message}`, { name: id, path: entryDir })],
+          errors: [ioError(`Failed to permanently delete "${id}"`, err, { name: id, path: entryDir })],
         },
       };
     }
@@ -7540,7 +7768,7 @@ function cmdTrash({ workspace, library, home, args, replace }) {
         metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, targetName)
           ? metaRes.data.skills[targetName]
           : null;
-      renameSyncSafe(destDir, alloc.path);
+      renameDirSync(destDir, alloc.path);
       trashedPath = canonicalPath(alloc.path);
       replacedTrashId = alloc.id;
       writeTrashMetaBestEffort(library, replacedTrashId, {
@@ -7552,11 +7780,11 @@ function cmdTrash({ workspace, library, home, args, replace }) {
     }
 
     try {
-      renameSyncSafe(entryDir, destDir);
+      renameDirSync(entryDir, destDir);
     } catch (renameErr) {
       if (trashedPath && !fs.existsSync(destDir)) {
         try {
-          renameSyncSafe(trashedPath, destDir);
+          renameDirSync(trashedPath, destDir);
           if (replacedTrashId) removeTrashMetaBestEffort(library, replacedTrashId);
         } catch {
           // ignore rollback error
@@ -7578,7 +7806,7 @@ function cmdTrash({ workspace, library, home, args, replace }) {
         replaced: false,
         trashedPath: null,
         tags: [],
-        errors: [makeError('IO_ERROR', `Failed to restore "${targetName}": ${err.message}`, { name: targetName, path: destDir })],
+        errors: [ioError(`Failed to restore "${targetName}"`, err, { name: targetName, path: destDir })],
       },
     };
   }
@@ -7908,11 +8136,7 @@ function resyncSkillMirrors(
       }
     } catch (err) {
       errors.push(
-        makeError(
-          'IO_ERROR',
-          `Failed to sync ${item.mode} for "${name}" at ${item.path}: ${err.message}`,
-          { name, path: item.path }
-        )
+        ioError(`Failed to sync ${item.mode} for "${name}" at ${item.path}`, err, { name, path: item.path })
       );
     }
   }
@@ -8747,6 +8971,7 @@ export function runCli(argv) {
         createdLibrary = fs.mkdirSync(library, { recursive: true }) !== undefined;
       }
       locked = acquireLibraryLock(library);
+      if (locked) sweepLeftovers({ library, home, workspace });
     }
     if (changes && !locked) {
       result = lockTimeoutResult({ command: opts.command, workspace, library });

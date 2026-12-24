@@ -18,7 +18,8 @@ import {
   isValidSkillName,
   makeError,
   normalizePathForCompare,
-  renameSyncSafe,
+  ioError,
+  renameDirSync,
   rmDirBestEffort,
 } from '../fs-utils.mjs';
 import {
@@ -400,7 +401,7 @@ export function cmdImport({ workspace, library, home, sourcePath, explicitName, 
         Object.prototype.hasOwnProperty.call(existingMetaRes.data.skills, skillName)
           ? existingMetaRes.data.skills[skillName]
           : null;
-      renameSyncSafe(destDir, alloc.path);
+      renameDirSync(destDir, alloc.path);
       trashedPath = alloc.path;
       trashedId = alloc.id;
       writeTrashMetaBestEffort(library, trashedId, {
@@ -412,12 +413,12 @@ export function cmdImport({ workspace, library, home, sourcePath, explicitName, 
     }
 
     try {
-      renameSyncSafe(stagingDir, destDir);
+      renameDirSync(stagingDir, destDir);
     } catch (renameErr) {
       // Roll back trash move if final rename fails
       if (trashedPath && !fs.existsSync(destDir)) {
         try {
-          renameSyncSafe(trashedPath, destDir);
+          renameDirSync(trashedPath, destDir);
           if (trashedId) removeTrashMetaBestEffort(library, trashedId);
         } catch {
           // ignore rollback error
@@ -437,7 +438,7 @@ export function cmdImport({ workspace, library, home, sourcePath, explicitName, 
         name: skillName,
         source: sourceReal,
         destination: destDir,
-        errors: [makeError('IO_ERROR', `Failed to import skill "${skillName}": ${err.message}`, { name: skillName, path: destDir })],
+        errors: [ioError(`Failed to import skill "${skillName}"`, err, { name: skillName, path: destDir })],
       },
     };
   }

@@ -7,7 +7,7 @@ import {
   TARGETS,
   globalTargetsFor,
 } from '../constants.mjs';
-import { canonicalPath, cmpAscii, dirsForAgents, makeError, pathsEqual } from '../fs-utils.mjs';
+import { canonicalPath, cmpAscii, dirsForAgents, ioError, makeError, pathsEqual } from '../fs-utils.mjs';
 import { getExpectedSkillDir, readLibraryMeta, readLibrarySkills } from '../library.mjs';
 import { readRecord } from '../record.mjs';
 import { getTargetByDir, readWorkspaceRegistry, registerWorkspace } from '../registry.mjs';
@@ -101,6 +101,7 @@ function scanDoctorIssues(workspace, library, record) {
               path: info.path,
               detail: info.detail,
               ...(info.userModified ? { userModified: true } : {}),
+              ...(info.possibleLeftover ? { possibleLeftover: true } : {}),
               message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, false) : ''}`,
               fixable: false,
             });
@@ -129,6 +130,7 @@ function scanDoctorIssues(workspace, library, record) {
               path: info.path,
               detail: info.detail,
               ...(info.userModified ? { userModified: true } : {}),
+              ...(info.possibleLeftover ? { possibleLeftover: true } : {}),
               message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, false) : ''}`,
               fixable: false,
             });
@@ -297,6 +299,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           path: info.path,
           detail: info.detail,
           ...(info.userModified ? { userModified: true } : {}),
+          ...(info.possibleLeftover ? { possibleLeftover: true } : {}),
           message: `Global conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, true) : ''}`,
           fixable: false,
         });
@@ -449,7 +452,7 @@ export function cmdDoctor({ workspace, library, home, fix, modified }) {
           fixed.push({ action, scope: 'global', name: issue.name, target: issue.target, mode: issue.mode, path: issue.path });
         } catch (err) {
           runtimeErrors.push(
-            makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path })
+            ioError(`Failed to ${modified} the edited copy at ${issue.path}`, err, { name: issue.name, path: issue.path })
           );
         }
       }
@@ -569,7 +572,7 @@ export function cmdDoctor({ workspace, library, home, fix, modified }) {
             });
           }
         } catch (err) {
-          runtimeErrors.push(makeError('IO_ERROR', `Failed to create ${target.mode} ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+          runtimeErrors.push(ioError(`Failed to create ${target.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
         }
       } else if (issue.type === 'broken_link' && issue.inRecord) {
         // Re-sync mirror or migrate legacy symlink for an enabled skill
@@ -587,7 +590,7 @@ export function cmdDoctor({ workspace, library, home, fix, modified }) {
               path: issue.path,
             });
           } catch (err) {
-            runtimeErrors.push(makeError('IO_ERROR', `Failed to sync mirror ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+            runtimeErrors.push(ioError(`Failed to sync mirror ${issue.path}`, err, { name: issue.name, path: issue.path }));
           }
         }
       } else if (issue.type === 'unrecorded_link' || issue.type === 'broken_link') {
@@ -604,7 +607,7 @@ export function cmdDoctor({ workspace, library, home, fix, modified }) {
               path: issue.path,
             });
           } catch (err) {
-            runtimeErrors.push(makeError('IO_ERROR', `Failed to remove ${target.mode} ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path }));
+            runtimeErrors.push(ioError(`Failed to remove ${target.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
           }
         }
       }

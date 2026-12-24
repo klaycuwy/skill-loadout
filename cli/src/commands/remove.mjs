@@ -14,7 +14,8 @@ import {
   formatTimestamp,
   isValidSkillName,
   makeError,
-  renameSyncSafe,
+  ioError,
+  renameDirSync,
 } from '../fs-utils.mjs';
 import {
   allocateTrashPath,
@@ -27,7 +28,7 @@ import {
 } from '../library.mjs';
 import { cloneEnabledMap, readRecord, writeRecord } from '../record.mjs';
 import { readWorkspaceRegistry } from '../registry.mjs';
-import { inspectGlobalLink, inspectLink, removeManagedEntry } from '../links.mjs';
+import { agentsStillLinked, inspectGlobalLink, inspectLink, removeManagedEntry } from '../links.mjs';
 import { dropUnrelatedConflicts, syncGlobalSkills } from '../global-sync.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
 import { settleModifiedMirror } from '../modified.mjs';
@@ -244,19 +245,24 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
   }
 
   const blockedResult = () => {
+    // The panel shows only this top error, so it has to say which file is in the way.
+    const reason = (errs) => {
+      const busy = errs.find((e) => e.code === 'FILE_IN_USE');
+      return busy ? `: ${busy.message}` : '';
+    };
     const errors =
       blockingWorkspaces.length > 0
         ? [
             makeError(
               'REMOVE_BLOCKED',
-              `Cannot remove skill "${name}": cleanup blocked in workspace ${blockingWorkspaces[0].path}`,
+              `Cannot remove skill "${name}": cleanup blocked in workspace ${blockingWorkspaces[0].path}${reason(blockingWorkspaces[0].errors)}`,
               { name, path: blockingWorkspaces[0].path }
             ),
           ]
         : [
             makeError(
               'REMOVE_BLOCKED',
-              `Cannot remove skill "${name}": global cleanup blocked at ${globalBlockingErrors[0].path}`,
+              `Cannot remove skill "${name}": global cleanup blocked at ${globalBlockingErrors[0].path}${reason(globalBlockingErrors)}`,
               { name, path: globalBlockingErrors[0].path }
             ),
           ];
@@ -320,7 +326,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
           });
         } catch (err) {
           wsBlockingErrors.push(
-            makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
+            ioError(`Failed to remove managed entry ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -334,7 +340,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
           settled.push(settleModifiedMirror(library, name, info.path, modified, { workspace: wsPath, target: target.dir }));
         } catch (err) {
           wsBlockingErrors.push(
-            makeError('IO_ERROR', `Failed to ${modified || 'remove'} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path })
+            ioError(`Failed to ${modified || 'remove'} the edited copy at ${info.path}`, err, { name, path: info.path })
           );
         }
         continue;
@@ -346,7 +352,10 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
     if (rec.exists || inRecord) {
       try {
         const nextEnabled = cloneEnabledMap(rec.record.enabled);
-        delete nextEnabled[name];
+        // Copies that could not be removed stay recorded, so the record matches the disk.
+        const left = wsBlockingErrors.length > 0 ? agentsStillLinked(wsPath, library, name, nextEnabled[name] || []) : [];
+        if (left.length > 0) nextEnabled[name] = left;
+        else delete nextEnabled[name];
         writeRecord(wsPath, nextEnabled);
       } catch (err) {
         wsBlockingErrors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
@@ -380,7 +389,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
           settled.push(settleModifiedMirror(library, name, info.path, modified, { target: gTarget.key }));
         } catch (err) {
           globalBlockingErrors.push(
-            makeError('IO_ERROR', `Failed to ${modified || 'remove'} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path })
+            ioError(`Failed to ${modified || 'remove'} the edited copy at ${info.path}`, err, { name, path: info.path })
           );
         }
         continue;
@@ -394,7 +403,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
           globalRemoved.push({ name, dir: gTarget.key, mode: gTarget.mode, path: info.path });
         } catch (err) {
           globalBlockingErrors.push(
-            makeError('IO_ERROR', `Failed to remove global managed entry ${info.path}: ${err.message}`, {
+            ioError(`Failed to remove global managed entry ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -421,7 +430,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
   try {
     const ts = formatTimestamp();
     const alloc = allocateTrashPath(library, name, ts);
-    renameSyncSafe(skillDir, alloc.path);
+    renameDirSync(skillDir, alloc.path);
     trashedTo = canonicalPath(alloc.path);
     writeTrashMetaBestEffort(library, alloc.id, {
       name,
@@ -441,7 +450,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
         dryRun: false,
         workspaces: wsReports,
         trashedTo: null,
-        errors: [makeError('IO_ERROR', `Failed to move "${name}" to trash: ${err.message}`, { name, path: skillDir })],
+        errors: [ioError(`Failed to move "${name}" to trash`, err, { name, path: skillDir })],
       },
     };
   }

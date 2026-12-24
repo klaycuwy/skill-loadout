@@ -1,5 +1,5 @@
 import { ALL_GLOBAL_TARGETS, EXIT_CODES, META_VERSION, globalTargetsFor } from '../constants.mjs';
-import { cmpAscii, isValidSkillName, makeError } from '../fs-utils.mjs';
+import { cmpAscii, ioError, isValidSkillName, makeError } from '../fs-utils.mjs';
 import {
   getGlobalCategoriesFromMeta,
   getMetaPath,
@@ -152,7 +152,7 @@ export function cmdGlobal({ workspace, library, home, args, modified }) {
       try {
         settled.push(settleModifiedMirror(library, name, info.path, modified, { target: gTarget.key }));
       } catch (err) {
-        errors.push(makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path }));
+        errors.push(ioError(`Failed to ${modified} the edited copy at ${info.path}`, err, { name, path: info.path }));
       }
     }
     // Put the library version back where a trashed copy was, if the skill is still global. Folders

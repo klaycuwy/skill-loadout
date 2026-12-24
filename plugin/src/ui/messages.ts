@@ -348,8 +348,9 @@ export function summarizeSkillStatus(
   const editedInUse = edited.filter((e) => expected.has(e.dir)).map((e) => e.label)
   const editedLeft = edited.filter((e) => !expected.has(e.dir)).map((e) => e.label)
   const conflicts = entries
-    .filter((e) => e.info?.status === 'conflict' && !e.info.userModified)
+    .filter((e) => e.info?.status === 'conflict' && !e.info.userModified && !e.info.possibleLeftover)
     .map((e) => e.label)
+  const unfinished = entries.filter((e) => e.info?.possibleLeftover).map((e) => e.info!.path)
   const broken = entries.filter((e) => e.info?.status === 'broken').map((e) => e.label)
   const missing = entries
     .filter((e) => expected.has(e.dir) && (!e.info || e.info.status === 'missing'))
@@ -368,6 +369,7 @@ export function summarizeSkillStatus(
   if (conflicts.length > 0) {
     parts.push(L(`${joinNames(conflicts)} 有同名文件冲突（已保留原样）`, `${joinNames(conflicts)}: name conflict (left as is)`))
   }
+  if (unfinished.length > 0) parts.push(formatPossibleLeftover(unfinished))
   if (broken.length > 0) {
     parts.push(
       agents.length > 0
@@ -381,7 +383,7 @@ export function summarizeSkillStatus(
   if (parts.length === 0) return null
   return {
     tone:
-      conflicts.length > 0 || broken.length > 0 || leftover.length > 0 || edited.length > 0
+      conflicts.length > 0 || unfinished.length > 0 || broken.length > 0 || leftover.length > 0 || edited.length > 0
         ? 'warning'
         : 'neutral',
     text: joinClauses(parts),
@@ -436,6 +438,14 @@ export function summarizeMissingEntry(
   return joinClauses(parts) || L('仅 Workspace 记录中残留', 'Only left in the workspace record')
 }
 
+/** The user has to decide about such a folder: a copy they keep on purpose can look the same. */
+function formatPossibleLeftover(paths: readonly string[]): string {
+  return L(
+    `${joinNames(paths)} 里的文件和库里完全一样，可能是旧版没删完的残留。没有自动删除；不需要的话，请手动删掉这个文件夹再试。`,
+    `${joinNames(paths)} only holds files identical to the library, maybe left by an older version that could not finish removing it. It was not deleted; if you do not need it, delete the folder yourself and try again.`
+  )
+}
+
 export function formatToggleConflict(
   entry: ToggleResult['results'][number],
   targets: TargetDef[],
@@ -453,6 +463,8 @@ export function formatToggleConflict(
   if (settled.length > 0) return joinClauses(settled)
 
   // Edited copies are left out: the card's status line and the choice below it cover them.
+  const leftovers = Object.values(entry.links).filter((info) => info.possibleLeftover)
+  if (leftovers.length > 0) return formatPossibleLeftover(leftovers.map((info) => info.path))
   const conflictDirs = Object.entries(entry.links)
     .filter(([, info]) => !info.userModified && (info.status === 'conflict' || info.action === 'conflict' || info.action === 'skipped_conflict'))
     .map(([dir]) => L(`${targetLabel(dir, targets)}（${dir}）`, `${targetLabel(dir, targets)} (${dir})`))
@@ -464,7 +476,8 @@ export function formatToggleConflict(
     )
   }
 
-  const relatedErrors = errors.filter((e) => e.code !== 'MIRROR_MODIFIED' && (!e.name || e.name === entry.name))
+  // FILE_IN_USE is explained in the error box on top.
+  const relatedErrors = errors.filter((e) => e.code !== 'MIRROR_MODIFIED' && e.code !== 'FILE_IN_USE' && (!e.name || e.name === entry.name))
   if (relatedErrors.length > 0) {
     return joinClauses(relatedErrors.map((e) => e.message))
   }
@@ -488,6 +501,7 @@ export function formatDoctorIssue(
     : ISSUE_TYPE_LABELS[issue.type]
   const kind = label ? L(label[0], label[1]) : issue.type
   const where = issue.target ? ` [${targetLabel(issue.target, targets)}]` : ''
+  if (issue.possibleLeftover && issue.path) return `${issue.name}${where}${L('：', ': ')}${formatPossibleLeftover([issue.path])}`
   return L(`${kind}：${issue.name}${where}`, `${kind}: ${issue.name}${where}`)
 }
 
@@ -524,9 +538,26 @@ export function gitFailureHint(output: string): string {
   return L('拉取更新时发生错误，请查看详细信息。', 'Pulling the update failed. See the details.')
 }
 
+/** The open file that the CLI names in a FILE_IN_USE message (also inside REMOVE_BLOCKED), '' if it cannot tell. */
+function busyFileOf(message: string): string | null {
+  if (!message.includes(' is open in another program')) return null
+  const file = /: ([^\n]+?) is open in another program/.exec(message)?.[1] ?? ''
+  return file.startsWith('a file in ') ? '' : file
+}
+
 export function formatSkillError(error: SkillError, location?: Location): FormattedError {
   const local = location === 'local'
-  switch (error.code) {
+  const busyFile = busyFileOf(error.message)
+  switch (busyFile === null ? error.code : 'FILE_IN_USE') {
+    case 'FILE_IN_USE':
+      return {
+        title: L('有文件正被其他程序占用', 'A file is open in another program'),
+        message: busyFile
+          ? L(`${busyFile} 正被其他程序打开，它所在的 skill 文件夹没有改动。关掉那个程序（编辑器、终端或智能体）后再试一次。`, `${busyFile} is open in another program, so its skill folder was not changed. Close that program (an editor, terminal or agent), then try again.`)
+          : L('skill 文件夹里有文件正被其他程序打开，或有程序把它当作当前目录，所以没有改动它。关掉那个程序后再试一次。', 'A file in the skill folder is open in another program, or a program uses it as its current folder, so it was not changed. Close that program, then try again.'),
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
     case 'UNKNOWN_COMMAND':
     // An older tool knows the command but not a flag added to it later.
     case 'UNKNOWN_FLAG':

@@ -6,6 +6,7 @@ import {
   cmpAscii,
   dirsForAgents,
   isValidSkillName,
+  ioError,
   makeError,
   pathsEqual,
   unlinkSyncSafe,
@@ -251,11 +252,7 @@ export function resyncSkillMirrors(
       }
     } catch (err) {
       errors.push(
-        makeError(
-          'IO_ERROR',
-          `Failed to sync ${item.mode} for "${name}" at ${item.path}: ${err.message}`,
-          { name, path: item.path }
-        )
+        ioError(`Failed to sync ${item.mode} for "${name}" at ${item.path}`, err, { name, path: item.path })
       );
     }
   }

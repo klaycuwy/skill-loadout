@@ -7,7 +7,8 @@ import {
   formatTimestamp,
   isValidSkillName,
   makeError,
-  renameSyncSafe,
+  ioError,
+  renameDirSync,
 } from '../fs-utils.mjs';
 import {
   allocateTrashPath,
@@ -27,7 +28,7 @@ import {
   writeLibraryMeta,
   writeTrashMetaBestEffort,
 } from '../library.mjs';
-import { safeRemoveDirectory } from '../mirror.mjs';
+import { deleteTrashEntry } from '../mirror.mjs';
 import { dropUnrelatedConflicts, syncGlobalSkills } from '../global-sync.mjs';
 import { hasSkillFile } from '../modified.mjs';
 import { resyncReplacedSkill } from './install.mjs';
@@ -137,11 +138,11 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
       const entryDir = path.join(trashRoot, id);
       if (!isValidTrashSkillDir(library, id)) continue;
       try {
-        safeRemoveDirectory(entryDir);
+        deleteTrashEntry(entryDir);
         removeTrashMetaBestEffort(library, id);
         deletedIds.push(id);
       } catch (err) {
-        errors.push(makeError('IO_ERROR', `Failed to permanently delete "${id}": ${err.message}`, { name: id, path: entryDir }));
+        errors.push(ioError(`Failed to permanently delete "${id}"`, err, { name: id, path: entryDir }));
       }
     }
 
@@ -241,7 +242,7 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
 
   if (action === 'delete') {
     try {
-      safeRemoveDirectory(entryDir);
+      deleteTrashEntry(entryDir);
       removeTrashMetaBestEffort(library, id);
     } catch (err) {
       return {
@@ -254,7 +255,7 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
           library,
           id,
           name: isValidSkillName(targetName) ? targetName : null,
-          errors: [makeError('IO_ERROR', `Failed to permanently delete "${id}": ${err.message}`, { name: id, path: entryDir })],
+          errors: [ioError(`Failed to permanently delete "${id}"`, err, { name: id, path: entryDir })],
         },
       };
     }
@@ -379,7 +380,7 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
         metaRes.data.skills && Object.prototype.hasOwnProperty.call(metaRes.data.skills, targetName)
           ? metaRes.data.skills[targetName]
           : null;
-      renameSyncSafe(destDir, alloc.path);
+      renameDirSync(destDir, alloc.path);
       trashedPath = canonicalPath(alloc.path);
       replacedTrashId = alloc.id;
       writeTrashMetaBestEffort(library, replacedTrashId, {
@@ -391,11 +392,11 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
     }
 
     try {
-      renameSyncSafe(entryDir, destDir);
+      renameDirSync(entryDir, destDir);
     } catch (renameErr) {
       if (trashedPath && !fs.existsSync(destDir)) {
         try {
-          renameSyncSafe(trashedPath, destDir);
+          renameDirSync(trashedPath, destDir);
           if (replacedTrashId) removeTrashMetaBestEffort(library, replacedTrashId);
         } catch {
           // ignore rollback error
@@ -417,7 +418,7 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
         replaced: false,
         trashedPath: null,
         tags: [],
-        errors: [makeError('IO_ERROR', `Failed to restore "${targetName}": ${err.message}`, { name: targetName, path: destDir })],
+        errors: [ioError(`Failed to restore "${targetName}"`, err, { name: targetName, path: destDir })],
       },
     };
   }

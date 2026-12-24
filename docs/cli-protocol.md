@@ -149,7 +149,9 @@ Local imports also support private mirror targets `codex` (`~/.codex/skills`), `
       }
     }
     ```
-  - **Safe removal & automatic freshness**: a mirror is ours and unmodified when its marker belongs to this skill and library AND every file still matches the hash recorded in the marker (or the current library bytes), with no extra user files or folders. Such a mirror may be rebuilt or removed. Anything else counts as a user edit and is protected (`status: "conflict"`, `detail: "mirror modified by user"`, `userModified: true`). When a skill in the library changes, refreshing the panel syncs its stale mirrors across all registered workspaces and global directories; edited copies are never overwritten. Deletion walks the directory with `lstat` and never follows symlinks outside it.
+  - **Safe removal & automatic freshness**: a mirror is ours and unmodified when its marker belongs to this skill and library AND every file still matches the hash recorded in the marker (or the current library bytes), with no extra user files or folders. Such a mirror may be rebuilt or removed. Anything else counts as a user edit and is protected (`status: "conflict"`, `detail: "mirror modified by user"`, `userModified: true`). When a skill in the library changes, refreshing the panel syncs its stale mirrors across all registered workspaces and global directories; edited copies are never overwritten. Deletion never follows symlinks outside the folder.
+  - **Files open in another program** (Windows): a mirror is removed or replaced by first renaming the whole folder to `.<name>.orca-skill-old-<12 hex>` next to it, then deleting that. While a file inside is open the rename fails as a whole, so the mirror stays complete and managed and the command reports `FILE_IN_USE`. The other target folders are still handled; the project record then lists only the agents whose folder still has the skill, and running the same command again finishes the job. If only the deletion after the rename is interrupted, the command succeeds: the hidden folder is neither a skill nor a conflict, is listed in git's exclude block, and is deleted by the next command that takes the library lock (including `doctor --fix`). That clean-up requires both the name pattern and a valid marker for that skill and this library (or an empty folder). Trash entries are deleted the same way (`.trash/.orca-skill-deleted-<12 hex>`).
+  - **Half-removed folders of older versions** (up to v1.2.1) have no marker any more. When an unmarked folder holds nothing but files identical to the library, `detail` says that it may be such a leftover and how to solve it, and `possibleLeftover: true` is set. It is never deleted automatically: a copy the user keeps on purpose can look the same.
   - **Migration of hard-linked mirrors** (v1.2.1 and older, `hardlink: true` in the marker): a mirror that still shares files with the library reports `status: "broken"` (`detail: "mirror shares files with the library"`) and is replaced with independent copies by the next panel refresh, `resync`, `enable` or `doctor --fix`. If an old mirror file no longer matches the marker, the library or a copy kept in `.trash/`, it cannot be told apart from a user edit and is protected as one. Whether two paths are the same file is decided with BigInt `dev`/`ino` (NTFS ids do not fit in a Number) **and** by comparing the contents.
   - **Ignored tool-generated entries**: `__pycache__/` directories, files ending in `.pyc` or `.pyo`, and `.DS_Store`, `Thumbs.db`, `desktop.ini` (case-insensitive) are never copied from the library into a mirror and are ignored when validating a mirror, so running a skill's scripts does not count as a user modification. Removing a mirror still deletes the whole folder including these entries.
   - **Legacy symlink migration**: an older symlink at `.agents/skills/<name>` pointing to `<lib>/skills/<name>` counts as ours; `list` reports `status: "broken"` (`detail: "legacy symlink, needs mirror"`), `enable` and `doctor --fix` replace it with a mirror, and `disable` unlinks it cleanly.
@@ -543,6 +545,7 @@ interface LinkInfo {
   path: string;
   action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error' | 'shared' | 'trashed' | 'kept';
   userModified?: boolean; // true: our mirror, edited by the user
+  possibleLeftover?: boolean; // unmarked folder that only holds library files, see "Half-removed folders"
   target?: string;
   detail?: string;
 }
@@ -1069,6 +1072,7 @@ When a multi-skill command encounters multiple error categories, exit code prece
 | `RECORD_READ_ERROR` | `4` | Failed reading `.orca-skills.json` |
 | `WORKSPACE_ACCESS_ERROR` | `4` | Cannot access/resolve workspace directory |
 | `GIT_EXCLUDE_ERROR` | `4` | Failed updating git `info/exclude` |
+| `FILE_IN_USE` | `4` | Another program has a file of a skill folder open (the message names it when it can be found). That folder was not changed; close the program and run the command again |
 | `IO_ERROR` | `4` | Filesystem operation failed (including an unreadable `meta.json` before a `remove`/`trash restore` mutation) |
 | `INTERNAL_ERROR` | `4` | Unexpected runtime error |
 

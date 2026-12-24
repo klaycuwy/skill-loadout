@@ -414,12 +414,13 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
       const copy = fs.copyFileSync;
       let copied = 0;
       t.mock.method(fs, 'copyFileSync', (src, ...rest) => {
-        if (path.basename(src) === 'secret.txt') throw Object.assign(new Error('injected EACCES'), { code: 'EACCES' });
+        // The second file, whichever that is: every file system lists a folder in its own order.
+        if (copied === 1) throw Object.assign(new Error('injected EACCES'), { code: 'EACCES' });
         copied += 1;
         return copy(src, ...rest);
       });
       assert.throws(() => applySyncedLibrary({ extractedDir: extracted, localLibrary: localLib }), /injected/);
-      assert.equal(copied, 1, 'it failed halfway');
+      assert.equal(copied, 1, 'one file was copied, the other was not');
       assert.deepEqual(fs.readdirSync(path.join(localLib, 'skills')), []);
     } finally {
       cleanupDir(root);

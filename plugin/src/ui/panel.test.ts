@@ -4000,3 +4000,69 @@ test('the "installed" note goes away with its skill or on another project, not b
   assert.equal(controller.getState().installNotice, null)
   controller.dispose()
 })
+
+test('an open file is named in the error box, also when it blocks a delete', () => {
+  const file = 'D:\\my work\\.agents\\skills\\a\\SKILL.md'
+  const cli = `Failed to remove managed entry D:\\my work\\.agents\\skills\\a: ${file} is open in another program (EPERM). Nothing in this folder was changed; close that program and try again`
+  try {
+    for (const lang of ['zh', 'en'] as const) {
+      setLang(lang)
+      const texts = [
+        formatSkillError({ code: 'FILE_IN_USE', message: cli }),
+        formatSkillError({ code: 'REMOVE_BLOCKED', message: `Cannot remove skill "a": cleanup blocked in workspace D:\\my work: ${cli}` })
+      ]
+      for (const text of texts) {
+        assert.match(text.title, lang === 'zh' ? /占用/ : /open in another program/)
+        assert.ok(text.message.includes(file), text.message)
+        assert.equal(/[\u4e00-\u9fff]/.test(text.message), lang === 'zh')
+      }
+      const unknown = formatSkillError({ code: 'FILE_IN_USE', message: 'Failed: a file in D:\\x is open in another program, or a program uses it' })
+      assert.ok(!unknown.message.includes('D:\\x') && unknown.message.length > 20)
+      assert.match(formatSkillError({ code: 'REMOVE_BLOCKED', message: 'Cannot remove' }).title, /REMOVE_BLOCKED/)
+    }
+  } finally {
+    setLang('zh')
+  }
+})
+
+test('a switch that failed on an open file shows the agents that are really still on', async () => {
+  const list = makeList()
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: list }),
+      'skills.setAgents': () => ({
+        ok: false,
+        target: remoteTarget,
+        result: {
+          ok: false, command: 'disable', workspace: '/srv/w', library: LIB, record: list.record,
+          results: [{ name: 'alpha', ok: false, enabled: true, agents: ['antigravity', 'codex'], links: makeProjectLinks('/srv/w', 'alpha', ['codex']) }],
+          errors: [{ code: 'FILE_IN_USE', name: 'alpha', message: 'x: /srv/w/f is open in another program' }]
+        },
+        error: { code: 'FILE_IN_USE', message: 'x: /srv/w/f is open in another program' }
+      })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  await controller.setSkillAgents('alpha', [])
+  const state = controller.getState()
+  assert.deepEqual(state.list?.skills.find((s) => s.name === 'alpha')?.agents, ['antigravity', 'codex'])
+  const html = renderPanelHtml(state, TEST_ASSETS)
+  assert.ok(html.includes('/srv/w/f 正被其他程序打开'))
+  assert.equal(state.skillNotices.alpha, undefined, 'said once, not again on the card')
+  controller.dispose()
+})
+
+test('a folder that may be left over says what to do, on the card and in the health check', () => {
+  const list = makeList()
+  const links = makeProjectLinks('/srv/w', 'beta', [], { '.agents/skills': { status: 'conflict', possibleLeftover: true } })
+  list.skills[1] = makeSkillFixture('/srv/w', LIB, 'beta', { agents: [], links })
+  const doctor = {
+    ok: false, command: 'doctor', workspace: '/srv/w', library: LIB, fix: false, healthy: false, record: list.record, fixed: [], errors: [],
+    issues: [{ type: 'conflict', name: 'beta', target: '.agents/skills', path: '/srv/w/.agents/skills/beta', message: 'm', fixable: false, possibleLeftover: true }]
+  } as DoctorResult
+  const card = renderPanelHtml({ ...createInitialState(), list }, TEST_ASSETS)
+  const check = renderPanelHtml({ ...createInitialState(), list: makeList(), doctor }, TEST_ASSETS)
+  for (const html of [card, check]) assert.match(html, /\/srv\/w\/\.agents\/skills\/beta 里的文件和库里完全一样.*手动删掉这个文件夹/)
+})

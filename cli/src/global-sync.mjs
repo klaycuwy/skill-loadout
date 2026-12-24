@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ALL_GLOBAL_TARGETS, GLOBAL_TARGETS, TARGETS, globalTargetsFor } from './constants.mjs';
-import { canonicalPath, cmpAscii, makeError, pathsEqual } from './fs-utils.mjs';
+import { canonicalPath, cmpAscii, ioError, makeError, pathsEqual } from './fs-utils.mjs';
 import {
   getExpectedSkillDir,
   getGlobalCategoriesFromMeta,
@@ -12,6 +12,7 @@ import { cloneEnabledMap, readRecord, writeRecord } from './record.mjs';
 import { readWorkspaceRegistry } from './registry.mjs';
 import { buildAndInstallMirror } from './mirror.mjs';
 import {
+  agentsStillLinked,
   inspectGlobalLink,
   inspectLink,
   inspectManagedTargetEntry,
@@ -133,7 +134,7 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
           }
         } catch (err) {
           errors.push(
-            makeError('IO_ERROR', `Failed to repair global ${gTarget.mode} for "${name}" at ${info.path}: ${err.message}`, {
+            ioError(`Failed to repair global ${gTarget.mode} for "${name}" at ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -205,7 +206,7 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
         });
       } catch (err) {
         errors.push(
-          makeError('IO_ERROR', `Failed to remove global managed entry ${check.path}: ${err.message}`, {
+          ioError(`Failed to remove global managed entry ${check.path}`, err, {
             name: d.name,
             path: check.path,
           })
@@ -269,6 +270,7 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
         for (const skillName of fullyGlobal) {
           const inRecord = Object.prototype.hasOwnProperty.call(nextEnabled, skillName);
           let removedAnyLink = false;
+          let removalFailed = false;
 
           // A project copy the user edited needs their decision first (disable --modified). Until
           // then the whole skill stays as it is here: clearing only the record used to orphan
@@ -298,8 +300,9 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
                 removedAnyLink = true;
                 linksRemoved = true;
               } catch (err) {
+                removalFailed = true;
                 errors.push(
-                  makeError('IO_ERROR', `Failed to remove project link ${info.path}: ${err.message}`, {
+                  ioError(`Failed to remove project link ${info.path}`, err, {
                     name: skillName,
                     path: info.path,
                   })
@@ -309,7 +312,10 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
           }
 
           if (inRecord) {
-            delete nextEnabled[skillName];
+            // Copies that could not be removed stay recorded; the next sync tries them again.
+            const left = removalFailed ? agentsStillLinked(wsPath, libraryRoot, skillName, nextEnabled[skillName]) : [];
+            if (left.length > 0) nextEnabled[skillName] = left;
+            else delete nextEnabled[skillName];
             recordChanged = true;
           }
 
@@ -354,6 +360,7 @@ export function serializeLinkInfo(info, action) {
   if (info.hardlinked !== undefined) obj.hardlinked = info.hardlinked;
   // Lets the panel offer "trash" / "keep" instead of parsing `detail`.
   if (info.userModified) obj.userModified = true;
+  if (info.possibleLeftover) obj.possibleLeftover = true;
   if (action !== undefined) obj.action = action;
   if (info.target !== undefined) obj.target = info.target;
   if (info.detail !== undefined) obj.detail = info.detail;
