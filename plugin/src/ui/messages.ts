@@ -13,6 +13,19 @@ import {
 } from '../protocol'
 import { joinClauses, joinNames, L, q } from './i18n'
 
+/**
+ * Where the shown project lives. Texts that say "server" take it, because for a project on this
+ * computer there is none. Unknown counts as remote.
+ */
+export type Location = TargetInfo['location'] | undefined
+
+/** A folder of the library as the CLI reported it: the library can be moved, so `~/…` may be wrong. */
+export function libraryDir(library: string | undefined, name: string): string {
+  // Answers come from whatever CLI is installed there: a missing field must not break the panel.
+  const sep = library?.includes('\\') ? '\\' : '/'
+  return `${library || '~/.orca-skill-library'}${sep}${name}${sep}`
+}
+
 export type TargetDef = ListResult['targets'][number]
 
 export const DEFAULT_AGENTS: readonly AgentDef[] = [
@@ -121,9 +134,9 @@ export function formatInstallSourceLine(scan: {
   )
 }
 
-export function formatInstallOverwrite(names: readonly string[]): string {
+export function formatInstallOverwrite(names: readonly string[], location?: Location): string {
   return L(
-    `将覆盖库里已有的 ${joinNames(names)}，旧版本移到服务器回收目录。`,
+    `将覆盖库里已有的 ${joinNames(names)}，旧版本移到${location === 'local' ? '' : '服务器'}回收目录。`,
     `Replaces ${joinNames(names)} already in the library; the old copies go to the recycle bin.`
   )
 }
@@ -190,10 +203,8 @@ export function formatSearchCandidateProblem(
   )
 }
 
-export const GLOBAL_SWITCH_LABEL = (): string =>
-  L('设为全局（服务器上所有项目都安装）', 'Make global (installed in every project on the server)')
-export const GLOBAL_INSTALLED_TEXT = (): string =>
-  L('已安装到服务器所有项目、所有 Agent', 'Installed in every project, for every agent')
+export const GLOBAL_INSTALLED_TEXT = (location?: Location): string =>
+  L(`已安装到${location === 'local' ? '本机' : '服务器'}所有项目、所有 Agent`, 'Installed in every project, for every agent')
 export const PANEL_TITLE = 'Skill Loadout'
 export const SECTION_GLOBAL = (): string => L('全局 · 所有项目', 'Global · all projects')
 export const SECTION_ENABLED = (): string => L('本 Workspace · 已启用', 'This workspace · on')
@@ -208,10 +219,11 @@ export const GLOBAL_DISABLE_CONFIRM = (): string =>
     'These skills will be removed from every project. Turn them on per project when you need them.'
   )
 
-export function formatGlobalEnableConfirm(category: string, count: number): string {
+export function formatGlobalEnableConfirm(category: string, count: number, location?: Location): string {
+  const local = location === 'local'
   return L(
-    `${q(category)}里的 ${count} 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。`,
-    `The ${count} ${count === 1 ? 'skill' : 'skills'} in ${q(category)} will be installed in every project on the server, for every agent, replacing their per-project settings.`
+    `${q(category)}里的 ${count} 个 skill 会安装到${local ? '本机' : '服务器'}上所有项目、所有 Agent，并从各项目里的单独设置中移除。`,
+    `The ${count} ${count === 1 ? 'skill' : 'skills'} in ${q(category)} will be installed in every project on ${local ? 'this computer' : 'the server'}, for every agent, replacing their per-project settings.`
   )
 }
 
@@ -512,12 +524,19 @@ export function gitFailureHint(output: string): string {
   return L('拉取更新时发生错误，请查看详细信息。', 'Pulling the update failed. See the details.')
 }
 
-export function formatSkillError(error: SkillError): FormattedError {
+export function formatSkillError(error: SkillError, location?: Location): FormattedError {
+  const local = location === 'local'
   switch (error.code) {
     case 'UNKNOWN_COMMAND':
+    // An older tool knows the command but not a flag added to it later.
+    case 'UNKNOWN_FLAG':
       return {
-        title: L('服务器上的同步工具版本太旧', 'The server’s sync tool is too old'),
-        message: L('服务器上的 orca-skill 不支持这个操作，请按 docs/INSTALL.md 更新服务器端后再试。', 'orca-skill on the server does not support this. Update it as described in docs/INSTALL.md, then try again.'),
+        title: local
+          ? L('本机的同步工具版本太旧', 'The sync tool is too old')
+          : L('服务器上的同步工具版本太旧', 'The server’s sync tool is too old'),
+        message: local
+          ? L('本机的 orca-skill 不支持这个操作，请按 docs/INSTALL.md 更新后再试。', 'orca-skill on this computer does not support this. Update it as described in docs/INSTALL.md, then try again.')
+          : L('服务器上的 orca-skill 不支持这个操作，请按 docs/INSTALL.md 更新服务器端后再试。', 'orca-skill on the server does not support this. Update it as described in docs/INSTALL.md, then try again.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -550,7 +569,7 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'DOWNLOAD_FAILED':
       return {
         title: L('下载失败', 'Download failed'),
-        message: L('服务器没能从 GitHub 下载这个仓库，请检查服务器网络后重试。', 'The repository could not be downloaded from GitHub. Check the network and try again.'),
+        message: L(local ? '没能从 GitHub 下载这个仓库，请检查网络后重试。' : '服务器没能从 GitHub 下载这个仓库，请检查服务器网络后重试。', 'The repository could not be downloaded from GitHub. Check the network and try again.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -593,10 +612,14 @@ export function formatSkillError(error: SkillError): FormattedError {
       }
     case 'server_cli_not_installed':
       return {
-        title: L('服务器未安装同步工具', 'Sync tool not installed on the server'),
+        title: local
+          ? L('本机未安装同步工具', 'Sync tool not installed on this computer')
+          : L('服务器未安装同步工具', 'Sync tool not installed on the server'),
         // Catalog users never cloned the repo, so point at the public page, not "the project".
         message:
-          L('服务器上尚未安装 orca-skill 工具。请按 github.com/klaycuwy/skill-loadout 中 docs/INSTALL.md 第一节在服务器上安装后再试。', 'orca-skill is not installed on the server. Install it as described in section 1 of docs/INSTALL.md at github.com/klaycuwy/skill-loadout, then try again.'),
+          local
+            ? L('本机尚未安装 orca-skill 工具。请按 github.com/klaycuwy/skill-loadout 中 docs/INSTALL.md 第一节在本机安装后再试。', 'orca-skill is not installed on this computer. Install it as described in section 1 of docs/INSTALL.md at github.com/klaycuwy/skill-loadout, then try again.')
+            : L('服务器上尚未安装 orca-skill 工具。请按 github.com/klaycuwy/skill-loadout 中 docs/INSTALL.md 第一节在服务器上安装后再试。', 'orca-skill is not installed on the server. Install it as described in section 1 of docs/INSTALL.md at github.com/klaycuwy/skill-loadout, then try again.'),
         showDetails: Boolean(error.output),
         detailsText: error.output
       }
@@ -654,7 +677,9 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'timeout':
       return {
         title: L(`操作超时 (${error.code})`, `Timed out (${error.code})`),
-        message: L(`请求服务器超时，请稍后重试。${error.message}`, `The server took too long to answer. Try again later. ${error.message}`),
+        message: local
+          ? L(`等待结果超时，请稍后重试。${error.message}`, `This took too long. Try again later. ${error.message}`)
+          : L(`请求服务器超时，请稍后重试。${error.message}`, `The server took too long to answer. Try again later. ${error.message}`),
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -689,7 +714,7 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'REMOVE_BLOCKED':
       return {
         title: L('无法删除 Skill (REMOVE_BLOCKED)', 'Cannot delete skill (REMOVE_BLOCKED)'),
-        message: L(`删除被阻止，服务器仓库中的文件未做改动。${error.message}`, `Delete was blocked; nothing in the library was changed. ${error.message}`),
+        message: L(`删除被阻止，${local ? '技能库' : '服务器仓库'}中的文件未做改动。${error.message}`, `Delete was blocked; nothing in the library was changed. ${error.message}`),
         showDetails: true,
         detailsText: error.output || `${error.code}: ${error.message}`
       }
@@ -963,19 +988,21 @@ export function modifiedChoiceTexts(kind: 'turn-off' | 'relink' | 'delete'): {
   }
 }
 
-export function formatRemoveConfirm(name: string, result: RemoveResult): string {
+export function formatRemoveConfirm(name: string, result: RemoveResult, location?: Location): string {
+  const trash = libraryDir(result.library, '.trash')
+  const bin = location === 'local' ? L('回收目录', 'the recycle bin') : L('服务器的回收目录', 'the recycle bin on the server')
   const affected = result.workspaces.filter(
     (w) => w.action === 'would_disable' || w.action === 'disabled' || w.present
   )
   if (affected.length === 0) {
     return L(
-      `删除 ${name}？当前没有 Workspace 启用它，将移到服务器的回收目录 ~/.orca-skill-library/.trash/。`,
-      `Delete ${name}? No workspace has it on. It moves to the recycle bin ~/.orca-skill-library/.trash/.`
+      `删除 ${name}？当前没有 Workspace 启用它，将移到${bin} ${trash}。`,
+      `Delete ${name}? No workspace has it on. It moves to ${bin} ${trash}.`
     )
   }
   const names = affected.map((w) => folderNameOf(w.path))
   return L(
-    `删除 ${name}？它会从 ${affected.length} 个 Workspace 中移除（${joinNames(names)}），并移到服务器的回收目录 ~/.orca-skill-library/.trash/。`,
-    `Delete ${name}? It is removed from ${affected.length} ${affected.length === 1 ? 'workspace' : 'workspaces'} (${joinNames(names)}) and moves to the recycle bin ~/.orca-skill-library/.trash/.`
+    `删除 ${name}？它会从 ${affected.length} 个 Workspace 中移除（${joinNames(names)}），并移到${bin} ${trash}。`,
+    `Delete ${name}? It is removed from ${affected.length} ${affected.length === 1 ? 'workspace' : 'workspaces'} (${joinNames(names)}) and moves to ${bin} ${trash}.`
   )
 }

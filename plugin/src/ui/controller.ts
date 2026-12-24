@@ -186,6 +186,8 @@ export class PanelController {
   private readonly abortController = new AbortController()
   /** Workspace the current list belongs to; sent with changes so the worker can refuse stale ones. */
   private listWorkspaceId: string | null = null
+  /** Skills the shown `installNotice` is about. */
+  private installNoticeSkills: string[] = []
   /** Last list seen per workspace id, shown at once when that workspace is focused again. */
   private readonly listCache = new Map<string, ListResult>()
   /** Aborts the list load in flight, so a workspace switch does not wait for the old one. */
@@ -436,7 +438,8 @@ export class PanelController {
       moreMenuOpen: false,
       pendingGlobalConfirm: null,
       trash: null,
-      trashNotice: null
+      trashNotice: null,
+      installNotice: null
     })
     void this.refreshList({ restart: true, background: true })
   }
@@ -471,6 +474,11 @@ export class PanelController {
 
     const nextTarget = response.target !== undefined ? response.target : this.state.target
     this.listWorkspaceId = nextTarget?.workspaceId ?? null
+    // A reload can also be what finds out that another project is focused now; the note about an
+    // install belongs to the one it was made from.
+    if (this.state.installNotice !== null && nextTarget?.workspaceId !== this.state.target?.workspaceId) {
+      this.patchState({ installNotice: null })
+    }
 
     if (response.result) {
       this.rememberList(nextTarget?.workspaceId, response.result)
@@ -1397,7 +1405,11 @@ export class PanelController {
     const gone = response.error?.code === 'SKILL_NOT_FOUND'
     // With a choice about edited copies, some may already be settled even if the delete failed.
     if (deleted || gone || modified !== undefined || isUncertainFailure(response.error)) {
-      this.patchState({ pendingDelete: null })
+      this.patchState({
+        pendingDelete: null,
+        // "Installed X, turn it on below" is wrong once X is gone.
+        ...((deleted || gone) && this.installNoticeSkills.includes(name) ? { installNotice: null } : {})
+      })
       await this.fetchList()
       if (this.signal.aborted || this.disposed) return
       if (this.state.trash !== null) {
@@ -1445,7 +1457,7 @@ export class PanelController {
         }))
     if (!choices.length) return
     this.patchState({ pendingAction: { kind: 'local' }, error: null, installNotice: null })
-    let count = 0
+    const imported: string[] = []
     let error = null
     // Keep each quoted command below the remote terminal line limit.
     while (choices.length) {
@@ -1458,7 +1470,7 @@ export class PanelController {
         response = failure<LocalResult>(err)
       }
       if (this.signal.aborted || this.disposed || await this.recoverFromWorkspaceChange(response)) return
-      count += response.result?.results.filter((r) => r.ok).length ?? 0
+      for (const r of response.result?.results ?? []) if (r.ok) imported.push(r.name)
       if (response.error) {
         error = response.error
         if (!response.result) break
@@ -1466,6 +1478,8 @@ export class PanelController {
     }
     await this.fetchList()
     if (this.signal.aborted || this.disposed) return
+    const count = imported.length
+    this.installNoticeSkills = imported
     this.patchState({
       pendingAction: null, error: error ?? this.state.error,
       localOpen: this.state.localOpen && (!!error || (action === 'ignore-local' && !!name)),
@@ -1853,6 +1867,7 @@ export class PanelController {
 
     const installed = response.result?.installed.map((i) => i.name) ?? []
     if (installed.length > 0) {
+      this.installNoticeSkills = installed
       this.patchState({
         install: null,
         installNotice: formatInstallDone(installed),
@@ -1899,6 +1914,7 @@ export class PanelController {
 
     const installed = response.result?.installed.map((i) => i.name) ?? []
     if (installed.length > 0) {
+      this.installNoticeSkills = installed
       // The download is used up: close the box even if some failed, and say why below.
       this.patchState({
         install: null,

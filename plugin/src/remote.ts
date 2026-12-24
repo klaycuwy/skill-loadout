@@ -19,6 +19,7 @@ export type RunOptions = {
   timeoutMs: number
   signal?: AbortSignal
   nonce?: string
+  /** Longest wait between two reads; the first waits are shorter (FIRST_POLL_DELAYS_MS). */
   pollIntervalMs?: number
   queue?: SerialQueue
   log?: (message: string) => void
@@ -45,6 +46,12 @@ export const TERMINAL_TITLE = 'skill-loadout'
  */
 const OWN_TERMINAL_TITLES: readonly unknown[] = [TERMINAL_TITLE, 'skill-sync']
 export const DEFAULT_POLL_INTERVAL_MS = 300
+/**
+ * Waits after the first reads, before settling on the interval above. `list` and `discover` take
+ * about 100 ms and often end just after the first read: a full interval would then be most of the
+ * total time. Three short waits fit in one interval, so a long command costs at most two more reads.
+ */
+const FIRST_POLL_DELAYS_MS: readonly number[] = [60, 100, 150]
 
 const SENTINEL_PREFIX = 'OSK_DONE'
 const READ_LIMIT = '2000'
@@ -238,6 +245,7 @@ async function runNow(
     let cursor = '0'
     let truncated = false
     let exitedReads = 0
+    let waits = 0
     while (true) {
       if (signal?.aborted) throw cancelledError()
       const remaining = deadline - Date.now()
@@ -291,7 +299,10 @@ async function runNow(
           output: outputTail(lines)
         })
       }
-      await sleep(Math.min(pollIntervalMs, remaining), signal)
+      // After the exit there is only one more read, so its late lines get the full interval.
+      const short = exitedReads > 0 ? undefined : FIRST_POLL_DELAYS_MS[waits]
+      waits += 1
+      await sleep(Math.min(short ?? pollIntervalMs, pollIntervalMs, remaining), signal)
     }
   } catch (err) {
     if (err instanceof SkillSyncError && err.output === undefined) err.output = outputTail(lines)

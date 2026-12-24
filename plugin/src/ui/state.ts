@@ -169,7 +169,7 @@ export type PanelState = {
   localPicked: string[]
   localMain: Record<string, number>
   install: InstallUiState | null
-  /** Shown after an install, until dismissed. */
+  /** Shown after an install, until dismissed, its skill is deleted or another project is shown. */
   installNotice: string | null
   /** Opened from the header trash icon. */
   trash: TrashUiState | null

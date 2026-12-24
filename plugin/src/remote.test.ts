@@ -447,3 +447,75 @@ test('install commands refuse links and tokens that are not single safe words', 
     /token/
   )
 })
+
+/**
+ * Runs one command that finishes `readyAtMs` after its terminal opened, on a clock that only the
+ * waits between reads move forward, so the numbers do not depend on how busy this machine is.
+ */
+async function pollingOf(
+  readyAtMs: number,
+  exited = false
+): Promise<{ reads: number; doneAtMs: number; waits: number[]; code: string }> {
+  resetTerminalSweepForTests()
+  const realSetTimeout = globalThis.setTimeout
+  const waits: number[] = []
+  let now = 0
+  let reads = 0
+  let nonce = ''
+  // Only the waits between reads are this short; cleanup timers are longer and stay real.
+  globalThis.setTimeout = ((fn: () => void, ms = 0, ...rest: unknown[]) => {
+    if (ms > 300) return (realSetTimeout as (...a: unknown[]) => unknown)(fn, ms, ...rest)
+    waits.push(ms)
+    now += ms
+    return realSetTimeout(fn, 0)
+  }) as typeof setTimeout
+  try {
+    const fake = createFakeOrca({ script: (run) => ((nonce = run.nonce), []) })
+    const code = await codeOf(
+      runInWorkspace(TARGET, 'true', {
+        cli: createOrcaCli(async (args, options) => {
+          if (args[1] !== 'read') return fake.runner(args, options)
+          reads += 1
+          const terminal = {
+            tail: now >= readyAtMs ? [sentinel(nonce)] : [],
+            nextCursor: '0',
+            latestCursor: '0',
+            status: exited ? 'exited' : 'running'
+          }
+          return { stdout: JSON.stringify({ id: '1', ok: true, result: { terminal } }), stderr: '', exitCode: 0 }
+        }),
+        timeoutMs: 60_000
+      })
+    )
+    return { reads, doneAtMs: now, waits, code }
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+  }
+}
+
+test('a command that just misses the first read is picked up soon, not a whole interval later', async () => {
+  const missed = await pollingOf(5)
+  assert.equal(missed.code, 'resolved')
+  assert.ok(missed.doneAtMs <= 60, `answered after ${missed.doneAtMs} ms`)
+  // Wherever a short command ends, it waits at most 150 ms more than it needed.
+  for (const ready of [61, 100, 161, 250, 310]) {
+    const { doneAtMs } = await pollingOf(ready)
+    assert.ok(doneAtMs - ready <= 150, `ready at ${ready} ms, answered at ${doneAtMs} ms`)
+  }
+})
+
+test('a long command costs at most two more reads than one read every 300 ms', async () => {
+  for (const ready of [3_000, 30_000]) {
+    const { reads, waits } = await pollingOf(ready)
+    const steady = Math.ceil(ready / 300) + 1
+    assert.ok(reads <= steady + 2, `${ready} ms: ${reads} reads, ${steady} at a steady 300 ms`)
+    assert.ok(waits.slice(3).every((ms) => ms === 300), waits.join(' '))
+  }
+})
+
+test('after the terminal exited, its last lines still get the full 300 ms to arrive', async () => {
+  const late = await pollingOf(290, true)
+  assert.equal(late.code, 'resolved')
+  assert.deepEqual(late.waits, [300])
+  assert.equal((await pollingOf(5_000, true)).code, 'terminal_exited')
+})

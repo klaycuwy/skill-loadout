@@ -12,6 +12,7 @@ import {
   type DoctorResult,
   type LinkInfo,
   type ListResult,
+  type RemoveResult,
   type TargetInfo,
   type ToggleResult
 } from '../protocol'
@@ -33,6 +34,7 @@ import {
   formatGlobalEnableConfirm,
   formatGlobalToggleTooltip,
   formatInstallCount,
+  formatInstallOverwrite,
   formatRemoveConfirm,
   formatSearchMeta,
   formatTargetLine,
@@ -972,7 +974,8 @@ test('empty library and known error codes render Chinese messages and expandable
   emptyCtrl.start()
   await flushMicrotasks()
   const emptyHtml = renderPanelHtml(emptyCtrl.getState(), TEST_ASSETS)
-  assert.ok(emptyHtml.includes('~/.orca-skill-library/skills/'))
+  // The library's real folder, not the default one: it can be moved.
+  assert.ok(emptyHtml.includes(`${LIB}/skills/`))
   assert.ok(emptyHtml.includes('从 GitHub 安装'))
   emptyCtrl.dispose()
 
@@ -3847,4 +3850,153 @@ test('rare actions are named in the ⋯ menu; install and refresh stay in the he
   assert.ok(closed.includes('<span class="icon-btn-badge" aria-hidden="true">4</span>'), 'count visible without opening the menu')
   const open = renderPanelHtml({ ...createInitialState(), list, moreMenuOpen: true }, TEST_ASSETS)
   for (const label of ['回收站', '体检', '显示所有智能体']) assert.ok(open.includes(`<span>${label}</span>`), label)
+})
+
+test('an older sync tool that refuses a new flag asks for an update, like an unknown command', () => {
+  try {
+    for (const lang of ['zh', 'en'] as const) {
+      setLang(lang)
+      for (const location of ['local', 'remote'] as const) {
+        const flag = formatSkillError({ code: 'UNKNOWN_FLAG', message: 'Unknown flag: --modified' }, location)
+        const command = formatSkillError({ code: 'UNKNOWN_COMMAND', message: 'Unknown flag: --modified' }, location)
+        assert.deepEqual(flag, command)
+        assert.match(flag.title, lang === 'zh' ? /同步工具版本太旧/ : /sync tool is too old/)
+        assert.match(flag.message, lang === 'zh' ? /更新/ : /[Uu]pdate/)
+        assert.equal(flag.detailsText, 'Unknown flag: --modified')
+      }
+    }
+  } finally {
+    setLang('zh')
+  }
+})
+
+test('a local project is never told about a server, and paths name the real library', () => {
+  const library = '/data/my skills'
+  const winLibrary = 'D:\\skills'
+  const preview = (lib: string, affected: boolean): RemoveResult => ({
+    ok: true,
+    command: 'remove',
+    workspace: '/home/user/proj',
+    library: lib,
+    name: 'alpha',
+    dryRun: true,
+    workspaces: affected ? [{ path: '/srv/proj-a', present: true, action: 'would_disable' }] : [],
+    trashedTo: null,
+    errors: []
+  })
+  const base = makeList({ library, globalCategories: [] })
+  const list = {
+    ...base,
+    skills: base.skills.map((s) => ({ ...s, tags: ['Web'] })),
+    missingFromLibrary: [{ name: 'lost', agents: ['claude'], links: {} }]
+  } as unknown as ListResult
+  const local = { ...createInitialState(), target: localTarget, list }
+  const htmls = (): string[] => {
+    const state = local
+    return [
+      renderPanelHtml(state, TEST_ASSETS),
+      renderPanelHtml({ ...state, pendingGlobalConfirm: { category: 'Web', targetGlobal: true } }, TEST_ASSETS),
+      renderPanelHtml({ ...state, pendingDelete: { name: 'alpha', preview: preview(library, true) } }, TEST_ASSETS),
+      renderPanelHtml({ ...state, pendingDelete: { name: 'alpha', preview: preview(library, false) } }, TEST_ASSETS),
+      ...['UNKNOWN_FLAG', 'server_cli_not_installed', 'DOWNLOAD_FAILED', 'REMOVE_BLOCKED', 'timeout'].map((code) =>
+        renderPanelHtml({ ...state, error: { code, message: 'm' } }, TEST_ASSETS)
+      )
+    ]
+  }
+  try {
+    for (const lang of ['zh', 'en'] as const) {
+      setLang(lang)
+      const server = lang === 'zh' ? /服务器/ : /\bserver/i
+      for (const html of htmls()) {
+        const found = server.exec(html)
+        assert.equal(found, null, found ? html.slice(Math.max(0, found.index - 60), found.index + 60) : '')
+      }
+      for (const affected of [true, false]) {
+        for (const location of ['local', 'remote'] as const) {
+          const text = formatRemoveConfirm('alpha', preview(library, affected), location)
+          assert.ok(text.includes('/data/my skills/.trash/'), text)
+          assert.ok(!text.includes('~/.orca-skill-library'), text)
+          // A remote project still says where it happens.
+          assert.equal(server.test(text), location === 'remote', text)
+        }
+        assert.ok(formatRemoveConfirm('alpha', preview(winLibrary, affected), 'local').includes('D:\\skills\\.trash\\'))
+      }
+      const noLibrary = { ...preview('', false), library: undefined } as unknown as RemoveResult
+      assert.ok(formatRemoveConfirm('alpha', noLibrary, 'local').includes('~/.orca-skill-library/.trash/'))
+      assert.ok(!server.test(formatInstallOverwrite(['alpha'], 'local')))
+      const empty = { ...local, list: { ...list, skills: [], missingFromLibrary: [] } }
+      const emptyHtml = renderPanelHtml(empty, TEST_ASSETS)
+      assert.ok(emptyHtml.includes('/data/my skills/skills/'))
+      assert.ok(!emptyHtml.includes('~/.orca-skill-library'))
+    }
+  } finally {
+    setLang('zh')
+  }
+})
+
+test('the "installed" note goes away with its skill or on another project, not before', async () => {
+  let focused = remoteTarget
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: focused, result: makeList() }),
+      'skills.target': () => ({ ok: true, target: focused }),
+      'skills.installScan': () => ({
+        ok: true,
+        target: focused,
+        result: {
+          ok: true, command: 'install', phase: 'scan', workspace: '/srv/w', library: LIB, token: 'f'.repeat(24),
+          source: { owner: 'acme', repo: 'pack', ref: null, commit: 'c'.repeat(40) },
+          candidates: [{ name: 'alpha', path: 'skills/alpha', exists: false, problem: null, fileCount: 1 }],
+          errors: []
+        }
+      }),
+      'skills.install': () => ({
+        ok: true,
+        target: focused,
+        result: {
+          ok: true, command: 'install', phase: 'install', workspace: '/srv/w', library: LIB,
+          installed: [{ name: 'alpha', path: 'skills/alpha', replaced: false, trashedPath: null, fileCount: 1 }],
+          failed: [], errors: []
+        }
+      }),
+      'skills.remove': (input) => {
+        const { name } = input as { name: string }
+        return { ok: true, target: focused, result: { ...removeResult({ ok: true }), name } }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  // Every reply here is immediate, so one turn of the event loop finishes any load.
+  const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+  controller.start()
+  await settled()
+  const install = async (): Promise<void> => {
+    controller.openInstall()
+    controller.updateInstallUrl('https://github.com/acme/pack')
+    await controller.scanInstall()
+    await controller.installSelected()
+    assert.match(controller.getState().installNotice ?? '', /已安装 alpha/)
+  }
+
+  await install()
+  await controller.refreshList()
+  await controller.confirmDelete('beta')
+  assert.match(controller.getState().installNotice ?? '', /已安装 alpha/, 'another skill does not matter')
+  await controller.confirmDelete('alpha')
+  assert.equal(controller.getState().installNotice, null)
+
+  // Told by Orca that another project is focused.
+  await install()
+  focused = localTarget
+  await controller.checkWorkspace({ force: true })
+  assert.equal(controller.getState().target?.workspaceId, localTarget.workspaceId)
+  assert.equal(controller.getState().installNotice, null)
+  await settled()
+
+  // Found out only by a reload.
+  await install()
+  focused = remoteTarget
+  await controller.refreshList()
+  assert.equal(controller.getState().installNotice, null)
+  controller.dispose()
 })

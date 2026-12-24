@@ -257,7 +257,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 |---|---|
 | `no_focused_workspace` / 未选中 Workspace | Orca 当前没有聚焦的工作区；先打开一个工作区，再刷新。 |
 | `workspace_path_unknown` / 找不到 Workspace 的文件夹 | 服务器没有返回该工作区的文件夹路径；稍等几秒刷新，或确认工作区仍在服务器上存在。 |
-| `server_cli_not_installed` / 服务器未安装同步工具 | 工作区所在的机器（服务器或 Linux 本机）上找不到 `orca-skill` 或 `node`；回到第一节安装，并在那台机器上确认 `~/.orca-skill-library/bin/orca-skill --help` 能输出帮助。 |
+| `server_cli_not_installed` / 服务器（或本机）未安装同步工具 | 工作区所在的机器（服务器或 Linux 本机）上找不到 `orca-skill` 或 `node`；回到第一节安装，并在那台机器上确认 `~/.orca-skill-library/bin/orca-skill --help` 能输出帮助。 |
 | `local_cli_not_installed` / 本机未找到 orca-skill 脚本 | 插件自带的 `cli/orca-skill.mjs` 不见了（插件文件损坏）；在 Orca 里重新安装插件，或在插件设置 `Plugin repo path` 中填写本机仓库路径。 |
 | `node_not_found` / 本机未找到 Node.js | 本机未找到 Node.js 20+；请安装 Node.js 并重启 Orca。 |
 | `local_command_failed` / 本机同步工具执行失败 | 本机 `orca-skill` 子进程失败或输出不是有效 JSON；展开详细信息查看日志。 |
@@ -282,7 +282,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 | `invalid_input` / `invalid_path` / 操作失败 | 请求参数或路径无效（例如下载 token 格式不对、路径含控制字符）；重新选择/填写后重试。 |
 | `orca_cli_failed` / `orca_cli_timeout` / `orca_cli_not_found` 等 `orca_cli_*` | 本地 `orca` 命令本身报错或超时；看提示里附带的输出原文，必要时在 PowerShell 里手动执行一次同样命令。 |
 | `bad_frame` / `terminal_exited` / `remote_command_failed` / `command_too_long` / 操作失败 | 远端回包无法解析、终端提前退出、命令无回包或一次传入的 skill 名称过多；重试或减少一次操作的数量。 |
-| `UNKNOWN_COMMAND` / 服务器上的同步工具版本太旧 | 服务器上的 `orca-skill` 不支持该操作；按第一节更新服务器端 CLI。 |
+| `UNKNOWN_COMMAND`、`UNKNOWN_FLAG` / 服务器上（或本机）的同步工具版本太旧 | 工作区所在机器上的 `orca-skill` 不支持该操作；按第一节在那台机器上更新 CLI。 |
 | `INVALID_URL` / 链接无法识别 | 粘贴公开 GitHub 仓库链接或其中文件夹链接（`…/tree/<ref>/<path>`）；解码后路径段含 `/`、`\` 或 `..` 的链接会被拒绝。 |
 | `REPO_NOT_FOUND` / 找不到这个仓库、`REF_NOT_FOUND` / 找不到这个分支或版本、`PATH_NOT_FOUND` / 找不到这个文件夹 | 仓库不存在/私有、分支或提交不存在、链接路径不存在或解析到下载内容之外。检查链接后重试（提交号需完整 40 位；名字带 `/` 的分支如 `tree/feature/x` 可以直接粘贴）。 |
 | `DOWNLOAD_FAILED` / 下载失败、`DOWNLOAD_EXPIRED` / 下载已过期、`GIT_NOT_FOUND`（服务器端安装）/ 未安装 git | 服务器无法访问 GitHub / git 失败；下载结果只保留一小时，重新检测链接；服务器需安装 git。 |

@@ -62,6 +62,8 @@ import {
   formatUpdateTooltip,
   GLOBAL_DISABLE_CONFIRM,
   GLOBAL_INSTALLED_TEXT,
+  libraryDir,
+  type Location,
   DISABLED_SECTION_TIP,
   ENABLED_SECTION_TIP,
   PANEL_TITLE,
@@ -111,8 +113,8 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;')
 }
 
-function renderErrorCallout(error: SkillError): string {
-  const formatted = formatSkillError(error)
+function renderErrorCallout(error: SkillError, location: Location): string {
+  const formatted = formatSkillError(error, location)
   const details =
     formatted.showDetails && formatted.detailsText
       ? `<details class="details-box"><summary>${L('详细信息', 'Details')}</summary><pre class="details-pre">${escapeHtml(formatted.detailsText)}</pre></details>`
@@ -284,12 +286,12 @@ function renderInstallBox(state: PanelState): string {
     <button type="button" class="icon-btn icon-btn--sm" data-action="close-install" title="${L('关闭', 'Close')}" aria-label="${L('关闭', 'Close')}"${scanning || installing || searchInstalling ? ' disabled' : ''}>${iconClose(13)}</button>
   </div>`
 
-  const errorHtml = install.error ? renderErrorCallout(install.error) : ''
+  const errorHtml = install.error ? renderErrorCallout(install.error, state.target?.location) : ''
 
   const confirm = install.quickConfirm
   const confirmHtml = confirm
     ? `<section class="callout callout--warning install-search-confirm" role="alert">
-        <p class="callout-body">${escapeHtml(formatInstallOverwrite([confirm.name]))}</p>
+        <p class="callout-body">${escapeHtml(formatInstallOverwrite([confirm.name], state.target?.location))}</p>
         <div class="callout-actions">
           <button type="button" class="dialog-btn dialog-btn--warning" data-action="install-search-confirm"${busy ? ' disabled' : ''}>${searchInstallKey === confirm.key ? iconSpinner(12) : ''}${L('覆盖并安装', 'Replace and install')}</button>
           <button type="button" class="dialog-btn dialog-btn--ghost" data-action="install-search-cancel"${busy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
@@ -329,7 +331,7 @@ function renderInstallBox(state: PanelState): string {
         .join('')
       const overwrites = getInstallOverwrites(install)
       const overwriteHtml =
-        overwrites.length > 0 ? `<p class="install-warning">${escapeHtml(formatInstallOverwrite(overwrites))}</p>` : ''
+        overwrites.length > 0 ? `<p class="install-warning">${escapeHtml(formatInstallOverwrite(overwrites, state.target?.location))}</p>` : ''
       const count = install.selected.length
       const btnTone = overwrites.length > 0 ? 'dialog-btn--warning' : 'dialog-btn--primary'
       const truncatedHtml = scan.truncated ? `<p class="install-empty">${L('只列出了前 200 个。', 'Only the first 200 are listed.')}</p>` : ''
@@ -435,7 +437,7 @@ function renderTrashBox(state: PanelState): string {
     </div>
   </div>`
 
-  const errorHtml = trash.error ? renderErrorCallout(trash.error) : ''
+  const errorHtml = trash.error ? renderErrorCallout(trash.error, state.target?.location) : ''
 
   let confirmHtml = ''
   if (trash.confirm?.kind === 'empty') {
@@ -590,7 +592,7 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
     const { category, targetGlobal } = state.pendingGlobalConfirm
     const count = getCategorySkillCount(state.list, category)
     const msg = targetGlobal
-      ? formatGlobalEnableConfirm(category, count)
+      ? formatGlobalEnableConfirm(category, count, state.target?.location)
       : GLOBAL_DISABLE_CONFIRM()
     const confirmLabel = targetGlobal ? L('确认设为全局', 'Make global') : L('确认取消全局', 'Undo global')
     const btnTone = targetGlobal ? 'dialog-btn--primary' : 'dialog-btn--warning'
@@ -834,7 +836,7 @@ function renderSkillCard(
 
   let deleteConfirmHtml = ''
   if (isConfirmingDelete && state.pendingDelete) {
-    const confirmText = formatRemoveConfirm(skill.name, state.pendingDelete.preview)
+    const confirmText = formatRemoveConfirm(skill.name, state.pendingDelete.preview, state.target?.location)
     const copies = state.pendingDelete.preview.modified ?? []
     const texts = modifiedChoiceTexts('delete')
     deleteConfirmHtml = copies.length > 0
@@ -917,7 +919,7 @@ function renderMissingSection(state: PanelState, isBusy: boolean): string {
 
   return `<section class="missing-section" aria-label="${L('仓库里已不存在', 'No longer in the library')}">
     <h2 class="section-heading">${L('仓库里已不存在', 'No longer in the library')}</h2>
-    <p class="section-sub">${L('以下 Skill 已不在服务器仓库中，可点击停用以清理残留链接与记录。', 'These skills are gone from the library. Turn them off to clean up leftover links and records.')}</p>
+    <p class="section-sub">${L(`以下 Skill 已不在${state.target?.location === 'local' ? '技能库' : '服务器仓库'}中，可点击停用以清理残留链接与记录。`, 'These skills are gone from the library. Turn them off to clean up leftover links and records.')}</p>
     ${cards}
   </section>`
 }
@@ -972,7 +974,7 @@ function renderFooter(state: PanelState): string {
       <p class="callout-body" style="color:var(--orca-muted-foreground)">${L('插件会自动重新加载；如果几秒后界面没有变化，请关闭再打开这个面板。', 'The plugin reloads by itself. If nothing changes in a few seconds, close and reopen this panel.')}</p>
     </section>`
   } else if (state.updateState.kind === 'error') {
-    updateStatusHtml = renderErrorCallout(state.updateState.error)
+    updateStatusHtml = renderErrorCallout(state.updateState.error, state.target?.location)
   }
 
   return `<footer class="panel-footer">
@@ -1004,7 +1006,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
       </div>`
     : ''
 
-  const errorHtml = state.error ? renderErrorCallout(state.error) : ''
+  const errorHtml = state.error ? renderErrorCallout(state.error, state.target?.location) : ''
   const doctorHtml = state.doctor
     ? renderDoctorBanner(state.doctor, state.list?.targets ?? [], isBusy)
     : ''
@@ -1012,14 +1014,15 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   let bodyHtml = ''
   if (state.list) {
     if (state.list.skills.length === 0 && state.list.missingFromLibrary.length === 0) {
+      const skillsDir = libraryDir(state.list.library, 'skills')
       const emptyDesc =
         state.target?.location === 'local'
-          ? L('点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到本机的 ~/.orca-skill-library/skills/ 目录（或运行同步脚本从服务器拉取），再点刷新。', 'Click ＋ at the top right to install from GitHub, or put skills in ~/.orca-skill-library/skills/ on this computer (or pull them from the server with the sync script), then refresh.')
-          : L('点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到服务器的 ~/.orca-skill-library/skills/ 目录中，再点刷新。', 'Click ＋ at the top right to install from GitHub, or put skills in ~/.orca-skill-library/skills/ on the server, then refresh.')
+          ? L(`点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到本机的 ${skillsDir} 目录（或运行同步脚本从服务器拉取），再点刷新。`, `Click ＋ at the top right to install from GitHub, or put skills in ${skillsDir} on this computer (or pull them from the server with the sync script), then refresh.`)
+          : L(`点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到服务器的 ${skillsDir} 目录中，再点刷新。`, `Click ＋ at the top right to install from GitHub, or put skills in ${skillsDir} on the server, then refresh.`)
       bodyHtml = `<section class="empty-state">
         <span class="empty-state-icon">${iconPackage(22)}</span>
         <div class="empty-state-title">${L('Skill 仓库为空', 'The skill library is empty')}</div>
-        <p class="empty-state-desc">${emptyDesc}</p>
+        <p class="empty-state-desc">${escapeHtml(emptyDesc)}</p>
         <button type="button" class="dialog-btn dialog-btn--primary empty-state-btn" data-action="open-install"${isBusy ? ' disabled' : ''}>${iconPlus(12)}${L('从 GitHub 安装', 'Install from GitHub')}</button>
       </section>`
     } else {
@@ -1046,7 +1049,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
         ${emptyFilterHtml}
         ${renderGroup('global', SECTION_GLOBAL(), iconGlobe(12), sections.global.some((s) => !s.global)
           ? L('地球图标旁显示全局可用的智能体', 'Logos beside the globe show which agents have global access')
-          : GLOBAL_INSTALLED_TEXT())}
+          : GLOBAL_INSTALLED_TEXT(state.target?.location))}
         ${renderGroup('enabled', SECTION_ENABLED(), iconCircleCheck(12), ENABLED_SECTION_TIP())}
         ${renderGroup('disabled', SECTION_DISABLED(), iconCircleDashed(12), DISABLED_SECTION_TIP())}
         ${renderMissingSection(state, isBusy)}`
