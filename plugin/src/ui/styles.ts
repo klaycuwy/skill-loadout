@@ -224,7 +224,8 @@ button:focus-visible, input:focus-visible {
   gap: 5px;
   margin-left: auto;
   min-width: 0;
-  max-width: 55%;
+  /* A server name can be long: 130px stay free for "Workspace:" and the start of the worktree name. */
+  max-width: min(55%, calc(100% - 130px));
   font-size: 11px;
   color: var(--orca-muted-foreground);
   white-space: nowrap;
@@ -244,6 +245,9 @@ button:focus-visible, input:focus-visible {
 
 .location-chip--local {
   color: var(--orca-muted-foreground);
+  /* "This computer" is short and always shown in full; the worktree name gives way instead. */
+  flex-shrink: 0;
+  max-width: none;
 }
 
 .status-dot {

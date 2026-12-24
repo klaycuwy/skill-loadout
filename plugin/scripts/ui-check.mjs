@@ -285,6 +285,40 @@ for (const lang of ['zh', 'en']) {
   }
 }
 
+// --- The workspace line at the top ---
+for (const lang of ['zh', 'en']) {
+  for (const width of [250, 320, 480]) {
+    check(`workspace line: long names at ${width}px (${lang})`, async (t) => {
+      const LONG = 'fix-a-really-long-worktree-name-that-never-fits-in-the-sidebar-of-anyone'
+      const show = async (target) => {
+        await t.run(`Object.assign(TARGET, ${JSON.stringify(target)}); release(); $('[data-action="refresh"]').click()`)
+        await t.until(`$('.target-name').title === ${JSON.stringify(target.name)} && !!$('.location-chip--${target.location}')`)
+        await t.settle()
+        // `cut`: the end of the text is hidden behind "…"
+        return t.run(`(() => {
+          const read = (el) => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, width: b.width, cut: el.scrollWidth > el.clientWidth } };
+          return { label: read($('.target-label')), name: read($('.target-name')), chip: read($('.location-chip')), place: read($('.location-text')), row: read($('.target-row')), sideways: document.documentElement.scrollWidth > innerWidth };
+        })()`)
+      }
+      const inOrder = (at) => {
+        assert.equal(at.sideways, false, 'the page must not scroll sideways')
+        assert.ok(at.label.right <= at.name.left + 0.5 && at.name.right <= at.chip.left + 0.5 && at.chip.right <= at.row.right + 0.5, `overlap: ${JSON.stringify(at)}`)
+      }
+      const local = await show({ location: 'local', name: LONG })
+      inOrder(local)
+      assert.equal(local.place.cut, false, 'the "this computer" label must be complete')
+      assert.ok(local.name.width >= 30, `the worktree name is squeezed to ${local.name.width}px`)
+      const remote = await show({ location: 'remote', name: LONG, environmentName: 'a-server-with-a-really-long-name.example.internal' })
+      inOrder(remote)
+      assert.ok(remote.name.width >= 30, `the worktree name is squeezed to ${remote.name.width}px`)
+      assert.ok(remote.place.width >= 30, `the server name is squeezed to ${remote.place.width}px`)
+      const short = await show({ location: 'remote', name: 'demo', environmentName: 'a-server-with-a-really-long-name.example.internal' })
+      inOrder(short)
+      assert.equal(short.name.cut, false, 'a short worktree name is not cut because the server name is long')
+    }, { lang, width })
+  }
+}
+
 const only = arg('--only')
 let failed = 0
 try {
