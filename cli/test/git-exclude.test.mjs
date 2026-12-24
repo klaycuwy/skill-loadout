@@ -8,6 +8,7 @@ import {
   createLibrarySkill,
   runCliJson,
   runGit,
+  deleteEntry,
 } from './helpers.mjs';
 
 describe('orca-skill git info/exclude management', () => {
@@ -123,7 +124,7 @@ describe('orca-skill git info/exclude management', () => {
     assert.equal(wtStatus, '');
 
     // doctor --fix regenerates git exclude too
-    fs.unlinkSync(path.join(linkedWt, '.claude/skills/alpha'));
+    deleteEntry(path.join(linkedWt, '.claude/skills/alpha'));
     const docFix = runCliJson(['doctor', '--fix', '--workspace', linkedWt], { library });
     assert.equal(docFix.status, 0);
     assert.equal(docFix.json.gitExclude.updated, true);

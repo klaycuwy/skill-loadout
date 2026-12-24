@@ -80,7 +80,13 @@ describe('orca-skill install command', () => {
     root = makeTempRoot('orca-install-');
     library = path.join(root, 'library');
     base = path.join(root, 'github');
-    env = { ORCA_SKILL_GITHUB_BASE: `file://${base}` };
+    // Git for Windows rewrites line endings on checkout by default; these tests compare exact bytes.
+    env = {
+      ORCA_SKILL_GITHUB_BASE: `file://${base}`,
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.autocrlf',
+      GIT_CONFIG_VALUE_0: 'false',
+    };
   });
 
   afterEach(() => {

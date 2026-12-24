@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { assert, test } from 'orca/testing'
 import { createFakeOrca, sentinel } from './fakeOrca'
@@ -14,6 +16,25 @@ import { SkillSyncError } from './errors'
 import { buildSkillCommand, parseFrame } from './skills'
 import { cleanTerminalLines } from './shell'
 import { frameLines } from './fakeOrca'
+
+/**
+ * The bash that checks our quoting; the server that receives these commands always has one. Git for
+ * Windows ships bash but does not put it on PATH, and a bare `bash` there may be WSL, which sees
+ * neither the arguments nor the environment the same way. Null when there is none.
+ */
+function findBash(): string | null {
+  if (process.platform !== 'win32') return 'bash'
+  try {
+    // <Git>/mingw64/libexec/git-core
+    const core = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim()
+    const bash = path.resolve(core, '../../../bin/bash.exe')
+    return existsSync(bash) ? bash : null
+  } catch {
+    return null
+  }
+}
+const BASH = findBash()
+const NEEDS_BASH = { skip: BASH === null && 'no bash: install Git for Windows to run it' }
 
 const TARGET = { workspaceId: 'r::/srv/w', path: '/srv/w', environment: 'e' }
 
@@ -59,13 +80,13 @@ test('frame markers match whole lines only, through ANSI, CR and prompt noise', 
   assert.deepEqual(parseFrame(lines.slice(2), nonce), { kind: 'truncated' })
 })
 
-test('bash receives a path with spaces, an apostrophe and shell syntax unchanged', () => {
+test('bash receives a path with spaces, an apostrophe and shell syntax unchanged', NEEDS_BASH, () => {
   const workspacePath = "/srv/bob's work space/$(rm -rf x); %y & `z` \"q\" !"
   const command = buildSkillCommand(
     { subcommand: 'enable', names: ['alpha'] },
     { workspacePath, nonce: 'abc123' }
   )
-  const out = execFileSync('bash', ['-c', `printf '%s\\n' ${command}`], {
+  const out = execFileSync(BASH!, ['-c', `printf '%s\\n' ${command}`], {
     encoding: 'utf8',
     env: { HOME: '/home/a b', PATH: process.env.PATH }
   })
@@ -82,13 +103,13 @@ test('bash receives a path with spaces, an apostrophe and shell syntax unchanged
   ])
 })
 
-test('bash receives global set category with spaces, CJK, apostrophe and shell syntax unchanged', () => {
+test('bash receives global set category with spaces, CJK, apostrophe and shell syntax unchanged', NEEDS_BASH, () => {
   const category = "00 通用辅助 'quoted' $(echo hi)"
   const command = buildSkillCommand(
     { subcommand: 'global', action: 'set', category, global: true },
     { workspacePath: '/srv/w', nonce: 'abc123' }
   )
-  const out = execFileSync('bash', ['-c', `printf '%s\\n' ${command}`], {
+  const out = execFileSync(BASH!, ['-c', `printf '%s\\n' ${command}`], {
     encoding: 'utf8',
     env: { HOME: '/home/u', PATH: process.env.PATH }
   })
@@ -390,10 +411,10 @@ test('parseFrame reads gzipped (--gzip) and plain frames alike', () => {
   }
 })
 
-test('install commands pass the link and chosen names as single words', () => {
+test('install commands pass the link and chosen names as single words', NEEDS_BASH, () => {
   const url = "https://github.com/acme/skills/tree/main/a b'$(x)"
   const scan = buildSkillCommand({ subcommand: 'install', url }, { workspacePath: '/w', nonce: 'n1' })
-  const scanOut = execFileSync('bash', ['-c', `printf '%s\\n' ${scan}`], {
+  const scanOut = execFileSync(BASH!, ['-c', `printf '%s\\n' ${scan}`], {
     encoding: 'utf8',
     env: { HOME: '/h', PATH: process.env.PATH }
   })
@@ -404,13 +425,15 @@ test('install commands pass the link and chosen names as single words', () => {
     { subcommand: 'install', from: token, names: ['alpha', 'beta'], replace: true },
     { workspacePath: '/w', nonce: 'n1' }
   )
-  const instOut = execFileSync('bash', ['-c', `printf '%s\\n' ${inst}`], {
+  const instOut = execFileSync(BASH!, ['-c', `printf '%s\\n' ${inst}`], {
     encoding: 'utf8',
     env: { HOME: '/h', PATH: process.env.PATH }
   })
   assert.deepEqual(instOut.split('\n').slice(1, 5), ['install', '--from', token, '--replace'])
   assert.deepEqual(instOut.split('\n').slice(-4, -1), ['--', 'alpha', 'beta'])
+})
 
+test('install commands refuse links and tokens that are not single safe words', () => {
   assert.throws(
     () => buildSkillCommand({ subcommand: 'install', url: 'a\nb' }, { workspacePath: '/w', nonce: 'n' }),
     /GitHub link/

@@ -4,17 +4,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { cleanupDir, createSkillDir, makeTempRoot, runCliProc } from './helpers.mjs';
+import {
+  IS_WINDOWS,
+  assertManagedEntry,
+  cleanupDir,
+  createSkillDir,
+  fakeProgram,
+  fakeProgramsEnv,
+  homeEnv,
+  makeTempRoot,
+  runCliProc,
+} from './helpers.mjs';
 import { buildRemoteMergeScript, stageLocalLibrary } from '../../scripts/sync-to-server.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SYNC_TO_SCRIPT = path.join(REPO_ROOT, 'scripts', 'sync-to-server.mjs');
 const CLI_SCRIPT = path.join(REPO_ROOT, 'cli', 'orca-skill.mjs');
 const INSTALL_LOCAL_PS1 = path.join(REPO_ROOT, 'scripts', 'install-local.ps1');
-
-function writeExecutable(filePath, content) {
-  fs.writeFileSync(filePath, content, { mode: 0o755 });
-}
 
 function runRemoteMergeLocally(archivePath, targetLib, opts) {
   const res = spawnSync(
@@ -214,10 +220,10 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
       createSkillDir(path.join(localLib, 'skills'), 'alpha', '# Local v2\n');
 
       // Fake scp logs cwd + argv and copies relative archive into serverHome
-      writeExecutable(
-        path.join(fakeBin, 'scp'),
-        `#!${process.execPath}\n` +
-          `const fs = require('node:fs');\n` +
+      fakeProgram(
+        fakeBin,
+        'scp',
+        `const fs = require('node:fs');\n` +
           `const path = require('node:path');\n` +
           `const argv = process.argv.slice(2);\n` +
           `fs.writeFileSync(${JSON.stringify(scpLog)}, JSON.stringify({ cwd: process.cwd(), argv }));\n` +
@@ -228,40 +234,45 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
           `fs.copyFileSync(src, path.join(${JSON.stringify(serverHome)}, remoteName));\n`
       );
 
-      // Fake ssh logs argv, emits live banner on stderr, and executes remote bash cmd with HOME=serverHome
-      writeExecutable(
-        path.join(fakeBin, 'ssh'),
-        `#!${process.execPath}\n` +
-          `const fs = require('node:fs');\n` +
+      // Fake ssh logs argv, emits live banner on stderr, and executes the remote command with
+      // HOME=serverHome. The server is always Linux; where there is no bash (Windows), the node call
+      // is taken out of the command and run without a shell.
+      fakeProgram(
+        fakeBin,
+        'ssh',
+        `const fs = require('node:fs');\n` +
           `const { spawnSync } = require('node:child_process');\n` +
           `const argv = process.argv.slice(2);\n` +
           `fs.writeFileSync(${JSON.stringify(sshLog)}, JSON.stringify(argv));\n` +
           `process.stderr.write('PUSH_SSH_LIVE_STDERR\\n');\n` +
           `const cmd = argv[argv.length - 1];\n` +
-          `const r = spawnSync('bash', ['-c', cmd], { env: { ...process.env, HOME: ${JSON.stringify(serverHome)}, ORCA_SKILL_HOME: ${JSON.stringify(serverHome)} }, stdio: 'inherit' });\n` +
+          `const options = { env: { ...process.env, ...${JSON.stringify(homeEnv(serverHome))} }, stdio: 'inherit' };\n` +
+          (IS_WINDOWS
+            ? `const [, script, archive, lib, opts] = cmd.match(/Buffer\\.from\\('([^']+)','base64'\\).*?"\\$HOME"\\/'([^']+)' '([^']+)' '([^']+)'$/);\n` +
+              `const code = Buffer.from(script, 'base64').toString();\n` +
+              `const r = spawnSync(process.execPath, ['-e', code, require('node:path').join(${JSON.stringify(serverHome)}, archive), lib, opts], options);\n`
+            : `const r = spawnSync('bash', ['-c', cmd], options);\n`) +
           `process.exit(r.status ?? 1);\n`
       );
 
       // Wrapper tar logs first local tar call (createArchive) and delegates to real tar
-      const realTar = fs.existsSync('/usr/bin/tar') ? '/usr/bin/tar' : '/bin/tar';
-      writeExecutable(
-        path.join(fakeBin, 'tar'),
-        `#!${process.execPath}\n` +
-          `const fs = require('node:fs');\n` +
+      fakeProgram(
+        fakeBin,
+        'tar',
+        `const fs = require('node:fs');\n` +
           `const { spawnSync } = require('node:child_process');\n` +
           `if (!fs.existsSync(${JSON.stringify(tarLog)})) {\n` +
           `  fs.writeFileSync(${JSON.stringify(tarLog)}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }));\n` +
           `}\n` +
-          `const r = spawnSync(${JSON.stringify(realTar)}, process.argv.slice(2), { stdio: 'inherit' });\n` +
+          `const r = spawnSync('tar', process.argv.slice(2), { stdio: 'inherit' });\n` +
           `process.exit(r.status ?? 1);\n`
       );
 
       const baseEnv = {
         ...process.env,
-        HOME: localHome,
-        ORCA_SKILL_HOME: localHome,
+        ...homeEnv(localHome),
         ORCA_SKILL_LIBRARY: localLib,
-        PATH: `${fakeBin}:${process.env.PATH}`,
+        ...fakeProgramsEnv(fakeBin),
       };
 
       // C-2: reject dangerous server names via CLI arg and env
@@ -291,7 +302,7 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
       assert.equal(okRes.status, 0, okRes.stderr);
 
       // C-1: stdout prints explicit server trash path
-      assert.match(okRes.stdout, /旧版本已移入回收站：.*\/\.trash\/alpha-/);
+      assert.match(okRes.stdout, /旧版本已移入回收站：.*[\\/]\.trash[\\/]alpha-/);
 
       // C-2: '--' before target in both scp and ssh
       const scpCall = JSON.parse(fs.readFileSync(scpLog, 'utf8'));
@@ -369,7 +380,7 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
         home: serverHome,
       });
       assert.equal(en.status, 0, en.stderr);
-      assert.equal(fs.lstatSync(path.join(serverWs, '.claude', 'skills', 'ws-prune')).isSymbolicLink(), true);
+      assertManagedEntry(path.join(serverWs, '.claude', 'skills', 'ws-prune'));
       assert.equal(fs.existsSync(path.join(serverWs, '.agents', 'skills', 'ws-prune', 'SKILL.md')), true);
 
       // Push localLib containing only keep-me with --prune
@@ -382,7 +393,7 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
         process.execPath,
         ['-e', buildRemoteMergeScript(), archivePath, serverLib, JSON.stringify({ cleanupArchive: false, prune: true })],
         {
-          env: { ...process.env, HOME: serverHome, ORCA_SKILL_HOME: serverHome },
+          env: { ...process.env, ...homeEnv(serverHome) },
           encoding: 'utf8',
         }
       );
@@ -397,7 +408,7 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
     }
   });
 
-  test('C-4: remote cleanup on merge failure omits BatchMode=yes, uses --, and prints manual delete path on failure; SIGINT cleans local temp', async () => {
+  test('C-4: remote cleanup on merge failure omits BatchMode=yes, uses --, and prints manual delete path on failure; SIGINT cleans local temp', async (t) => {
     const root = makeTempRoot('orca-skill-push-c4-');
     try {
       const fakeBin = path.join(root, 'fake-bin');
@@ -413,23 +424,24 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
       createSkillDir(path.join(localLib, 'skills'), 'alpha', '# Alpha\n');
 
       // Fake scp succeeds
-      writeExecutable(path.join(fakeBin, 'scp'), '#!/usr/bin/env bash\nexit 0\n');
+      fakeProgram(fakeBin, 'scp', '');
       // Fake ssh logs every invocation and exits 1 (simulating both merge failure AND cleanup failure)
-      writeExecutable(
-        path.join(fakeBin, 'ssh'),
-        `#!${process.execPath}\n` +
-          `const fs = require('node:fs');\n` +
+      fakeProgram(
+        fakeBin,
+        'ssh',
+        `const fs = require('node:fs');\n` +
           `fs.appendFileSync(${JSON.stringify(sshCallsLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n` +
           `process.exit(1);\n`
       );
 
       const env = {
         ...process.env,
-        HOME: localHome,
-        ORCA_SKILL_HOME: localHome,
+        ...homeEnv(localHome),
         ORCA_SKILL_LIBRARY: localLib,
         TMPDIR: tmpBase,
-        PATH: `${fakeBin}:${process.env.PATH}`,
+        TEMP: tmpBase,
+        TMP: tmpBase,
+        ...fakeProgramsEnv(fakeBin),
       };
 
       const failRes = spawnSync(
@@ -446,12 +458,17 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
       assert.equal(cleanupArgv.includes('--'), true, `cleanup must include '--': ${JSON.stringify(cleanupArgv)}`);
       assert.match(failRes.stderr, /手动删除.*user@fake:~\/\.orca-skill-push-.*\.tar\.gz/);
 
-      // SIGINT during scp cleans up local orca-skill-push-* temp dir
+      const leftBehind = () => fs.readdirSync(tmpBase).filter((n) => n.startsWith('orca-skill-push-'));
+      assert.deepEqual(leftBehind(), [], 'a failed push cleans its local temp dir');
+
+      // SIGINT during scp cleans up local orca-skill-push-* temp dir. On Windows `kill('SIGINT')`
+      // ends the process at once and no handler runs; only a real Ctrl+C gets there.
+      if (IS_WINDOWS) {
+        t.diagnostic('SIGINT part not run: Windows cannot send SIGINT to another process');
+        return;
+      }
       const readyFile = path.join(root, 'scp-ready');
-      writeExecutable(
-        path.join(fakeBin, 'scp'),
-        `#!/usr/bin/env bash\ntouch ${JSON.stringify(readyFile)}\nexec sleep 30\n`
-      );
+      fakeProgram(fakeBin, 'scp', `require('node:fs').writeFileSync(${JSON.stringify(readyFile)}, ''); setTimeout(() => {}, 30_000);`);
       const child = spawn(
         process.execPath,
         [SYNC_TO_SCRIPT, 'user@fake', '--local-library', localLib],
@@ -465,7 +482,7 @@ describe('scripts/sync-to-server.mjs staging & remote merge', () => {
       child.kill('SIGINT');
       await new Promise((resolve) => child.on('close', resolve));
 
-      const leftovers = fs.readdirSync(tmpBase).filter((n) => n.startsWith('orca-skill-push-'));
+      const leftovers = leftBehind();
       assert.deepEqual(leftovers, [], `expected no orca-skill-push-* leftovers, found: ${JSON.stringify(leftovers)}`);
     } finally {
       cleanupDir(root);

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { makeTempRoot, cleanupDir, createLibrarySkill, runCliJson, runGit, CLI_PATH } from './helpers.mjs';
+import { makeTempRoot, cleanupDir, createLibrarySkill, fakeProgram, fakeProgramsEnv, homeEnv, runCliJson, runGit, CLI_PATH } from './helpers.mjs';
 import { buildRemoteMergeScript } from '../../scripts/sync-to-server.mjs';
 
 const N = 8;
@@ -101,11 +101,19 @@ test('downloading a repository does not hold the lock', async (t) => {
   const { root, run, lock } = setup(t);
   // A fake git that reports whether the lock exists while it "downloads".
   const bin = path.join(root, 'bin');
-  fs.mkdirSync(bin);
   const seen = path.join(root, 'seen');
-  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n[ -e "${lock}" ] && echo held >> "${seen}" || echo free >> "${seen}"\nexit 1\n`, { mode: 0o755 });
-  await run(['install', 'https://github.com/o/r'], { PATH: `${bin}:${process.env.PATH}` });
+  fakeProgram(bin, 'git', `
+    const fs = require('node:fs');
+    fs.appendFileSync(${JSON.stringify(seen)}, fs.existsSync(${JSON.stringify(lock)}) ? 'held\\n' : 'free\\n');
+    process.exit(1);`);
+  await run(['install', 'https://github.com/o/r'], fakeProgramsEnv(bin));
   assert.match(fs.readFileSync(seen, 'utf8'), /^(free\n)+$/);
+
+  // The stand-in does notice a lock, so "free" above means something.
+  fs.rmSync(seen);
+  fs.writeFileSync(lock, lockBody());
+  await run(['install', 'https://github.com/o/r'], fakeProgramsEnv(bin));
+  assert.match(fs.readFileSync(seen, 'utf8'), /^(held\n)+$/);
 });
 
 // The two sync scripts read meta.json first and write it last, so they need the same lock.
@@ -129,7 +137,7 @@ for (const script of ['sync-from-server', 'sync-to-server']) {
       fs.copyFileSync(CLI_PATH, path.join(library, 'bin/orca-skill'));
     }
     fs.writeFileSync(lock, lockBody());
-    const child = spawn(process.execPath, args, { env: { ...env, HOME: home } });
+    const child = spawn(process.execPath, args, { env: { ...env, ...homeEnv(home) } });
     let stderr = '';
     child.stderr.on('data', (d) => (stderr += d));
     const done = new Promise((resolve) => child.on('close', resolve));

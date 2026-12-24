@@ -8,6 +8,11 @@ import {
   createLibrarySkill,
   runCliProc,
   runCliJson,
+  LINK_MODE,
+  assertManagedEntry,
+  fileId,
+  linkDir,
+  readLinkDir,
 } from './helpers.mjs';
 
 const TARGET_DIRS = ['.claude/skills', '.agents/skills', '.codebuddy/skills'];
@@ -69,24 +74,16 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     const recordOnDisk = JSON.parse(fs.readFileSync(path.join(workspace, '.orca-skills.json'), 'utf8'));
     assert.deepEqual(recordOnDisk, { version: 2, enabled: { alpha: ALL_AGENTS, beta: ALL_AGENTS } });
 
-    // Symlink targets (.claude/skills, .codebuddy/skills) use ABSOLUTE symlinks;
+    // Symlink targets (.claude/skills, .codebuddy/skills) use ABSOLUTE symlinks (mirrors on Windows);
     // mirror target (.agents/skills) uses a real directory with independent copies + marker.
     const realAlphaDir = fs.realpathSync(alphaDir);
     for (const dir of ['.claude/skills', '.codebuddy/skills']) {
-      const linkPath = path.join(workspace, dir, 'alpha');
-      const lst = fs.lstatSync(linkPath);
-      assert.equal(lst.isSymbolicLink(), true);
-      const rawTarget = fs.readlinkSync(linkPath);
-      assert.equal(path.isAbsolute(rawTarget), true);
-      assert.equal(rawTarget, realAlphaDir);
+      assertManagedEntry(path.join(workspace, dir, 'alpha'), realAlphaDir);
     }
     const mirrorPath = path.join(workspace, '.agents/skills', 'alpha');
     assert.equal(fs.lstatSync(mirrorPath).isSymbolicLink(), false);
     assert.equal(fs.lstatSync(mirrorPath).isDirectory(), true);
-    assert.notEqual(
-      fs.lstatSync(path.join(mirrorPath, 'SKILL.md')).ino,
-      fs.lstatSync(path.join(realAlphaDir, 'SKILL.md')).ino
-    );
+    assert.notEqual(fileId(path.join(mirrorPath, 'SKILL.md')), fileId(path.join(realAlphaDir, 'SKILL.md')));
 
     // 3. List shows enabled + linked with mode and hardlinked metadata
     const list2 = runCliJson(['list', '--workspace', workspace], { library });
@@ -96,8 +93,8 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     for (const dir of TARGET_DIRS) {
       assert.equal(alphaEntry.links[dir].status, 'linked');
     }
-    assert.equal(alphaEntry.links['.claude/skills'].mode, 'symlink');
-    assert.equal(alphaEntry.links['.codebuddy/skills'].mode, 'symlink');
+    assert.equal(alphaEntry.links['.claude/skills'].mode, LINK_MODE);
+    assert.equal(alphaEntry.links['.codebuddy/skills'].mode, LINK_MODE);
     assert.equal(alphaEntry.links['.agents/skills'].mode, 'mirror');
     assert.equal(alphaEntry.links['.agents/skills'].hardlinked, false);
 
@@ -110,8 +107,8 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     for (const dir of TARGET_DIRS) {
       assert.equal(fs.existsSync(path.join(workspace, dir, 'alpha')), false);
     }
-    assert.equal(fs.lstatSync(path.join(workspace, '.claude/skills', 'beta')).isSymbolicLink(), true);
-    assert.equal(fs.lstatSync(path.join(workspace, '.codebuddy/skills', 'beta')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(workspace, '.claude/skills', 'beta'));
+    assertManagedEntry(path.join(workspace, '.codebuddy/skills', 'beta'));
     assert.equal(fs.lstatSync(path.join(workspace, '.agents/skills', 'beta')).isDirectory(), true);
 
     // Library content MUST remain completely intact
@@ -157,7 +154,7 @@ describe('orca-skill core commands (list / enable / disable)', () => {
 
     // Also test passing a symlink to the spaced workspace
     const wsLink = path.join(root, 'ws link');
-    fs.symlinkSync(spacedWs, wsLink);
+    linkDir(spacedWs, wsLink);
 
     const en = runCliJson(['enable', 'space-skill', '--workspace', wsLink], { library });
     assert.equal(en.status, 0);
@@ -239,18 +236,18 @@ describe('orca-skill core commands (list / enable / disable)', () => {
     const agentsDir = path.join(workspace, '.agents/skills');
     fs.mkdirSync(agentsDir, { recursive: true });
     const foreignLink = path.join(agentsDir, 'foreign-test');
-    fs.symlinkSync(foreignTarget, foreignLink);
+    linkDir(foreignTarget, foreignLink);
 
     const en = runCliJson(['enable', 'foreign-test', '--workspace', workspace], { library });
     assert.equal(en.status, 2);
     assert.equal(en.json.results[0].links['.agents/skills'].status, 'conflict');
-    assert.equal(fs.readlinkSync(foreignLink), foreignTarget);
+    assert.equal(readLinkDir(foreignLink), foreignTarget);
 
     const dis = runCliJson(['disable', 'foreign-test', '--workspace', workspace], { library });
     assert.equal(dis.status, 2);
     assert.equal(dis.json.results[0].links['.agents/skills'].action, 'skipped_conflict');
     assert.equal(fs.lstatSync(foreignLink).isSymbolicLink(), true);
-    assert.equal(fs.readlinkSync(foreignLink), foreignTarget);
+    assert.equal(readLinkDir(foreignLink), foreignTarget);
   });
 
   // Regression (v1.0.0 review D6): a library folder named after an Object.prototype member used to

@@ -10,6 +10,9 @@ import {
   runCliJson,
   parseFramedOutput,
   runGit,
+  assertManagedEntry,
+  IS_WINDOWS,
+  linkDir,
 } from './helpers.mjs';
 
 describe('orca-skill tags & meta.json + list fileCount', () => {
@@ -39,8 +42,8 @@ describe('orca-skill tags & meta.json + list fileCount', () => {
         'docs/sub/b.txt': 'b\n',
       }
     );
-    // Add an internal symlink — fileCount must count ONLY regular files (3), not symlinks or dirs
-    fs.symlinkSync('docs/a.md', path.join(skillDir, 'LINK.md'));
+    // Add an internal link — fileCount must count ONLY regular files (3), not links or dirs
+    linkDir('docs', path.join(skillDir, 'docs-link'));
 
     // Before meta.json exists: list returns tags: [] and fileCount: 3
     const li0 = runCliJson(['list', '--workspace', workspace], { library });
@@ -276,9 +279,13 @@ describe('orca-skill remove command', () => {
     assert.equal(runCliJson(['enable', 'rem-skill', '--workspace', wsMir], { library }).status, 0);
     // Register wsIdle (enable keep-skill only)
     assert.equal(runCliJson(['enable', 'keep-skill', '--workspace', wsIdle], { library }).status, 0);
-    // Set up wsSym as registered with symlink-only (.claude/skills/rem-skill -> library)
+    // Set up wsSym as registered with only a .claude/skills entry (a symlink to the library, or a mirror on Windows)
     fs.mkdirSync(path.join(wsSym, '.claude/skills'), { recursive: true });
-    fs.symlinkSync(fs.realpathSync(skillDir), path.join(wsSym, '.claude/skills/rem-skill'));
+    if (IS_WINDOWS) {
+      fs.cpSync(path.join(wsMir, '.claude/skills/rem-skill'), path.join(wsSym, '.claude/skills/rem-skill'), { recursive: true });
+    } else {
+      linkDir(fs.realpathSync(skillDir), path.join(wsSym, '.claude/skills/rem-skill'));
+    }
     fs.writeFileSync(path.join(wsSym, '.orca-skills.json'), JSON.stringify({ version: 1, enabled: [] }) + '\n');
     runCliJson(['list', '--workspace', wsSym], { library });
 
@@ -307,7 +314,7 @@ describe('orca-skill remove command', () => {
     // Dry-run must have changed NOTHING
     assert.equal(fs.existsSync(skillDir), true);
     assert.equal(fs.existsSync(path.join(wsMir, '.agents/skills/rem-skill/SKILL.md')), true);
-    assert.equal(fs.lstatSync(path.join(wsSym, '.claude/skills/rem-skill')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(wsSym, '.claude/skills/rem-skill'));
 
     // 2. Real remove
     const rem = runCliJson(['remove', 'rem-skill', '--workspace', wsMir], { library });
@@ -375,7 +382,7 @@ describe('orca-skill remove command', () => {
 
     // wsClean stayed untouched, wsDirty mirror untouched, library skill & meta.json untouched
     assert.equal(fs.existsSync(path.join(wsClean, '.agents/skills/guarded/SKILL.md')), true);
-    assert.equal(fs.lstatSync(path.join(wsClean, '.claude/skills/guarded')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(wsClean, '.claude/skills/guarded'));
     const cleanRec = JSON.parse(fs.readFileSync(path.join(wsClean, '.orca-skills.json'), 'utf8'));
     assert.deepEqual(cleanRec.enabled.guarded, ['claude', 'antigravity', 'codebuddy', 'codex']);
     assert.equal(fs.readFileSync(userFile, 'utf8'), 'precious user edit\n');
@@ -397,7 +404,7 @@ describe('orca-skill remove command', () => {
     assert.equal(runCliJson(['tags', 'g-skill', 'cat'], { library, home }).status, 0);
     assert.equal(runCliJson(['global', 'set', 'cat', 'on'], { library, home }).status, 0);
     assert.equal(runCliJson(['enable', 'other', '--workspace', ws], { library, home }).status, 0);
-    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/g-skill')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(home, '.claude/skills/g-skill'));
 
     const metaPath = path.join(library, 'meta.json');
     fs.writeFileSync(metaPath, '{ broken', 'utf8');
@@ -409,7 +416,7 @@ describe('orca-skill remove command', () => {
     assert.equal(rem.json.errors[0].code, 'INVALID_META');
 
     // Global links, workspace links, library skill, and meta.json all stay untouched
-    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/g-skill')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(home, '.claude/skills/g-skill'));
     assert.equal(fs.existsSync(path.join(home, '.agents/skills/g-skill/SKILL.md')), true);
     assert.equal(fs.existsSync(path.join(library, 'skills/other/SKILL.md')), true);
     assert.equal(fs.existsSync(path.join(ws, '.agents/skills/other/SKILL.md')), true);

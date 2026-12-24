@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { makeTempRoot, cleanupDir, createLibrarySkill, createSkillDir, runCliJson } from './helpers.mjs';
+import { spawnSync } from 'node:child_process';
+import { makeTempRoot, cleanupDir, createLibrarySkill, createSkillDir, fileId, importOption, nodeOptions, runCliJson } from './helpers.mjs';
 
 function setup(t, names = ['ws1', 'ws2']) {
   const root = makeTempRoot('orca-iso-');
@@ -18,7 +19,8 @@ function setup(t, names = ['ws1', 'ws2']) {
     fs.mkdirSync(p);
     return p;
   });
-  const cli = (args, cwdWs = ws[0]) => runCliJson([...args.slice(0, 1), '--workspace', cwdWs, ...args.slice(1)], { library, home });
+  const cli = (args, cwdWs = ws[0], env = {}) =>
+    runCliJson([...args.slice(0, 1), '--workspace', cwdWs, ...args.slice(1)], { library, home, env });
   return { root, library, home, ws, cli };
 }
 const V1 = '---\nname: a\n---\nv1\n';
@@ -46,7 +48,6 @@ function makeLegacyHardlinkMirror(library, ws, name = 'a') {
   }
   fs.writeFileSync(markerPath, JSON.stringify(marker, null, 2) + '\n');
 }
-const ino = (p) => fs.statSync(p).ino;
 function replaceByRename(file, content) {
   fs.writeFileSync(`${file}.new`, content);
   fs.renameSync(`${file}.new`, file);
@@ -92,7 +93,7 @@ test('hard-linked mirrors from older versions are turned into copies', (t) => {
   for (const ws of [ws1, ws2]) {
     assert.equal(cli(['enable', 'a'], ws).status, 0);
     makeLegacyHardlinkMirror(library, ws);
-    assert.equal(ino(mdOf(ws)), ino(libMd));
+    assert.equal(fileId(mdOf(ws)), fileId(libMd));
   }
   // An old in-place edit already reached the library through the shared inode: it must survive.
   fs.appendFileSync(mdOf(ws1), 'old edit\n');
@@ -100,29 +101,88 @@ test('hard-linked mirrors from older versions are turned into copies', (t) => {
   assert.deepEqual(cli(['list'], ws1).json.staleMirrors, ['a']);
   assert.equal(cli(['resync', '--stale'], ws1).status, 0);
   for (const ws of [ws1, ws2]) {
-    assert.notEqual(ino(mdOf(ws)), ino(libMd));
+    assert.notEqual(fileId(mdOf(ws)), fileId(libMd));
     assert.equal(fs.readFileSync(mdOf(ws), 'utf8'), V1 + 'old edit\n');
   }
   assert.equal(fs.readFileSync(libMd, 'utf8'), V1 + 'old edit\n');
   assert.deepEqual(cli(['list'], ws1).json.staleMirrors, []);
 });
 
-test('migration never drops bytes that only live in old mirrors', (t) => {
-  const { library, ws: [ws1, ws2], cli } = setup(t);
-  const libMd = path.join(createLibrarySkill(library, 'a', V1), 'SKILL.md');
-  for (const ws of [ws1, ws2]) {
-    assert.equal(cli(['enable', 'a'], ws).status, 0);
-    makeLegacyHardlinkMirror(library, ws);
-  }
-  // The library file is replaced, then the user appends to ws1: ws1 and ws2 share the edit
-  // (nlink 2) and the library does not have it.
-  replaceByRename(libMd, '---\nname: a\n---\nv2\n');
-  fs.appendFileSync(mdOf(ws1), 'precious\n');
-  cli(['resync', '--stale'], ws1);
-  cli(['doctor', '--fix'], ws1);
-  const copies = [ws1, ws2].map((ws) => fs.readFileSync(mdOf(ws), 'utf8'));
-  assert.ok(copies.some((c) => c.includes('precious')), 'the edit must survive somewhere');
+// NTFS file ids do not fit in a Number: two different files can report the same `ino`, and the
+// edited mirror then passed for the library's own file. "exact" ids are what BigInt stats return on
+// a real disk; "same" makes even those equal, so only the comparison of the contents is left.
+const IDS = path.join(import.meta.dirname, 'support/emulate-ntfs-ids.mjs');
+const emulatedIds = {
+  'ids of this disk': {},
+  'large NTFS ids': { NODE_OPTIONS: nodeOptions(importOption(IDS)) },
+  'one id for all files': { NODE_OPTIONS: nodeOptions(importOption(IDS)), EMULATED_IDS: 'same' },
+};
+
+test('the emulated ids are really the ones a Number cannot tell apart', (t) => {
+  const { root } = setup(t);
+  const files = ['x', 'y'].map((n) => path.join(root, n));
+  for (const f of files) fs.writeFileSync(f, f);
+  const ids = (env) => {
+    const code = `import fs from 'node:fs';
+      const [a, b] = ${JSON.stringify(files)}.map((f) => [fs.lstatSync(f).ino, fs.lstatSync(f, { bigint: true }).ino]);
+      console.log(JSON.stringify([a[0] > 2 ** 53, a[0] === b[0], a[1] === b[1]]));`;
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, ...env }, encoding: 'utf8' });
+    return JSON.parse(res.stdout);
+  };
+  assert.deepEqual(ids(emulatedIds['large NTFS ids']), [true, true, false]);
+  assert.deepEqual(ids(emulatedIds['one id for all files']), [true, true, true]);
 });
+
+for (const [kind, env] of Object.entries(emulatedIds)) {
+  test(`migration never drops bytes that only live in old mirrors (${kind})`, (t) => {
+    const { library, ws: [ws1, ws2], cli } = setup(t);
+    const libMd = path.join(createLibrarySkill(library, 'a', V1), 'SKILL.md');
+    for (const ws of [ws1, ws2]) {
+      assert.equal(cli(['enable', 'a'], ws).status, 0);
+      makeLegacyHardlinkMirror(library, ws);
+    }
+    // The library file is replaced, then the user appends to ws1: ws1 and ws2 share the edit
+    // (nlink 2) and the library does not have it.
+    replaceByRename(libMd, '---\nname: a\n---\nv2\n');
+    fs.appendFileSync(mdOf(ws1), 'precious\n');
+    cli(['resync', '--stale'], ws1, env);
+    cli(['doctor', '--fix'], ws1, env);
+    cli(['enable', 'a'], ws1, env);
+    for (const ws of [ws1, ws2]) assert.equal(fs.readFileSync(mdOf(ws), 'utf8'), V1 + 'precious\n');
+    const link = cli(['list'], ws1, env).json.skills[0].links['.agents/skills'];
+    assert.equal(link.userModified, true, 'and it is reported, so the user can decide');
+  });
+
+  test(`an edit is not mistaken for a trashed or same-sized library file (${kind})`, (t) => {
+    const { root, library, ws: [ws1, ws2], cli } = setup(t);
+    const libMd = path.join(createLibrarySkill(library, 'a', V1), 'SKILL.md');
+    for (const ws of [ws1, ws2]) {
+      assert.equal(cli(['enable', 'a'], ws).status, 0);
+      makeLegacyHardlinkMirror(library, ws);
+    }
+    // The library file is replaced first, so the copy that goes to .trash is not the mirrors' file.
+    replaceByRename(libMd, V1.replace('v1', 'v2'));
+    const v3 = createSkillDir(path.join(root, 'src'), 'a', V1.replace('v1', 'v3'));
+    const mine = V1.replace('v1', 'my'); // same length everywhere
+    fs.writeFileSync(mdOf(ws1), mine);
+    assert.equal(cli(['import', v3, '--replace'], ws1, env).json.replaced, true);
+    cli(['resync', '--stale'], ws1, env);
+    for (const ws of [ws1, ws2]) assert.equal(fs.readFileSync(mdOf(ws), 'utf8'), mine);
+  });
+
+  test(`untouched old mirrors are still migrated without asking (${kind})`, (t) => {
+    const { library, ws: [ws1, ws2], cli } = setup(t);
+    const libMd = path.join(createLibrarySkill(library, 'a', V1), 'SKILL.md');
+    for (const ws of [ws1, ws2]) {
+      assert.equal(cli(['enable', 'a'], ws).status, 0);
+      makeLegacyHardlinkMirror(library, ws);
+    }
+    assert.deepEqual(cli(['list'], ws1, env).json.staleMirrors, ['a']);
+    assert.equal(cli(['resync', '--stale'], ws1, env).status, 0);
+    for (const ws of [ws1, ws2]) assert.notEqual(fileId(mdOf(ws)), fileId(libMd));
+    assert.deepEqual(cli(['list'], ws1, env).json.staleMirrors, []);
+  });
+}
 
 test('an old hard-linked mirror whose bytes are kept in .trash is still ours', (t) => {
   const { root, library, ws: [ws1], cli } = setup(t);

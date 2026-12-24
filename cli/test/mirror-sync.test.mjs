@@ -7,6 +7,7 @@ import {
   cleanupDir,
   createLibrarySkill,
   runCliJson,
+  IS_WINDOWS,
 } from './helpers.mjs';
 
 function atomicReplaceFile(filePath, content) {
@@ -87,10 +88,9 @@ describe('mirror freshness, stale detection, and cross-workspace resync', () => 
     assert.equal(runCliJson(['resync', '--stale', '--workspace', wsA], { library, home }).status, 0);
     assertBoth(v3);
 
-    // 4. write-temp + rename replace (including through .claude/skills symlink) -> list detects stale -> resync --stale updates both
+    // 4. write-temp + rename replace (through the .claude/skills symlink, except on Windows: it is a copy there) -> list detects stale -> resync --stale updates both
     const v4 = '---\nname: demo\ndescription: d\n---\nv4-rename\n';
-    const claudeMd = path.join(wsA, '.claude/skills', 'demo', 'SKILL.md');
-    atomicReplaceFile(claudeMd, v4);
+    atomicReplaceFile(IS_WINDOWS ? libMd : path.join(wsA, '.claude/skills', 'demo', 'SKILL.md'), v4);
     const liRename = runCliJson(['list', '--workspace', wsA], { library, home });
     assert.equal(liRename.status, 0);
     assert.deepEqual(liRename.json.staleMirrors, ['demo']);

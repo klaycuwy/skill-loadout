@@ -10,6 +10,12 @@ import {
   runCliJson,
   parseFramedOutput,
   runGit,
+  assertManagedEntry,
+  IS_WINDOWS,
+  deleteEntry,
+  fileId,
+  linkDir,
+  readLinkDir,
 } from './helpers.mjs';
 
 const GLOBAL_DIRS = ['~/.claude/skills', '~/.codebuddy/skills', '~/.agents/skills'];
@@ -74,7 +80,7 @@ describe('orca-skill global categories & global sync', () => {
     const foreignTarget = path.join(root, 'external-clash');
     fs.mkdirSync(foreignTarget, { recursive: true });
     const foreignCodebuddyLink = path.join(home, '.codebuddy/skills/clash-global');
-    fs.symlinkSync(foreignTarget, foreignCodebuddyLink);
+    linkDir(foreignTarget, foreignCodebuddyLink);
 
     // Preserve unknown key in meta.json
     const metaPath = path.join(library, 'meta.json');
@@ -95,22 +101,17 @@ describe('orca-skill global categories & global sync', () => {
 
     // common-a is symlinked in ~/.claude/skills & ~/.codebuddy/skills, mirrored in ~/.agents/skills
     const realG1 = fs.realpathSync(g1Dir);
-    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/common-a')).isSymbolicLink(), true);
-    assert.equal(fs.readlinkSync(path.join(home, '.claude/skills/common-a')), realG1);
-    assert.equal(fs.lstatSync(path.join(home, '.codebuddy/skills/common-a')).isSymbolicLink(), true);
-    assert.equal(fs.readlinkSync(path.join(home, '.codebuddy/skills/common-a')), realG1);
+    assertManagedEntry(path.join(home, '.claude/skills/common-a'), realG1);
+    assertManagedEntry(path.join(home, '.codebuddy/skills/common-a'), realG1);
     const globalMirror = path.join(home, '.agents/skills/common-a');
     assert.equal(fs.lstatSync(globalMirror).isDirectory(), true);
     assert.equal(fs.lstatSync(globalMirror).isSymbolicLink(), false);
     // An independent copy, never the library's own file (see mirror-isolation.test.mjs)
-    assert.notEqual(
-      fs.lstatSync(path.join(globalMirror, 'SKILL.md')).ino,
-      fs.lstatSync(path.join(realG1, 'SKILL.md')).ino
-    );
+    assert.notEqual(fileId(path.join(globalMirror, 'SKILL.md')), fileId(path.join(realG1, 'SKILL.md')));
     // clash-global got its mirror in ~/.agents/skills while foreign ~/.claude & ~/.codebuddy were untouched
     assert.equal(fs.existsSync(path.join(home, '.agents/skills/clash-global/SKILL.md')), true);
     assert.equal(fs.readFileSync(path.join(foreignClaudeDir, 'FOREIGN.txt'), 'utf8'), 'do not touch\n');
-    assert.equal(fs.readlinkSync(foreignCodebuddyLink), foreignTarget);
+    assert.equal(readLinkDir(foreignCodebuddyLink), foreignTarget);
     // local-only is NOT in any global dir
     assert.equal(fs.existsSync(path.join(home, '.claude/skills/local-only')), false);
     // Orca's own builtins completely untouched
@@ -159,7 +160,7 @@ describe('orca-skill global categories & global sync', () => {
 
     // Foreign entries and Orca builtins MUST still be intact
     assert.equal(fs.readFileSync(path.join(foreignClaudeDir, 'FOREIGN.txt'), 'utf8'), 'do not touch\n');
-    assert.equal(fs.readlinkSync(foreignCodebuddyLink), foreignTarget);
+    assert.equal(readLinkDir(foreignCodebuddyLink), foreignTarget);
     assertOrcaBuiltinsIntact(home);
   });
 
@@ -176,7 +177,7 @@ describe('orca-skill global categories & global sync', () => {
     const on = runCliJson(['global', 'set', 'gcat', 'on'], { library, home });
     assert.equal(on.status, 2);
     assert.deepEqual(on.json.workspacesCleaned, []);
-    assert.equal(fs.lstatSync(path.join(workspace, '.claude/skills/g-conf')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(workspace, '.claude/skills/g-conf'));
     assert.equal(fs.readFileSync(path.join(userDir, 'SKILL.md'), 'utf8'), 'user\n');
 
     // Once the conflict is gone, the next sync makes it global and cleans the workspace.
@@ -218,7 +219,7 @@ describe('orca-skill global categories & global sync', () => {
     assert.equal(resP.ok, true);
     assert.deepEqual(resP.agents, ['claude']);
     assert.deepEqual(r2.json.record.enabled, { 'p-skill': ['claude'] });
-    assert.equal(fs.lstatSync(path.join(workspace, '.claude/skills/p-skill')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(workspace, '.claude/skills/p-skill'));
     assert.equal(fs.existsSync(path.join(workspace, '.claude/skills/g-skill')), false);
   });
 
@@ -260,7 +261,7 @@ describe('orca-skill global categories & global sync', () => {
     assert.equal(fs.existsSync(path.join(ws2, '.codebuddy/skills/promoted')), false);
 
     // stay-local in ws1 is untouched!
-    assert.equal(fs.lstatSync(path.join(ws1, '.claude/skills/stay-local')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(ws1, '.claude/skills/stay-local'));
     const rec1 = JSON.parse(fs.readFileSync(path.join(ws1, '.orca-skills.json'), 'utf8'));
     assert.deepEqual(rec1, { version: 2, enabled: { 'stay-local': ['claude'] } });
     const rec2 = JSON.parse(fs.readFileSync(path.join(ws2, '.orca-skills.json'), 'utf8'));
@@ -289,15 +290,15 @@ describe('orca-skill global categories & global sync', () => {
     assert.equal(t1.status, 0);
     assert.equal(t1.json.globalSync.linked.length, 3);
     assert.equal(t1.json.globalSync.workspacesCleaned.length, 1);
-    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/dyn-skill')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(home, '.claude/skills/dyn-skill'));
     assert.equal(fs.existsSync(path.join(home, '.agents/skills/dyn-skill/SKILL.md')), true);
     assert.equal(fs.existsSync(path.join(workspace, '.claude/skills/dyn-skill')), false);
 
     // Multi-tag skill stays global when one of two global tags is removed, un-globals when both removed
     runCliJson(['tags', 'multi-tag', 'core', 'extra'], { library, home });
-    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/multi-tag')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(home, '.claude/skills/multi-tag'));
     runCliJson(['tags', 'multi-tag', 'extra'], { library, home });
-    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/multi-tag')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(home, '.claude/skills/multi-tag'));
     runCliJson(['tags', 'multi-tag'], { library, home });
     assert.throws(() => fs.lstatSync(path.join(home, '.claude/skills/multi-tag')));
     assert.equal(fs.existsSync(path.join(home, '.agents/skills/multi-tag')), false);
@@ -337,10 +338,10 @@ describe('orca-skill global categories & global sync', () => {
     assert.deepEqual(d0.json.issues, []);
 
     // 1. Delete ~/.claude/skills/doc-global -> missing_link
-    fs.unlinkSync(path.join(home, '.claude/skills/doc-global'));
+    deleteEntry(path.join(home, '.claude/skills/doc-global'));
 
     // 2. Replace ~/.codebuddy/skills/doc-global with a foreign dir -> conflict (never touched by --fix)
-    fs.unlinkSync(path.join(home, '.codebuddy/skills/doc-global'));
+    deleteEntry(path.join(home, '.codebuddy/skills/doc-global'));
     const foreignDir = path.join(home, '.codebuddy/skills/doc-global');
     fs.mkdirSync(foreignDir, { recursive: true });
     fs.writeFileSync(path.join(foreignDir, 'KEEP.txt'), 'foreign\n', 'utf8');
@@ -348,8 +349,16 @@ describe('orca-skill global categories & global sync', () => {
     // 3. Make ~/.agents/skills/doc-global mirror out of date (add a file in library) -> broken_link
     fs.writeFileSync(path.join(gDir, 'new-file.md'), 'added\n', 'utf8');
 
-    // 4. Plant a stale managed symlink for stale-global in ~/.claude/skills -> unrecorded_link
-    fs.symlinkSync(fs.realpathSync(sDir), path.join(home, '.claude/skills/stale-global'));
+    // 4. Plant a stale managed entry (a mirror on Windows) for stale-global in ~/.claude/skills -> unrecorded_link
+    if (IS_WINDOWS) {
+      const other = path.join(root, 'other-workspace');
+      fs.mkdirSync(other);
+      assert.equal(runCliJson(['enable', 'stale-global', '--workspace', other], { library, home }).status, 0);
+      fs.renameSync(path.join(other, '.claude/skills/stale-global'), path.join(home, '.claude/skills/stale-global'));
+      assert.equal(runCliJson(['disable', 'stale-global', '--workspace', other], { library, home }).status, 0);
+    } else {
+      linkDir(fs.realpathSync(sDir), path.join(home, '.claude/skills/stale-global'));
+    }
 
     const d1 = runCliJson(['doctor', '--workspace', workspace], { library, home });
     assert.equal(d1.status, 2);
@@ -369,7 +378,7 @@ describe('orca-skill global categories & global sync', () => {
     assert.equal(fix.json.issues[0].target, '~/.codebuddy/skills');
     assert.equal(fix.json.issues[0].type, 'conflict');
 
-    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/doc-global')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(home, '.claude/skills/doc-global'));
     assert.equal(fs.readFileSync(path.join(home, '.agents/skills/doc-global/new-file.md'), 'utf8'), 'added\n');
     assert.throws(() => fs.lstatSync(path.join(home, '.claude/skills/stale-global')));
     assert.equal(fs.readFileSync(path.join(foreignDir, 'KEEP.txt'), 'utf8'), 'foreign\n');
@@ -471,6 +480,6 @@ describe('orca-skill global categories & global sync', () => {
     assert.equal(dryBlocked.status, 4);
     assert.equal(dryBlocked.json.errors[0].code, 'REMOVE_BLOCKED');
     assert.equal(fs.readFileSync(notePath, 'utf8'), 'important\n');
-    assert.equal(fs.lstatSync(path.join(home, '.claude/skills/g-v1')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(home, '.claude/skills/g-v1'));
   });
 });

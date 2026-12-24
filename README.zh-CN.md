@@ -229,6 +229,7 @@ docs/         安装指南、方案设计、CLI 协议
 
 ```sh
 node --test 'cli/test/*.test.mjs'      # CLI 测试
+node cli/test/support/run-as-windows.mjs  # 在 Linux 上按 Windows 的限制跑 CLI 测试（无符号链接、无 POSIX 权限、NTFS 文件编号）
 orca plugin test plugin --json         # 插件测试（需要本机有 orca CLI）
 node scripts/bundle-cli.mjs            # 改完 cli/src 后重新生成 cli/orca-skill.mjs 和 plugin/cli/orca-skill.mjs
 node scripts/readme-images.mjs         # 重新生成 docs/images 里的示意图

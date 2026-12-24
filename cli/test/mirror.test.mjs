@@ -8,6 +8,10 @@ import {
   createLibrarySkill,
   runCliJson,
   runGit,
+  IS_WINDOWS,
+  NO_SYMLINKS,
+  fileId,
+  linkDir,
 } from './helpers.mjs';
 
 describe('orca-skill mirror link mode (.agents/skills)', () => {
@@ -48,9 +52,7 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(fs.lstatSync(mirrorDir).isDirectory(), true);
 
     // Never the same file as the library: an in-place write to one must not reach the other
-    const libMdStat = fs.lstatSync(path.join(realLibDir, 'SKILL.md'));
-    const mirMdStat = fs.lstatSync(path.join(mirrorDir, 'SKILL.md'));
-    assert.notEqual(mirMdStat.ino, libMdStat.ino);
+    assert.notEqual(fileId(path.join(mirrorDir, 'SKILL.md')), fileId(path.join(realLibDir, 'SKILL.md')));
 
     // Ownership marker schema
     const markerPath = path.join(mirrorDir, '.orca-skill-managed.json');
@@ -216,7 +218,7 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     const agentsDir = path.join(workspace, '.agents/skills');
     fs.mkdirSync(agentsDir, { recursive: true });
     const legacyLink = path.join(agentsDir, 'legacy-one');
-    fs.symlinkSync(realLibDir, legacyLink);
+    linkDir(realLibDir, legacyLink);
 
     // list reports broken with legacy detail
     const li1 = runCliJson(['list', '--workspace', workspace], { library });
@@ -235,7 +237,7 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
 
     // Now test doctor --fix migration + disable removal of legacy symlink
     fs.rmSync(legacyLink, { recursive: true, force: true });
-    fs.symlinkSync(realLibDir, legacyLink);
+    linkDir(realLibDir, legacyLink);
     const docFix = runCliJson(['doctor', '--fix', '--workspace', workspace], { library });
     assert.equal(docFix.status, 0);
     assert.equal(docFix.json.healthy, true);
@@ -244,7 +246,7 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
 
     // Replace again with legacy symlink and run disable -> unlinks cleanly
     fs.rmSync(legacyLink, { recursive: true, force: true });
-    fs.symlinkSync(realLibDir, legacyLink);
+    linkDir(realLibDir, legacyLink);
     const dis = runCliJson(['disable', 'legacy-one', '--workspace', workspace], { library });
     assert.equal(dis.status, 0);
     assert.throws(() => fs.lstatSync(legacyLink));
@@ -267,11 +269,9 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(en.json.results[0].links['.agents/skills'].hardlinked, false);
 
     const mirrorDir = path.join(workspace, '.agents/skills/exdev-skill');
-    assert.notEqual(
-      fs.lstatSync(path.join(mirrorDir, 'SKILL.md')).ino,
-      fs.lstatSync(path.join(libDir, 'SKILL.md')).ino
-    );
-    assert.ok((fs.statSync(path.join(mirrorDir, 'scripts/tool.sh')).mode & 0o111) !== 0);
+    assert.notEqual(fileId(path.join(mirrorDir, 'SKILL.md')), fileId(path.join(libDir, 'SKILL.md')));
+    // Windows has no executable bit to keep.
+    if (!IS_WINDOWS) assert.ok((fs.statSync(path.join(mirrorDir, 'scripts/tool.sh')).mode & 0o111) !== 0);
 
     const li = runCliJson(['list', '--workspace', workspace], { library });
     assert.equal(li.json.skills[0].links['.agents/skills'].status, 'linked');
@@ -295,7 +295,7 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(fs.readFileSync(path.join(mirrorDir, 'SKILL.md'), 'utf8'), '# user edited mirror\n');
   });
 
-  it('handles spaces in workspace path, nested subdirectories, relative internal symlinks, and git exclude', () => {
+  const nested = (withLinks) => {
     const libDir = createLibrarySkill(
       library,
       'nested-skill',
@@ -305,8 +305,10 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
         'sub/deep/helper.txt': 'deep helper\n',
       }
     );
-    fs.symlinkSync('docs/guide.md', path.join(libDir, 'GUIDE.md'));
-    fs.symlinkSync('../../docs/guide.md', path.join(libDir, 'sub/deep/link-to-guide.md'));
+    if (withLinks) {
+      fs.symlinkSync('docs/guide.md', path.join(libDir, 'GUIDE.md'));
+      fs.symlinkSync('../../docs/guide.md', path.join(libDir, 'sub/deep/link-to-guide.md'));
+    }
 
     const spacedRepo = path.join(root, 'repo with spaces', 'my project');
     fs.mkdirSync(spacedRepo, { recursive: true });
@@ -320,15 +322,15 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     const mirrorDir = path.join(spacedRepo, '.agents/skills/nested-skill');
     // Nested regular file is copied, not linked
     assert.equal(fs.readFileSync(path.join(mirrorDir, 'sub/deep/helper.txt'), 'utf8'), 'deep helper\n');
-    assert.notEqual(
-      fs.lstatSync(path.join(mirrorDir, 'sub/deep/helper.txt')).ino,
-      fs.lstatSync(path.join(libDir, 'sub/deep/helper.txt')).ino
-    );
-    // Relative internal symlinks are reproduced identically
-    assert.equal(fs.lstatSync(path.join(mirrorDir, 'GUIDE.md')).isSymbolicLink(), true);
-    assert.equal(fs.readlinkSync(path.join(mirrorDir, 'GUIDE.md')), 'docs/guide.md');
-    assert.equal(fs.readFileSync(path.join(mirrorDir, 'GUIDE.md'), 'utf8'), 'guide body\n');
-    assert.equal(fs.readlinkSync(path.join(mirrorDir, 'sub/deep/link-to-guide.md')), '../../docs/guide.md');
+    assert.notEqual(fileId(path.join(mirrorDir, 'sub/deep/helper.txt')), fileId(path.join(libDir, 'sub/deep/helper.txt')));
+    if (withLinks) {
+      // Relative internal symlinks are reproduced identically (Windows writes them with "\\")
+      const readLink = (rel) => fs.readlinkSync(path.join(mirrorDir, rel)).replaceAll('\\', '/');
+      assert.equal(fs.lstatSync(path.join(mirrorDir, 'GUIDE.md')).isSymbolicLink(), true);
+      assert.equal(readLink('GUIDE.md'), 'docs/guide.md');
+      assert.equal(fs.readFileSync(path.join(mirrorDir, 'GUIDE.md'), 'utf8'), 'guide body\n');
+      assert.equal(readLink('sub/deep/link-to-guide.md'), '../../docs/guide.md');
+    }
 
     // git status is clean (exclude lists /.agents/skills/nested-skill)
     assert.equal(runGit(spacedRepo, ['status', '--porcelain']), '');
@@ -339,7 +341,9 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(fs.existsSync(mirrorDir), false);
     assert.equal(fs.readFileSync(path.join(libDir, 'docs/guide.md'), 'utf8'), 'guide body\n');
     assert.equal(fs.readFileSync(path.join(libDir, 'sub/deep/helper.txt'), 'utf8'), 'deep helper\n');
-  });
+  };
+  it('handles spaces in workspace path, nested subdirectories, and git exclude', () => nested(false));
+  it('reproduces relative symlinks inside a skill', { skip: NO_SYMLINKS }, () => nested(true));
 
   it('doctor --fix removes unrecorded unmodified mirror dirs but leaves unrecorded user-modified mirrors untouched', () => {
     createLibrarySkill(library, 'unrec-clean', '---\nname: unrec-clean\n---\n');

@@ -7,6 +7,11 @@ import {
   cleanupDir,
   createLibrarySkill,
   runCliJson,
+  assertManagedEntry,
+  IS_WINDOWS,
+  deleteEntry,
+  linkDir,
+  readLinkDir,
 } from './helpers.mjs';
 
 describe('orca-skill doctor command', () => {
@@ -50,7 +55,7 @@ describe('orca-skill doctor command', () => {
     assert.equal(en.status, 0);
 
     // 1. Delete one of skill-a's links -> missing_link
-    fs.unlinkSync(path.join(workspace, '.claude/skills/skill-a'));
+    deleteEntry(path.join(workspace, '.claude/skills/skill-a'));
 
     // 2. Replace another of skill-a's links (mirror dir) with an unmanaged real directory -> conflict
     fs.rmSync(path.join(workspace, '.agents/skills/skill-a'), { recursive: true, force: true });
@@ -59,17 +64,24 @@ describe('orca-skill doctor command', () => {
     fs.writeFileSync(path.join(realConflictDir, 'keep.txt'), 'do not touch\n');
 
     // 3. Replace codebuddy link with a foreign symlink -> conflict
-    fs.unlinkSync(path.join(workspace, '.codebuddy/skills/skill-a'));
+    deleteEntry(path.join(workspace, '.codebuddy/skills/skill-a'));
     const foreignLink = path.join(workspace, '.codebuddy/skills/skill-a');
-    fs.symlinkSync(foreignTarget, foreignLink);
+    linkDir(foreignTarget, foreignLink);
 
-    // 4. Add an unrecorded live library symlink for skill-b -> unrecorded_link
+    // 4. Add an unrecorded live library entry for skill-b (a mirror on Windows) -> unrecorded_link
     const unrecordedLink = path.join(workspace, '.claude/skills/skill-b');
-    fs.symlinkSync(fs.realpathSync(bDir), unrecordedLink);
+    if (IS_WINDOWS) {
+      const other = path.join(root, 'other-workspace');
+      fs.mkdirSync(other);
+      assert.equal(runCliJson(['enable', 'skill-b', '--workspace', other], { library }).status, 0);
+      fs.renameSync(path.join(other, '.claude/skills/skill-b'), unrecordedLink);
+    } else {
+      linkDir(fs.realpathSync(bDir), unrecordedLink);
+    }
 
     // 5. Add a broken unrecorded library symlink -> broken_link
     const brokenUnrecorded = path.join(workspace, '.agents/skills/deleted-skill');
-    fs.symlinkSync(path.join(fs.realpathSync(library), 'skills', 'deleted-skill'), brokenUnrecorded);
+    linkDir(path.join(fs.realpathSync(library), 'skills', 'deleted-skill'), brokenUnrecorded);
 
     // 6. Add a local non-library skill directory that is NOT in record -> must be ignored (not an issue)
     const localSkill = path.join(workspace, '.claude/skills/my-project-skill');
@@ -91,9 +103,7 @@ describe('orca-skill doctor command', () => {
     assert.equal(fix.json.fixed.length, 3);
 
     // Missing link recreated
-    const claudeLink = path.join(workspace, '.claude/skills/skill-a');
-    assert.equal(fs.lstatSync(claudeLink).isSymbolicLink(), true);
-    assert.equal(fs.readlinkSync(claudeLink), fs.realpathSync(aDir));
+    assertManagedEntry(path.join(workspace, '.claude/skills/skill-a'), fs.realpathSync(aDir));
 
     // Unrecorded & broken library links removed
     assert.throws(() => fs.lstatSync(unrecordedLink));
@@ -102,7 +112,7 @@ describe('orca-skill doctor command', () => {
     // Real dir conflict and foreign symlink conflict MUST be completely untouched
     assert.equal(fs.readFileSync(path.join(realConflictDir, 'keep.txt'), 'utf8'), 'do not touch\n');
     assert.equal(fs.lstatSync(foreignLink).isSymbolicLink(), true);
-    assert.equal(fs.readlinkSync(foreignLink), foreignTarget);
+    assert.equal(readLinkDir(foreignLink), foreignTarget);
 
     // Project-local skill untouched
     assert.equal(fs.existsSync(path.join(localSkill, 'SKILL.md')), true);

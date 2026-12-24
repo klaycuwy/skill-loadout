@@ -96,7 +96,7 @@ export function isToolGeneratedEntry(name, isDirectory) {
 
 /**
  * Scan a library skill directory for mirror creation or verification.
- * Returns { libReal, dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mtimeMs, mode, dev, ino }>, symlinks: Map<relPosix, linkTarget> }.
+ * Returns { libReal, dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mtimeMs, mode }>, symlinks: Map<relPosix, linkTarget> }.
  */
 export function scanLibrarySkillTree(libSkillDir) {
   const libReal = fs.realpathSync(libSkillDir);
@@ -168,8 +168,6 @@ export function scanLibrarySkillTree(libSkillDir) {
           size: lst.size,
           mtimeMs: lst.mtimeMs,
           mode: lst.mode & 0o777,
-          dev: lst.dev,
-          ino: lst.ino,
         });
       }
     }

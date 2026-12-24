@@ -4,16 +4,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { cleanupDir, createSkillDir, makeTempRoot, runCliProc } from './helpers.mjs';
+import {
+  IS_WINDOWS,
+  assertManagedEntry,
+  cleanupDir,
+  createSkillDir,
+  fakeProgram,
+  fakeProgramsEnv,
+  homeEnv,
+  makeTempRoot,
+  runCliProc,
+} from './helpers.mjs';
 import { applySyncedLibrary } from '../../scripts/sync-from-server.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SYNC_FROM_SCRIPT = path.join(REPO_ROOT, 'scripts', 'sync-from-server.mjs');
 const SYNC_FROM_PS1 = path.join(REPO_ROOT, 'scripts', 'sync-from-server.ps1');
-
-function writeExecutable(filePath, content) {
-  fs.writeFileSync(filePath, content, { mode: 0o755 });
-}
 
 function makeTarBuffer(sourceDir, items) {
   const res = spawnSync('tar', ['-C', sourceDir, '-czf', '-', ...items]);
@@ -153,17 +159,13 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
 
       const archiveFile = path.join(root, 'remote.tar.gz');
       fs.writeFileSync(archiveFile, makeTarBuffer(remoteLib, ['skills', 'meta.json']));
-      writeExecutable(
-        path.join(fakeBin, 'ssh'),
-        `#!/usr/bin/env bash\ncat ${JSON.stringify(archiveFile)}\n`
-      );
+      fakeProgram(fakeBin, 'ssh', `process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(archiveFile)}));`);
 
       const env = {
         ...process.env,
-        HOME: homeDir,
-        ORCA_SKILL_HOME: homeDir,
+        ...homeEnv(homeDir),
         ORCA_SKILL_LIBRARY: localLib,
-        PATH: `${fakeBin}:${process.env.PATH}`,
+        ...fakeProgramsEnv(fakeBin),
       };
 
       // 1. --add-only adds brand-new but skips existing (content and tags preserved)
@@ -186,7 +188,7 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
         { env, encoding: 'utf8' }
       );
       assert.equal(overwriteRes.status, 0, overwriteRes.stderr);
-      assert.match(overwriteRes.stdout, /旧版本已移入回收站：.*\/\.trash\/existing-/);
+      assert.match(overwriteRes.stdout, /旧版本已移入回收站：.*[\\/]\.trash[\\/]existing-/);
       assert.equal(fs.readFileSync(path.join(localLib, 'skills', 'existing', 'SKILL.md'), 'utf8'), '# Server v1\n');
 
       // 3. sync-from-server.ps1 supports -AddOnly and forwards --add-only
@@ -215,20 +217,19 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
       const archiveFile = path.join(root, 'remote.tar.gz');
       fs.writeFileSync(archiveFile, makeTarBuffer(remoteLib, ['skills']));
 
-      writeExecutable(
-        path.join(fakeBin, 'ssh'),
-        `#!${process.execPath}\n` +
-          `const fs = require('node:fs');\n` +
+      fakeProgram(
+        fakeBin,
+        'ssh',
+        `const fs = require('node:fs');\n` +
           `fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)));\n` +
           `process.stdout.write(fs.readFileSync(${JSON.stringify(archiveFile)}));\n`
       );
 
       const baseEnv = {
         ...process.env,
-        HOME: homeDir,
-        ORCA_SKILL_HOME: homeDir,
+        ...homeEnv(homeDir),
         ORCA_SKILL_LIBRARY: localLib,
-        PATH: `${fakeBin}:${process.env.PATH}`,
+        ...fakeProgramsEnv(fakeBin),
       };
 
       for (const bad of ['-oProxyCommand=id', 'user@host extra', 'user@host\nid']) {
@@ -307,7 +308,7 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
       assert.equal(en2.status, 0, en2.stderr);
 
       // Verify links/mirrors and global link exist before prune
-      assert.equal(fs.lstatSync(path.join(wsSymlink, '.claude', 'skills', 'ws-prune')).isSymbolicLink(), true);
+      assertManagedEntry(path.join(wsSymlink, '.claude', 'skills', 'ws-prune'));
       assert.equal(fs.existsSync(path.join(wsMirror, '.agents', 'skills', 'ws-prune', 'SKILL.md')), true);
       assert.equal(fs.existsSync(path.join(homeDir, '.claude', 'skills', 'global-prune', 'SKILL.md')), true);
 
@@ -324,10 +325,7 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
 
       const archiveFile = path.join(root, 'remote.tar.gz');
       fs.writeFileSync(archiveFile, makeTarBuffer(remoteLib, ['skills', 'meta.json']));
-      writeExecutable(
-        path.join(fakeBin, 'ssh'),
-        `#!/usr/bin/env bash\ncat ${JSON.stringify(archiveFile)}\n`
-      );
+      fakeProgram(fakeBin, 'ssh', `process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(archiveFile)}));`);
 
       const res = spawnSync(
         process.execPath,
@@ -335,10 +333,9 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
         {
           env: {
             ...process.env,
-            HOME: homeDir,
-            ORCA_SKILL_HOME: homeDir,
+            ...homeEnv(homeDir),
             ORCA_SKILL_LIBRARY: localLib,
-            PATH: `${fakeBin}:${process.env.PATH}`,
+            ...fakeProgramsEnv(fakeBin),
           },
           encoding: 'utf8',
         }
@@ -359,7 +356,10 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
     }
   });
 
-  test('C-4: SIGINT cleans .sync-tmp-* and copy error cleans skills/.sync-*', async () => {
+  // On Windows `kill('SIGINT')` ends the process at once, no handler runs. Only a real Ctrl+C in a
+  // console gets there, and a test cannot press it for one process alone.
+  const NO_SIGINT = IS_WINDOWS ? 'Windows cannot send SIGINT to another process' : false;
+  test('C-4: SIGINT cleans .sync-tmp-*', { skip: NO_SIGINT }, async () => {
     const root = makeTempRoot('orca-skill-sync-c4-');
     try {
       const fakeBin = path.join(root, 'fake-bin');
@@ -370,10 +370,7 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
       fs.mkdirSync(path.join(localLib, 'skills'), { recursive: true });
       fs.mkdirSync(homeDir, { recursive: true });
 
-      writeExecutable(
-        path.join(fakeBin, 'ssh'),
-        `#!/usr/bin/env bash\ntouch ${JSON.stringify(readyFile)}\nexec sleep 30\n`
-      );
+      fakeProgram(fakeBin, 'ssh', `require('node:fs').writeFileSync(${JSON.stringify(readyFile)}, ''); setTimeout(() => {}, 30_000);`);
 
       const child = spawn(
         process.execPath,
@@ -381,10 +378,9 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
         {
           env: {
             ...process.env,
-            HOME: homeDir,
-            ORCA_SKILL_HOME: homeDir,
+            ...homeEnv(homeDir),
             ORCA_SKILL_LIBRARY: localLib,
-            PATH: `${fakeBin}:${process.env.PATH}`,
+            ...fakeProgramsEnv(fakeBin),
           },
           stdio: 'pipe',
         }
@@ -402,19 +398,29 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
 
       const leftovers = fs.readdirSync(localLib).filter((n) => n.startsWith('.sync-tmp-'));
       assert.deepEqual(leftovers, [], `expected no .sync-tmp-* leftovers, found: ${JSON.stringify(leftovers)}`);
+    } finally {
+      cleanupDir(root);
+    }
+  });
 
-      // Copy failure inside applySyncedLibrary cleans up skills/.sync-*
+  test('C-4: a copy error cleans skills/.sync-*', (t) => {
+    const root = makeTempRoot('orca-skill-sync-c4-copy-');
+    try {
+      const localLib = path.join(root, 'local-lib');
+      fs.mkdirSync(path.join(localLib, 'skills'), { recursive: true });
       const extracted = path.join(root, 'extracted');
       createSkillDir(path.join(extracted, 'skills'), 'broken-copy', '# Broken\n', { 'secret.txt': 'x' });
-      const unreadable = path.join(extracted, 'skills', 'broken-copy', 'secret.txt');
-      fs.chmodSync(unreadable, 0o000);
-      try {
-        assert.throws(() => applySyncedLibrary({ extractedDir: extracted, localLibrary: localLib }));
-        const syncLeftovers = fs.readdirSync(path.join(localLib, 'skills')).filter((n) => n.startsWith('.sync-'));
-        assert.deepEqual(syncLeftovers, [], `expected no skills/.sync-* leftovers, found: ${JSON.stringify(syncLeftovers)}`);
-      } finally {
-        fs.chmodSync(unreadable, 0o644);
-      }
+      // Injected, because an unreadable file cannot be made on Windows (or for root) with chmod.
+      const copy = fs.copyFileSync;
+      let copied = 0;
+      t.mock.method(fs, 'copyFileSync', (src, ...rest) => {
+        if (path.basename(src) === 'secret.txt') throw Object.assign(new Error('injected EACCES'), { code: 'EACCES' });
+        copied += 1;
+        return copy(src, ...rest);
+      });
+      assert.throws(() => applySyncedLibrary({ extractedDir: extracted, localLibrary: localLib }), /injected/);
+      assert.equal(copied, 1, 'it failed halfway');
+      assert.deepEqual(fs.readdirSync(path.join(localLib, 'skills')), []);
     } finally {
       cleanupDir(root);
     }
@@ -483,24 +489,23 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
       fs.writeFileSync(archiveFile, makeTarBuffer(remoteLib, ['skills']));
 
       // Fake ssh logs argv, writes a banner to stderr, and streams archive on stdout
-      writeExecutable(
-        path.join(fakeBin, 'ssh'),
-        `#!${process.execPath}\n` +
-          `const fs = require('node:fs');\n` +
+      fakeProgram(
+        fakeBin,
+        'ssh',
+        `const fs = require('node:fs');\n` +
           `fs.writeFileSync(${JSON.stringify(sshLog)}, JSON.stringify(process.argv.slice(2)));\n` +
           `process.stderr.write('SSH_LIVE_BANNER_TEST\\n');\n` +
           `process.stdout.write(fs.readFileSync(${JSON.stringify(archiveFile)}));\n`
       );
 
-      // Wrapper tar logs cwd + argv and delegates to real /usr/bin/tar or /bin/tar
-      const realTar = fs.existsSync('/usr/bin/tar') ? '/usr/bin/tar' : '/bin/tar';
-      writeExecutable(
-        path.join(fakeBin, 'tar'),
-        `#!${process.execPath}\n` +
-          `const fs = require('node:fs');\n` +
+      // Wrapper tar logs cwd + argv and delegates to the real tar
+      fakeProgram(
+        fakeBin,
+        'tar',
+        `const fs = require('node:fs');\n` +
           `const { spawnSync } = require('node:child_process');\n` +
           `fs.writeFileSync(${JSON.stringify(tarLog)}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }));\n` +
-          `const r = spawnSync(${JSON.stringify(realTar)}, process.argv.slice(2), { stdio: 'inherit' });\n` +
+          `const r = spawnSync('tar', process.argv.slice(2), { stdio: 'inherit' });\n` +
           `process.exit(r.status ?? 1);\n`
       );
 
@@ -510,10 +515,9 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
         {
           env: {
             ...process.env,
-            HOME: homeDir,
-            ORCA_SKILL_HOME: homeDir,
+            ...homeEnv(homeDir),
             ORCA_SKILL_LIBRARY: localLib,
-            PATH: `${fakeBin}:${process.env.PATH}`,
+            ...fakeProgramsEnv(fakeBin),
           },
           encoding: 'utf8',
         }

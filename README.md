@@ -238,6 +238,7 @@ docs/         install guide, design notes, CLI protocol
 
 ```sh
 node --test 'cli/test/*.test.mjs'      # CLI tests
+node cli/test/support/run-as-windows.mjs  # CLI tests on Linux with Windows rules (no symlinks, no POSIX modes, NTFS ids)
 orca plugin test plugin --json         # plugin tests (needs the orca CLI)
 node scripts/bundle-cli.mjs            # rebuild cli/orca-skill.mjs and plugin/cli/orca-skill.mjs after editing cli/src/
 node scripts/readme-images.mjs         # rebuild the diagrams in docs/images

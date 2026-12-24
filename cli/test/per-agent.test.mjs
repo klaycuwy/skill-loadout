@@ -8,6 +8,10 @@ import {
   createLibrarySkill,
   runCliJson,
   runGit,
+  assertManagedEntry,
+  IS_WINDOWS,
+  fileId,
+  linkDir,
 } from './helpers.mjs';
 import { normalizeAgents, dirsForAgents } from '../orca-skill.mjs';
 
@@ -104,7 +108,7 @@ describe('orca-skill v1 -> v2 record migration and per-agent enable', () => {
     assert.deepEqual(doc.json.issues, []);
 
     // Next mutating command writes v2 while preserving alpha's existing links untouched
-    const alphaMirrorInoBefore = fs.lstatSync(path.join(workspace, '.agents/skills/alpha/SKILL.md')).ino;
+    const alphaMirrorIdBefore = fileId(path.join(workspace, '.agents/skills/alpha/SKILL.md'));
     const enBeta = runCliJson(['enable', 'beta', '--agents', 'claude', '--workspace', workspace], { library, home });
     assert.equal(enBeta.status, 0);
     const recordOnDisk = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
@@ -115,8 +119,8 @@ describe('orca-skill v1 -> v2 record migration and per-agent enable', () => {
         beta: ['claude'],
       },
     });
-    assert.equal(fs.readlinkSync(path.join(workspace, '.claude/skills/alpha')), fs.realpathSync(alphaDir));
-    assert.equal(fs.lstatSync(path.join(workspace, '.agents/skills/alpha/SKILL.md')).ino, alphaMirrorInoBefore);
+    assertManagedEntry(path.join(workspace, '.claude/skills/alpha'), fs.realpathSync(alphaDir));
+    assert.equal(fileId(path.join(workspace, '.agents/skills/alpha/SKILL.md')), alphaMirrorIdBefore);
   });
 
   it('supports --agents subsets, antigravity-only (.agent/skills), codex normalization, and switching without duplicates', () => {
@@ -169,8 +173,8 @@ describe('orca-skill v1 -> v2 record migration and per-agent enable', () => {
     const e3 = runCliJson(['enable', 'flex', '--agents=codebuddy,claude,antigravity', '--workspace', workspace], { library, home });
     assert.equal(e3.status, 0);
     assert.deepEqual(e3.json.results[0].agents, ['claude', 'antigravity', 'codebuddy']);
-    assert.equal(fs.readlinkSync(path.join(workspace, '.claude/skills/flex')), realLibDir);
-    assert.equal(fs.readlinkSync(path.join(workspace, '.codebuddy/skills/flex')), realLibDir);
+    assertManagedEntry(path.join(workspace, '.claude/skills/flex'), realLibDir);
+    assertManagedEntry(path.join(workspace, '.codebuddy/skills/flex'), realLibDir);
     assert.equal(fs.existsSync(path.join(workspace, '.agent/skills/flex/SKILL.md')), true);
     assert.equal(fs.existsSync(path.join(workspace, '.agents/skills/flex')), false);
 
@@ -183,16 +187,20 @@ describe('orca-skill v1 -> v2 record migration and per-agent enable', () => {
     assert.equal(e4.json.results[0].links['.codebuddy/skills'].action, 'removed');
     assert.equal(fs.existsSync(path.join(workspace, '.agent/skills/flex')), false);
     assert.equal(fs.existsSync(path.join(workspace, '.codebuddy/skills/flex')), false);
-    assert.equal(fs.lstatSync(path.join(workspace, '.claude/skills/flex')).isSymbolicLink(), true);
+    assertManagedEntry(path.join(workspace, '.claude/skills/flex'));
 
     // 5. doctor checks per-agent record accurately (healthy with claude-only)
     const doc = runCliJson(['doctor', '--workspace', workspace], { library, home });
     assert.equal(doc.status, 0);
     assert.equal(doc.json.healthy, true);
 
-    // Plant a stray managed symlink in .codebuddy/skills -> doctor flags unrecorded_link & --fix removes it
+    // Plant a stray managed entry (a mirror on Windows) in .codebuddy/skills -> doctor flags unrecorded_link & --fix removes it
     fs.mkdirSync(path.join(workspace, '.codebuddy/skills'), { recursive: true });
-    fs.symlinkSync(realLibDir, path.join(workspace, '.codebuddy/skills/flex'));
+    if (IS_WINDOWS) {
+      fs.cpSync(path.join(workspace, '.claude/skills/flex'), path.join(workspace, '.codebuddy/skills/flex'), { recursive: true });
+    } else {
+      linkDir(realLibDir, path.join(workspace, '.codebuddy/skills/flex'));
+    }
     const docStray = runCliJson(['doctor', '--workspace', workspace], { library, home });
     assert.equal(docStray.status, 2);
     assert.equal(docStray.json.issues.length, 1);
@@ -270,13 +278,13 @@ describe('orca-skill v1 -> v2 record migration and per-agent enable', () => {
     createLibrarySkill(library, 'shared-skill', '---\nname: shared-skill\n---\n# s\n');
     fs.mkdirSync(path.join(workspace, '.claude/skills'), { recursive: true });
     fs.mkdirSync(path.join(workspace, '.agents'), { recursive: true });
-    fs.symlinkSync('../.claude/skills', path.join(workspace, '.agents/skills'), 'dir');
+    linkDir('../.claude/skills', path.join(workspace, '.agents/skills'));
     const entry = path.join(workspace, '.claude/skills/shared-skill');
 
     const en = runCliJson(['enable', 'shared-skill', '--agents', 'claude', '--workspace', workspace], { library, home });
     assert.equal(en.status, 0);
     assert.equal(en.json.results[0].links['.agents/skills'].action, 'shared');
-    assert.equal(fs.lstatSync(entry).isSymbolicLink(), true);
+    assertManagedEntry(entry);
 
     const doc = runCliJson(['doctor', '--workspace', workspace], { library, home });
     assert.equal(doc.status, 0);

@@ -9,6 +9,9 @@ import {
   createLibrarySkill,
   createSkillDir,
   runCliJson,
+  IS_WINDOWS,
+  NO_SYMLINKS,
+  linkDir,
 } from './helpers.mjs';
 
 describe('orca-skill import command', () => {
@@ -47,7 +50,7 @@ describe('orca-skill import command', () => {
     const destSkillMd = path.join(library, 'skills', 'my-skill', 'SKILL.md');
     assert.match(fs.readFileSync(destSkillMd, 'utf8'), /description: v1/);
     const scriptMode = fs.statSync(path.join(library, 'skills', 'my-skill', 'scripts/run.sh')).mode & 0o111;
-    assert.ok(scriptMode !== 0, 'executable permission should be preserved');
+    if (!IS_WINDOWS) assert.ok(scriptMode !== 0, 'executable permission should be preserved');
 
     // Refuses existing name without --replace
     const src2 = createSkillDir(
@@ -137,7 +140,20 @@ describe('orca-skill import command', () => {
     assert.equal(badName.json.errors[0].code, 'INVALID_NAME');
   });
 
-  it('refuses symlinks that escape the source folder (live and dangling), while preserving internal symlinks', () => {
+  it('refuses folder links that escape the source folder, live and dangling', () => {
+    const outside = path.join(root, 'secrets');
+    fs.mkdirSync(outside);
+    for (const [name, target] of [['live-dir', outside], ['dangling-dir', path.join(root, 'does-not-exist')]]) {
+      const src = createSkillDir(srcRoot, name, '# Skill\n');
+      linkDir(target, path.join(src, 'leak'));
+      const res = runCliJson(['import', src], { library });
+      assert.equal(res.status, 4, name);
+      assert.equal(res.json.errors[0].code, 'SYMLINK_ESCAPE', name);
+      assert.equal(fs.existsSync(path.join(library, 'skills', name)), false);
+    }
+  });
+
+  it('refuses symlinks that escape the source folder (live and dangling), while preserving internal symlinks', { skip: NO_SYMLINKS }, () => {
     const outsideFile = path.join(root, 'secret.txt');
     fs.writeFileSync(outsideFile, 'top secret\n', 'utf8');
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { assertManagedEntry, linkDir, nodeOptions, requireOption } from './helpers.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -132,7 +133,7 @@ test('late record write failure restores both originals and old library', (t) =>
       if (dst.endsWith('.orca-skills.json')) throw Error('injected record failure');
       return rename(src, dst);
     };`);
-  env.NODE_OPTIONS = '--require="' + hook + '"';
+  env.NODE_OPTIONS = nodeOptions(requireOption(hook));
   const result = change('import-local', row);
   assert.equal(result.ok, false);
   assert.match(result.errors[0].message, /injected/);
@@ -151,7 +152,7 @@ test('a Claude-only global import stays private with cross-device trash and forc
       if (src === ${JSON.stringify(source)} && dst.includes('.trash')) throw Object.assign(Error('cross-device'), { code: 'EXDEV' });
       return rename(src, dst);
     };`);
-  env.NODE_OPTIONS = '--require="' + hook + '"';
+  env.NODE_OPTIONS = nodeOptions(requireOption(hook));
   env.ORCA_SKILL_LINK_MODE = 'mirror';
   const result = change('import-local', discover()[0]);
   assert.ok(result.ok, JSON.stringify(result.errors));
@@ -168,7 +169,7 @@ test('a Claude-only global import stays private with cross-device trash and forc
 function alias(home, relative, target) {
   const entry = path.join(home, relative);
   fs.mkdirSync(path.dirname(entry), { recursive: true });
-  fs.symlinkSync(target, entry, 'dir');
+  linkDir(target, entry);
   return entry;
 }
 
@@ -220,7 +221,7 @@ test('external symlink-only sources keep the external original and isolate works
   assert.deepEqual(skill.agents, ['codebuddy']);
   assert.deepEqual(skill.globalTargets.map((g) => g.id), ['claude']);
   assert.ok(fs.existsSync(path.join(dir, 'SKILL.md')));
-  assert.equal(fs.realpathSync(path.join(f.workspace, '.codebuddy/skills/pack')), fs.realpathSync(skill.path));
+  assertManagedEntry(path.join(f.workspace, '.codebuddy/skills/pack'), fs.realpathSync(skill.path));
 });
 
 test('a late failure restores each original relative symlink and the real skill folder', (t) => {
@@ -235,7 +236,7 @@ test('a late failure restores each original relative symlink and the real skill 
       if (dst.endsWith('.orca-skills.json')) throw Error('injected failure');
       return rename(src, dst);
     };`);
-  f.env.NODE_OPTIONS = '--require="' + hook + '"';
+  f.env.NODE_OPTIONS = nodeOptions(requireOption(hook));
   const result = f.change('import-local', row);
   assert.equal(result.ok, false);
   assert.match(result.errors[0].message, /injected failure/);
@@ -271,6 +272,6 @@ test('prefers the Orca installation manifest and falls back when no installation
       if (String(file).endsWith('current-manifest.json')) throw Error('not installed');
       return read(file, ...args);
     };`);
-  f.env.NODE_OPTIONS = '--require="' + hook + '"';
+  f.env.NODE_OPTIONS = nodeOptions(requireOption(hook));
   assert.deepEqual(f.discover().map((r) => r.blocked), [undefined, 'orca']);
 });

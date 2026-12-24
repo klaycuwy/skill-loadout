@@ -1857,7 +1857,7 @@ function isToolGeneratedEntry(name, isDirectory) {
 
 /**
  * Scan a library skill directory for mirror creation or verification.
- * Returns { libReal, dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mtimeMs, mode, dev, ino }>, symlinks: Map<relPosix, linkTarget> }.
+ * Returns { libReal, dirs: Map<relPosix, mode>, files: Map<relPosix, { absPath, size, mtimeMs, mode }>, symlinks: Map<relPosix, linkTarget> }.
  */
 function scanLibrarySkillTree(libSkillDir) {
   const libReal = fs.realpathSync(libSkillDir);
@@ -1929,8 +1929,6 @@ function scanLibrarySkillTree(libSkillDir) {
           size: lst.size,
           mtimeMs: lst.mtimeMs,
           mode: lst.mode & 0o777,
-          dev: lst.dev,
-          ino: lst.ino,
         });
       }
     }
@@ -2344,11 +2342,29 @@ function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
 }
 
 /**
- * Whether this very file (same inode, so the same bytes) is also part of a trashed copy of the
- * skill. Only used for hard-linked mirrors made by older versions, see inspectMirrorLink.
+ * Whether two paths are hard links to one file.
+ *
+ * Needs BigInt stats: NTFS file ids use all 64 bits (the high 16 are a reuse counter), and the
+ * default Number form rounds anything above 2^53, so different files can report the same `ino`.
+ * Callers still have to compare the contents before they give up one of the two: some file systems
+ * have wider ids than 64 bits or invent them.
  */
-function isFileKeptInTrash(libraryRoot, skillName, relPosix, lst) {
-  if (lst.ino === 0 || !(lst.nlink > 1)) return false;
+function isSameFile(a, b) {
+  try {
+    const x = fs.lstatSync(a, { bigint: true });
+    const y = fs.lstatSync(b, { bigint: true });
+    return x.ino !== 0n && x.ino === y.ino && x.dev === y.dev;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this very file, with these very bytes, is also part of a trashed copy of the skill. Only
+ * used for hard-linked mirrors made by older versions, see inspectMirrorLink.
+ */
+function isFileKeptInTrash(libraryRoot, skillName, relPosix, absPath, lst, sha256) {
+  if (!(lst.nlink > 1)) return false;
   const trashRoot = getTrashRoot(libraryRoot);
   let ids;
   try {
@@ -2361,8 +2377,8 @@ function isFileKeptInTrash(libraryRoot, skillName, relPosix, lst) {
   for (const id of ids) {
     if (!id.startsWith(prefix)) continue;
     try {
-      const st = fs.lstatSync(path.join(trashRoot, id, ...relPosix.split('/')));
-      if (st.dev === lst.dev && st.ino === lst.ino) return true;
+      const kept = path.join(trashRoot, id, ...relPosix.split('/'));
+      if (isSameFile(kept, absPath) && sha256File(kept) === sha256) return true;
     } catch {
       // not in this trashed copy
     }
@@ -2490,7 +2506,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
   // Walk mirror directory without following symlinks
   const mirrorDirs = new Set();
-  const mirrorFiles = new Map(); // relPosix -> { absPath, size, mtimeMs, dev, ino, sha256, statMatchesMarker }
+  const mirrorFiles = new Map(); // relPosix -> { absPath, size, mtimeMs, sha256, statMatchesMarker }
   const mirrorSymlinks = new Map(); // relPosix -> rawTarget
   let userModified = false;
   // Set when a file is fine to replace but the marker no longer describes it: rebuild the mirror,
@@ -2548,8 +2564,6 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
           absPath,
           size: lst.size,
           mtimeMs: lst.mtimeMs,
-          dev: lst.dev,
-          ino: lst.ino,
           sha256: null,
           statMatchesMarker: false,
         };
@@ -2560,11 +2574,22 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         }
 
         const libFile = libTree ? libTree.files.get(relPosix) : null;
-        // Mirrors made by older versions are hard links. While the inode is still the library's own,
-        // the content cannot differ from the library, so replacing the link by a copy loses nothing.
-        if (rec.hardlink === true && libFile != null && lst.ino !== 0 && libFile.dev === lst.dev && libFile.ino === lst.ino) {
-          hardlinked = true;
-          continue;
+        // Mirrors made by older versions are hard links. A file that is still the library's own loses
+        // nothing when a copy replaces it. The contents are compared as well, so that a wrong file id
+        // can never pass an edit off as the library's file; if they differ, the checks below decide.
+        // Copies (`hardlink: false`) skip all of this.
+        if (
+          rec.hardlink === true &&
+          libFile != null &&
+          lst.nlink > 1 &&
+          lst.size === libFile.size &&
+          isSameFile(absPath, libFile.absPath)
+        ) {
+          mEntry.sha256 = sha256File(absPath);
+          if (mEntry.sha256 === getLibSha(relPosix, libFile)) {
+            hardlinked = true;
+            continue;
+          }
         }
 
         // Cheap fast-path: skip hashing when size and mtime still match the marker and the file
@@ -2580,7 +2605,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
           continue;
         }
 
-        const mSha = sha256File(absPath);
+        const mSha = mEntry.sha256 ?? sha256File(absPath);
         mEntry.sha256 = mSha;
         if (lst.size === rec.size && mSha === rec.sha256) continue;
 
@@ -2591,7 +2616,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         // the mirror of another workspace, and migrating both would lose the last copy.
         const matchesCurrentLib =
           libFile != null && lst.size === libFile.size && mSha === getLibSha(relPosix, libFile);
-        if (matchesCurrentLib || (rec.hardlink === true && isFileKeptInTrash(libraryRoot, skillName, relPosix, lst))) {
+        if (matchesCurrentLib || (rec.hardlink === true && isFileKeptInTrash(libraryRoot, skillName, relPosix, absPath, lst, mSha))) {
           markerOutdated = true;
         } else {
           userModified = true;
