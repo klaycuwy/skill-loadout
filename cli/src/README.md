@@ -23,31 +23,33 @@ node scripts/bundle-cli.mjs --check  # verify both generated bundles are up to d
 ### Foundation
 1. `constants.mjs` — CLI version, filenames, limits, `AGENTS`, `TARGETS`, `GLOBAL_TARGETS`, `EXIT_CODES`, `installedAgents`, `globalTargetsFor`, reserved-name checks.
 2. `fs-utils.mjs` — ASCII sorting, home/workspace/library path resolution, Windows retry wrappers, canonical path cache, atomic writes, agent normalization.
-3. `frontmatter.mjs` — Zero-dependency tolerant `SKILL.md` YAML frontmatter parser.
+3. `lock.mjs` — The one cross-process lock per library: taking, waiting, breaking a stale one.
+4. `frontmatter.mjs` — Zero-dependency tolerant `SKILL.md` YAML frontmatter parser.
 
 ### Storage & Sync
-4. `library.mjs` — Library/trash paths, trash metadata sidecars, library skill scanning, `meta.json` read/write, tag validation, global-category helpers.
-5. `record.mjs` — Workspace `.orca-skills.json` (v1/v2) read/write and normalization.
-6. `registry.mjs` — Library `workspaces.json` registry read/prune/register, SHA-256 helpers, `getTargetByDir`.
-7. `mirror.mjs` — Safe recursive removal, hardlink/copy mirror creation, ownership marker read/write, atomic swap.
-8. `links.mjs` — Symlink & mirror link inspection, ownership checks, managed entry removal.
-9. `global-sync.mjs` — Global skill synchronization across user-level directories and workspace cleanup, `serializeLinkInfo`.
-10. `git-exclude.mjs` — `.git/info/exclude` managed block updates (worktree-aware).
+5. `library.mjs` — Library/trash paths, trash metadata sidecars, library skill scanning, `meta.json` read/write, tag validation, global-category helpers.
+6. `record.mjs` — Workspace `.orca-skills.json` (v1/v2) read/write and normalization.
+7. `registry.mjs` — Library `workspaces.json` registry read/prune/register, SHA-256 helpers, `getTargetByDir`.
+8. `mirror.mjs` — Safe recursive removal, mirror creation (always independent copies), ownership marker read/write, atomic swap.
+9. `modified.mjs` — Mirrors the user edited: the `--modified trash|keep` choice, moving a copy to the trash or handing it to the project.
+10. `links.mjs` — Symlink & mirror link inspection, ownership checks, managed entry removal.
+11. `global-sync.mjs` — Global skill synchronization across user-level directories and workspace cleanup, `serializeLinkInfo`.
+12. `git-exclude.mjs` — `.git/info/exclude` managed block updates (worktree-aware).
 
 ### Commands (`cli/src/commands/`)
-11. `commands/local.mjs` — Local skill discovery, ignore, adopt/import, and `clear-global`.
-12. `commands/list.mjs` — `list` command and `chooseExitCode`.
-13. `commands/enable.mjs` — `enable` and `disable` commands.
-14. `commands/import.mjs` — `import` command, `isPathInside`, safe source scanning with limits and symlink guard.
-15. `commands/install.mjs` — Two-step GitHub `install` (`install <url>` / `install --from <token>`), `parseGithubUrl`, `resyncReplacedSkill`.
-16. `commands/doctor.mjs` — `doctor` / `doctor --fix` health checks and repairs.
-17. `commands/global.mjs` — `global`, `global set`, and `global sync` commands.
-18. `commands/tags.mjs` — `tags` command.
-19. `commands/remove.mjs` — `remove` / `remove --dry-run` command (moves skill to trash and cleans links/records).
-20. `commands/trash.mjs` — `trash` (`list` / `restore` / `delete` / `empty`) commands.
-21. `commands/resync.mjs` — `resync` command (rebuilds mirror copies after external library sync).
+13. `commands/local.mjs` — Local skill discovery, ignore, adopt/import, and `clear-global`.
+14. `commands/list.mjs` — `list` command and `chooseExitCode`.
+15. `commands/enable.mjs` — `enable` and `disable` commands.
+16. `commands/import.mjs` — `import` command, `isPathInside`, safe source scanning with limits and symlink guard.
+17. `commands/install.mjs` — Two-step GitHub `install` (`install <url>` / `install --from <token>`), `parseGithubUrl`, `resyncReplacedSkill`.
+18. `commands/doctor.mjs` — `doctor` / `doctor --fix` health checks and repairs.
+19. `commands/global.mjs` — `global`, `global set`, `global sync`, and `global resolve` commands.
+20. `commands/tags.mjs` — `tags` command.
+21. `commands/remove.mjs` — `remove` / `remove --dry-run` command (moves skill to trash and cleans links/records).
+22. `commands/trash.mjs` — `trash` (`list` / `restore` / `delete` / `empty`) commands.
+23. `commands/resync.mjs` — `resync` command (rebuilds mirror copies after external library sync).
 
 ### Entrypoint
-22. `args.mjs` — CLI argument parsing (`parseArgs`).
-23. `output.mjs` — Usage text, human formatter, `--json` / `--frame` encoding (`encodeFramedOutput`), `runCliCaptured`, output emission.
-24. `main.mjs` — `runCli` dispatcher and `isMain` direct-execution entrypoint.
+24. `args.mjs` — CLI argument parsing (`parseArgs`).
+25. `output.mjs` — Usage text, human formatter, `--json` / `--frame` encoding (`encodeFramedOutput`), `runCliCaptured`, output emission.
+26. `main.mjs` — `runCli` dispatcher and `isMain` direct-execution entrypoint.

@@ -4,7 +4,7 @@
 
 # Skill Loadout（技能装配）
 
-**一套 skill 库，Claude Code、Codex、Antigravity、CodeBuddy 同时生效；在 Orca 里按工作区开关，互不影响。**
+**一套 skill 库，Claude Code、Codex、Antigravity、CodeBuddy 同时生效；在 Orca 里按工作区分别开关。**
 
 [English](README.md) · 简体中文
 
@@ -32,7 +32,8 @@ Antigravity 看 `.agent/skills`，CodeBuddy 看 `.codebuddy/skills`。手动维�
 又会让每个项目都加载所有 skill。
 
 Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里**按工作区挑选每个智能体能用哪些 skill**。
-在一个工作区里打开某个 skill，不会影响其他工作区，也不会改动你电脑上的全局配置。
+在一个工作区里打开或关闭某个 skill，不会改变其他工作区的开关，也不会改动你电脑上的全局配置。
+（开关是分开的，文件内容不一定：见[改 skill 文件会影响谁](#改-skill-文件会影响谁)。）
 
 ## 功能一览
 
@@ -46,7 +47,8 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 ### 按工作区开关 skill
 
 - 点一下叠层按钮，为这台机器上装了的所有智能体启用 skill
-- 没装的智能体会自动隐藏，点眼睛按钮可全部显示
+- 没装的智能体会自动隐藏，在 **⋯** 菜单里可全部显示
+- 分类上方的查找框按名称和说明过滤库里的 skill
 - 也可以只点某个智能体的图标，单独给它启用
 - 只影响当前聚焦的工作区
 - 支持远程 Linux 服务器和 Windows 本机工作区
@@ -78,7 +80,7 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 - 给 skill 打分类，按分类筛选；右键改名、拖动排序
 - 把整个分类设为**全局**：所有项目、所有智能体都能用
 - 同名冲突、失效链接直接在卡片上提示
-- **体检**按钮检查问题，能自动修的一键修复
+- **⋯** 菜单里的**体检**检查问题，能自动修的一键修复
 
 </td>
 <td width="50%"><img src="plugin/assets/store/screenshot-global.png" alt="分类管理与全局 skill"></td>
@@ -104,11 +106,25 @@ Windows 本机之间**双向同步** skill 库。
 | 工作区里的目录 | 对应智能体 | 方式 |
 |---|---|---|
 | `.claude/skills` | Claude Code | 指向库的软链接 |
-| `.agents/skills` | Codex、Antigravity | 镜像（硬链接/复制） |
-| `.agent/skills` | 仅 Antigravity | 镜像 |
+| `.agents/skills` | Codex、Antigravity | 镜像（独立副本） |
+| `.agent/skills` | 仅 Antigravity | 镜像（独立副本） |
 | `.codebuddy/skills` | CodeBuddy | 软链接 |
 
 Windows 本机工作区全部使用镜像模式，不需要管理员权限或开发者模式。库里的 skill 更新后，面板刷新时会自动同步所有工作区和全局目录里的副本；你手动改过的副本不会被覆盖。不是本工具创建的目录，它绝不会覆盖或删除。
+
+### 改 skill 文件会影响谁
+
+工作区之间**并不是完全隔离**的，取决于你改的是哪个目录：
+
+- **软链接目录**（Linux 上的 `.claude/skills`、`.codebuddy/skills`）：里面就是库本身。在这里改文件等于直接改库，
+  **所有启用了它的工作区都会变**。智能体自己改 skill 文件时也一样。
+- **镜像目录**（`.agents/skills`、`.agent/skills`，以及 Windows 上的全部目录）：是独立副本。在这里改只影响这一处，
+  不会改到库和其他工作区；这份副本从此不再随库更新，面板会提示。
+
+关闭或删除一个副本被改过的 skill 时，工具不会替你决定，而是让你选：**移到回收站并停用**（以后可以还原），或
+**保留为项目私有**（文件夹原样留下，不再由插件管理，智能体仍会读到它）。
+
+v1.2.1 及更早版本的镜像是硬链接，和库其实是同一个文件；下次刷新时会自动换成独立副本。
 
 ## 当前状态与已知限制
 
@@ -119,10 +135,11 @@ Skill Loadout 1.2 已经在日常使用，但还是早期版本。安装前请�
 - **已测试的环境**：远程 Linux 服务器、Linux 本机工作区、Windows 本机工作区。把 Windows 电脑当作*远程服务器*暂不支持。
 - **skills.sh 搜索用的是未公开的接口**（`skills` 命令行工具在用的那个）。如果 skills.sh 改了接口，搜索会失效；贴 GitHub 链接安装不受影响。
 - **只能从公开的 GitHub 仓库安装**。安装框不支持其他 git 托管平台；本地文件夹可以用「导入」或直接复制进库。
+- 仓库根目录本身就是 skill 时，它和下面的子 skill 会分别列出。安装根 skill 会带上整个文件夹（含子 skill 的文件，不含 `.git`）；子 skill 要单独使用，需要另外勾选安装。
 - 扫描一个仓库最多列出 200 个 skill。仓库特别大时，请贴那个 skill 所在文件夹的链接。
 - **还不能从来源自动更新**：从 GitHub 装的 skill 不会检查新版本，需要重新安装来更新。（你直接改库里的 skill，会同步到所有工作区。）
 - 面板不监听磁盘变化：打开面板、切换工作区、每次操作后以及点 ⟳ 时才刷新。
-- 智能体要在**新对话**里才能看到变化，已打开的对话通常需要重启。
+- 开关之后，**新对话一定生效，已打开的通常要重开**。CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话。
 
 欢迎在 [Issues](https://github.com/klaycuwy/skill-loadout/issues) 反馈问题或提出想适配的智能体。
 
@@ -142,11 +159,12 @@ orca plugin install klaycuwy.skill-loadout
 
 不用再装别的：插件自带 CLI，本机有 **Node.js 20+** 即可。
 
-### 2b. 远程 Linux 服务器工作区
+### 2b. Linux 工作区（本机或远程服务器）
 
-已在 Linux 服务器上测试；macOS 服务器尚未测试。
+插件通过终端调用 `~/.orca-skill-library/bin/orca-skill`，不会自动安装它。所以要在**工作区所在的那台机器**上装一次
+CLI（需要 Node.js 20+）：工作区在远程服务器上，就登录服务器执行；工作区就在这台 Linux 电脑上，就在本机执行。
 
-在服务器上装一次 CLI（需要 Node.js 20+）：
+已在 Linux 上测试；macOS 尚未测试。
 
 ```sh
 git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
@@ -161,7 +179,7 @@ bash ~/skill-loadout/scripts/install-server.sh
 cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 ```
 
-然后在面板里打开需要的 skill。**新建对话一定生效**；已经打开的对话大多需要重开。
+然后在面板里打开需要的 skill。**新对话一定生效，已打开的通常要重开**。
 
 完整的安装说明、插件设置和错误码对照：[docs/INSTALL.md](docs/INSTALL.md)。
 
@@ -174,6 +192,7 @@ orca-skill --workspace <路径> list                           # 库里的 skill
 orca-skill --workspace <路径> enable my-skill                # 四个智能体都启用
 orca-skill --workspace <路径> enable my-skill --agents claude,codex
 orca-skill --workspace <路径> disable my-skill
+orca-skill --workspace <路径> disable my-skill --modified trash  # 副本被改过时：trash 移到回收站，keep 保留为项目私有
 orca-skill install https://github.com/<owner>/<repo>          # 检测仓库里的 skill
 orca-skill tags my-skill "01 开发协作"                        # 设置分类
 orca-skill global set "01 开发协作" on                        # 把分类设为全局

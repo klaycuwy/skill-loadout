@@ -1,7 +1,7 @@
 # Skill Loadout
 
 在 Orca 侧边栏里按 Workspace 开关 skill：**Claude Code、Codex、Antigravity、CodeBuddy 共用一套 skill 库**，
-叠层按钮为当前 Workspace 所在机器上检测到的智能体启用 skill。眼睛按钮可切换并记住「显示所有智能体」偏好。单独启用的智能体始终在对应卡片上显示。未检测到智能体或使用旧版 CLI 时显示全部四个。界面语言跟随 Orca：Orca 为中文时显示中文，否则显示英文。
+叠层按钮为当前 Workspace 所在机器上检测到的智能体启用 skill。⋯ 菜单里的「显示所有智能体」可切换并记住偏好。单独启用的智能体始终在对应卡片上显示。未检测到智能体或使用旧版 CLI 时显示全部四个。界面语言跟随 Orca：Orca 为中文时显示中文，否则显示英文。
 
 Turn shared skills on or off per workspace for Claude Code, Codex, Antigravity and CodeBuddy at once.
 The panel follows Orca's language: Chinese when Orca is set to Chinese, English otherwise.
@@ -11,10 +11,12 @@ The panel follows Orca's language: Chinese when Orca is set to Chinese, English 
 - 点「查看」选择要导入的本地 skill，导入后保留原智能体和作用范围，原件进回收站
 - 从 ＋ 进入「导入本地 skill」可取消忽略，地球旁的断链按钮可撤销该 skill 导入的全局链接
 - 按 Workspace 开关 skill，也可以只给指定的智能体启用
+- 查找框按名称、显示名、说明过滤库里的 skill
 - 按分类管理 skill，整类设为"全局"后对所有项目生效
 - 面板右上角 ＋ 搜索 skills.sh 目录或从公开 GitHub 仓库检测并安装 skill（输入搜索词时会将关键词发送到 `skills.sh`）
-- 删除的 skill 进回收站，可以还原
-- 远程 Linux 服务器 Workspace 和 Windows 本机 Workspace 都支持
+- 删除的 skill 进回收站，可以还原；你改过的副本在关闭或删除前会先问你怎么处理
+- 远程 Linux 服务器、Linux 本机和 Windows 本机 Workspace 都支持
+- 开关后，新对话一定生效，已打开的通常要重开
 
 ## 已知限制 / Known limitations
 
@@ -23,10 +25,12 @@ The panel follows Orca's language: Chinese when Orca is set to Chinese, English 
 - skills.sh 搜索用的是未公开的接口，失效时仍可贴 GitHub 链接安装。The skills.sh search API is undocumented.
 - 只能从公开 GitHub 仓库安装，装好的 skill 暂不会自动检查新版本。GitHub installs only; no update-from-source yet.
 
+- Linux 上 `.claude/skills` 和 `.codebuddy/skills` 是指向库的软链接，在里面改文件等于改库，所有用到它的 Workspace 都会变；其余目录是独立副本。On Linux, editing files under `.claude/skills` or `.codebuddy/skills` edits the shared library.
+
 ## 安装后还要做什么
 
 - **Windows 本机 Workspace**：装好即可用（插件自带 CLI），需要本机有 Node.js 20+。
-- **远程服务器 Workspace**：先在服务器上安装 `orca-skill` 命令行工具（需要 Node.js 20+）：
+- **Linux Workspace（远程服务器或 Linux 本机）**：先在 Workspace 所在的机器上安装 `orca-skill` 命令行工具（需要 Node.js 20+）：
 
   ```sh
   git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
@@ -51,8 +55,8 @@ skill 库在 `~/.orca-skill-library/skills/`（Windows 为 `%USERPROFILE%\.orca-
 
 The worker runs on your desktop client and picks one of two execution paths:
 
-- **Remote Linux server workspace** (macOS servers untested): it starts your local `orca` command (never a shell), opens
-  a short-lived terminal in the workspace with `orca terminal create`, runs the server's
+- **Linux workspace, remote or on this computer** (macOS untested): it starts your local `orca` command (never a shell), opens
+  a short-lived terminal in the workspace with `orca terminal create`, runs that machine's
   `orca-skill` CLI ([protocol](https://github.com/klaycuwy/skill-loadout/blob/main/docs/cli-protocol.md)) with `--frame <nonce> --gzip`, reads the
   reply with `orca terminal read --cursor/--limit`, and closes the tab with
   `orca terminal close --terminal <handle> --tab`.
@@ -73,17 +77,20 @@ The worker runs on your desktop client and picks one of two execution paths:
 
 ## Requests
 
-The worker declares 19 panel requests (types in [`src/protocol.ts`](./src/protocol.ts)):
+The worker declares 23 panel requests (types in [`src/protocol.ts`](./src/protocol.ts)):
 
 `skills.target`, `skills.list`, `skills.enable {names, workspaceId?}`,
-`skills.disable {names, workspaceId?}`, `skills.setAgents {name, agents, workspaceId?}`,
-`skills.setGlobalCategory {category, global, workspaceId?}`, `skills.doctor {fix?, workspaceId?}`,
-`skills.setTags {name, tags, workspaceId?}`, `skills.remove {name, dryRun?, workspaceId?}`,
+`skills.disable {names, modified?, workspaceId?}`, `skills.setAgents {name, agents, modified?, workspaceId?}`,
+`skills.resolveGlobal {name, modified, workspaceId?}`, `skills.discover`, `skills.local`, `skills.resync`,
+`skills.setGlobalCategory {category, global, workspaceId?}`, `skills.doctor {fix?, modified?, workspaceId?}`,
+`skills.setTags {name, tags, workspaceId?}`, `skills.remove {name, dryRun?, modified?, workspaceId?}`,
 `skills.trashList {workspaceId?}`, `skills.trashRestore {id, replace?, workspaceId?}`,
 `skills.trashDelete {id, workspaceId?}`, `skills.trashEmpty {workspaceId?}`,
 `skills.installScan {url, workspaceId?}`,
 `skills.install {token, names, replace?, workspaceId?}`, `skills.search {query}`, `plugin.info`, `plugin.checkUpdate`, `plugin.update`.
 
+- `modified` is `"trash"` or `"keep"`: the user's choice for copies they edited. Without it the CLI changes nothing and
+  answers `MIRROR_MODIFIED` (or `REMOVE_BLOCKED` with a `modified` list), and the card asks.
 - `skills.search` runs directly in the plugin worker via `fetch` against `https://skills.sh/api/search` (overridable with `ORCA_SKILL_SKILLSSH_BASE` for tests) and never invokes the server CLI or a terminal. Third-party privacy note: typed non-URL queries in the **＋** box are sent to `skills.sh`.
 
 - Library-level requests (`setTags`, `setGlobalCategory`, `remove`, `doctor`, `installScan`,
@@ -129,6 +136,8 @@ orca plugin validate . --json
 orca plugin check . --json
 orca plugin test . --json   # includes a check that cli/orca-skill.mjs matches ../cli/orca-skill.mjs
 node ../scripts/bundle-cli.mjs   # after editing ../cli/src/
+node scripts/ui-check.mjs    # real Chrome: input methods, keyboard focus, no overflow at 250/320/480 px
+node scripts/e2e-windows.mjs # local Windows execution path, in temporary folders (runs on Linux too)
 node scripts/preview.mjs && node scripts/store-images.mjs   # regenerate assets/store/* (catalog cover, screenshots, icon)
 node scripts/e2e-local.mjs   # on the server: drives the real `orca` CLI against temp folders
 ```

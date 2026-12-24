@@ -420,6 +420,11 @@ button:focus-visible, input:focus-visible {
     width: 22px;
     height: 22px;
   }
+
+  /* The recycle bin count sits on the corner of this small button: keep the dots clear of it. */
+  .header-actions .icon-btn[data-action="toggle-more"] svg {
+    transform: translateY(4px);
+  }
 }
 
 .cat-chip {

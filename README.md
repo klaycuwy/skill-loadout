@@ -34,8 +34,9 @@ Codex, `.agent/skills` for Antigravity, `.codebuddy/skills` for CodeBuddy. Keepi
 tedious, and putting everything in the global folders means every project gets every skill.
 
 Skill Loadout keeps **one shared library** and lets you **pick, per workspace, which skills each agent sees**,
-from a panel in the Orca sidebar. Turning a skill on in one workspace never changes another workspace or your
-own machine's global setup.
+from a panel in the Orca sidebar. Switching a skill on or off in one workspace never changes the switches of another workspace or your
+own machine's global setup. (The switches are separate; the files are not always. See
+[Who sees an edit to a skill file](#who-sees-an-edit-to-a-skill-file).)
 
 ## Features
 
@@ -49,7 +50,8 @@ own machine's global setup.
 ### Toggle skills per workspace
 
 - One click turns a skill on for every agent installed on that machine
-- Uninstalled agents are hidden. The eye button shows them all.
+- Uninstalled agents are hidden. The **⋯** menu shows them all.
+- The box above the categories filters your library by name and description
 - Or tap a single agent logo to enable it only there
 - Only the focused workspace changes
 - Remote Linux servers and local Windows workspaces
@@ -81,7 +83,7 @@ own machine's global setup.
 - Tag skills with categories and filter by them
 - Make a whole category **global**: every project, every agent
 - Name conflicts and broken links show up right on the card
-- The **health check** finds problems and fixes what it can
+- The **health check** in the **⋯** menu finds problems and fixes what it can
 
 </td>
 <td width="50%"><img src="docs/images/en/screenshot-global.png" alt="Categories and global skills"></td>
@@ -107,13 +109,29 @@ Also included: a **recycle bin** (deleted or replaced skills can be restored wit
 | Folder in the workspace | Agent | Kind |
 |---|---|---|
 | `.claude/skills` | Claude Code | symlink to the library |
-| `.agents/skills` | Codex, Antigravity | mirror (hard links / copy) |
-| `.agent/skills` | Antigravity only | mirror |
+| `.agents/skills` | Codex, Antigravity | mirror (independent copy) |
+| `.agent/skills` | Antigravity only | mirror (independent copy) |
 | `.codebuddy/skills` | CodeBuddy | symlink |
 
 On a local Windows workspace every folder uses mirror mode, so no admin rights or Developer Mode are needed.
 When a skill in the library is updated, refreshing the panel automatically syncs its mirror copies across all registered workspaces and global directories; copies you edited manually are never overwritten.
 Skill Loadout never overwrites or deletes a folder it did not create.
+
+### Who sees an edit to a skill file
+
+Workspaces are **not fully isolated** from each other. It depends on the folder you edit in:
+
+- **Symlinked folders** (`.claude/skills` and `.codebuddy/skills` on Linux) are the library itself. Editing a file there
+  edits the library, so **every workspace that uses the skill changes**. The same goes for an agent that edits its own skill files.
+- **Mirrored folders** (`.agents/skills`, `.agent/skills`, and every folder on Windows) are independent copies. An edit
+  stays in that one place and reaches neither the library nor other workspaces. That copy no longer follows the library, and the panel says so.
+
+When you turn off or delete a skill whose copy you edited, nothing is decided for you. You choose: **move it to the
+recycle bin and turn it off** (it can be restored), or **keep it as the project's own** (the folder stays, Skill Loadout
+stops managing it, and agents still read it).
+
+Mirrors made by v1.2.1 and older are hard links, which are the same file as the library's. They are replaced with
+independent copies on the next refresh.
 
 ## Status and known limitations
 
@@ -124,10 +142,11 @@ Skill Loadout 1.2 is in daily use, but it is still an early release. Please read
 - **Tested setups:** remote Linux servers, local Linux workspaces and local Windows workspaces. A Windows machine used as a *remote server* is not supported.
 - **skills.sh search uses an undocumented API**, the one the `skills` CLI uses. If skills.sh changes it, search stops working; pasting a GitHub link keeps working.
 - **Installs come from public GitHub repositories only.** Other git hosts are not supported in the install box; local folders can be imported or copied into the library.
+- When a repository's root folder is itself a skill, it is listed next to the skills below it. Installing the root skill copies its whole folder (including the files of the skills below, without `.git`); to use one of those on its own, tick it as well.
 - A repository scan lists at most 200 skills. For a very large repository, paste the link of the skill's own folder.
 - **No update-from-source yet.** Skills installed from GitHub are not re-checked for newer versions; install again to update. (Edits you make to the library itself do reach every workspace.)
 - The panel does not watch the disk. It refreshes when opened, when the workspace changes, after each action and on ⟳.
-- Agents see changes in **new** conversations; open ones usually need a restart.
+- After a switch, **new conversations always pick up the change; open ones usually need to be reopened**. CodeBuddy is the exception: name a newly enabled skill in the conversation, or start a new one.
 
 Bug reports and agent requests are welcome in [Issues](https://github.com/klaycuwy/skill-loadout/issues).
 
@@ -147,11 +166,13 @@ Approve the permissions it asks for, then open **Skill Loadout** from the right 
 
 Nothing else to install: the plugin ships its own CLI. You only need **Node.js 20+** on the machine.
 
-### 2b. Remote Linux server workspace
+### 2b. Linux workspace (this computer or a remote server)
 
-Tested on Linux servers. macOS servers have not been tested yet.
+The plugin runs `~/.orca-skill-library/bin/orca-skill` through a terminal and does not install it for you. Install the CLI
+once **on the machine that holds the workspace** (Node.js 20+ required): log in to the server for a remote workspace, or
+run this on your own Linux computer for a local one.
 
-Install the CLI on the server once (Node.js 20+ required):
+Tested on Linux. macOS has not been tested yet.
 
 ```sh
 git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
@@ -166,8 +187,8 @@ Use the **＋** button in the panel to search skills.sh or install from a GitHub
 cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 ```
 
-Then switch skills on in the panel. **New conversations pick up the change**; already open ones usually need
-to be restarted.
+Then switch skills on in the panel. **New conversations always pick up the change; open ones usually need to be
+reopened.**
 
 Full guide, settings and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md) (Chinese).
 
@@ -180,6 +201,7 @@ orca-skill --workspace <path> list                           # library + on/off 
 orca-skill --workspace <path> enable my-skill                # all four agents
 orca-skill --workspace <path> enable my-skill --agents claude,codex
 orca-skill --workspace <path> disable my-skill
+orca-skill --workspace <path> disable my-skill --modified trash  # you edited its copy: trash it, or "keep" it for the project
 orca-skill install https://github.com/<owner>/<repo>          # scan a repo for skills
 orca-skill tags my-skill "01 Dev"                            # set categories
 orca-skill global set "01 Dev" on                            # make a category global

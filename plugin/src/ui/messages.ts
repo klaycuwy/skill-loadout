@@ -27,7 +27,7 @@ export const DEFAULT_AGENTS: readonly AgentDef[] = [
 export const COUPLED_CODEX_ANTIGRAVITY_HINT = (): string =>
   L('Codex 和 Antigravity 共用一个目录，所以会一起开关。', 'Codex and Antigravity share one folder, so they turn on and off together.')
 
-export const FOOTER_HINT = (): string => 
+export const FOOTER_HINT = (): string =>
   L(
     '新对话一定生效，已打开的通常要重开。',
     'New conversations always pick up changes; open ones usually need to be reopened.'

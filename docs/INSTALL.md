@@ -2,16 +2,18 @@
 
 Skill Loadout 分两部分：
 
-- **CLI `orca-skill`**（v1.2.1，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux 服务器需要在服务器上安装，macOS 服务器尚未测试；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
-- **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区通过本地 `orca` 命令执行服务器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行插件自带的 `orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用硬链接/复制镜像模式，无需管理员权限或开发者模式）。
+- **CLI `orca-skill`**（v1.2.1，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux 工作区需要在工作区所在的机器上安装，远程服务器和 Linux 本机都一样，macOS 尚未测试；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
+- **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区和 Linux 本机工作区通过本地 `orca` 命令开一个临时终端，执行工作区所在机器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行插件自带的 `orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用镜像模式，即独立副本，无需管理员权限或开发者模式）。
 
 按下面顺序做一遍即可。示例中的 `/服务器上的/工作区/路径`、`user@your-server` 和 `alice` 都是占位符。CLI 示例使用安装脚本的默认完整路径 `~/.orca-skill-library/bin/orca-skill`（脚本不会自动把它加入 `PATH`）；如果想直接输入 `orca-skill`，请自行把 `~/.orca-skill-library/bin` 加入 `PATH`（Windows 本机把 `%USERPROFILE%\.orca-skill-library\bin` 加入 `PATH`），或继续使用下面的完整路径。
 
 ---
 
-## 一、服务器端：安装 `orca-skill`
+## 一、Linux（服务器或本机）：安装 `orca-skill`
 
-1. 登录服务器，在服务器终端里拿到仓库（第一次 clone，之后只 pull）：
+> 要装在**工作区所在的那台机器**上。工作区在远程服务器上，就登录服务器执行下面的步骤；工作区就在这台 Linux 电脑上，就在本机终端执行同样的步骤（插件不会自动安装它，缺少时面板提示 `server_cli_not_installed`）。Windows 本机工作区跳过这一节。
+
+1. 登录服务器（Linux 本机则直接打开终端），拿到仓库（第一次 clone，之后只 pull）：
 
    ```sh
    git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
@@ -99,7 +101,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 3. 更新：由 Orca 自动完成（默认开启"自动更新插件"），面板底部只显示当前版本号，不再显示"检查更新"按钮。
 
-插件已经自带 CLI，**Windows 本机工作区装好即可用**；**远程服务器工作区**还需要先按第一节在服务器上安装 `orca-skill`。
+插件已经自带 CLI，**Windows 本机工作区装好即可用**；**远程服务器工作区和 Linux 本机工作区**还需要先按第一节在对应机器上安装 `orca-skill`。
 
 ### 方式 B：从仓库以开发插件方式加载（参与开发时用）
 
@@ -142,7 +144,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 标记的项目）：
 
-- **开箱即用**：插件优先使用自己自带的 `cli\orca-skill.mjs`（其次是 `%USERPROFILE%\.orca-skill-library\bin\orca-skill.mjs`、本机仓库里的 `cli\orca-skill.mjs`），在 Windows 本机使用独立的技能库 `%USERPROFILE%\.orca-skill-library\skills\`，所有目标目录均采用安全的硬链接/复制镜像模式，无需管理员权限。需要本机安装 Node.js 20+。插件不会从当前工作目录向上查找插件仓库（避免被工作区里的伪造仓库欺骗）；插件自带的 CLI 缺失时（插件文件损坏），重新安装插件，或在插件设置 **Plugin repo path** 填写本机仓库目录。
+- **开箱即用**：插件优先使用自己自带的 `cli\orca-skill.mjs`（其次是 `%USERPROFILE%\.orca-skill-library\bin\orca-skill.mjs`、本机仓库里的 `cli\orca-skill.mjs`），在 Windows 本机使用独立的技能库 `%USERPROFILE%\.orca-skill-library\skills\`，所有目标目录均采用镜像模式（独立副本），无需管理员权限。需要本机安装 Node.js 20+。插件不会从当前工作目录向上查找插件仓库（避免被工作区里的伪造仓库欺骗）；插件自带的 CLI 缺失时（插件文件损坏），重新安装插件，或在插件设置 **Plugin repo path** 填写本机仓库目录。
 - **可选：安装本机 `orca-skill` 命令**（方便在 PowerShell 直接手动调用）：
 
   ```powershell
@@ -190,10 +192,11 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
 
 - **Skill 回收站（本机 Windows 与服务器两端通用）**：
   - 在 Skill Loadout 面板删除（或覆盖安装替换）任意 skill 时，文件不会立即永久销毁，而是连同原分类/元数据移入 `~/.orca-skill-library/.trash/`（元数据侧车在 `.trash/.meta/<id>.json`）。
-  - 点击面板右上角的 **回收站图标**（有已删除项时会显示数量角标）即可展开回收站抽屉，支持 **一键还原**（同名冲突时可确认覆盖还原）、**永久删除单个** 或 **清空回收站**。
+  - 点击面板右上角 **⋯** 菜单里的 **回收站**（有已删除项时 ⋯ 按钮上会显示数量角标）即可展开回收站抽屉，支持 **一键还原**（同名冲突时可确认覆盖还原）、**永久删除单个** 或 **清空回收站**。
   - 也可在终端通过 CLI 操作：服务器终端用 `~/.orca-skill-library/bin/orca-skill` 运行 `trash list`、`trash restore [--replace] <id>`、`trash delete <id>`、`trash empty`；Windows 本机已安装 CLI 时用 `%USERPROFILE%\.orca-skill-library\bin\orca-skill.cmd trash ...`。
-  - 删除（`remove`）会先对所有已登记工作区和全局目录做只读预检，任一处被阻挡（如镜像被手动修改）就返回 `REMOVE_BLOCKED` 且全部不做修改；`meta.json` 不可读或格式错误时 `remove` 和 `trash restore` 也会在动任何东西之前失败。
+  - 删除（`remove`）会先对所有已登记工作区和全局目录做只读预检，任一处被阻挡（如镜像被手动修改）就返回 `REMOVE_BLOCKED` 且全部不做修改；被改过的副本会列出来，在面板里选择处理方式，或在命令里加 `--modified trash|keep` 后即可删除；`meta.json` 不可读或格式错误时 `remove` 和 `trash restore` 也会在动任何东西之前失败。
   - 镜像校验会忽略 `__pycache__/`、`*.pyc`、`*.pyo`、`.DS_Store`、`Thumbs.db`、`desktop.ini`，这些不会被复制进镜像，也不算“用户修改”。
+  - `.git`（目录或文件）不会随 skill 装进库和镜像，也不计入文件数和体积。
 
 ---
 
@@ -201,11 +204,12 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
 
 1. 在 Orca 里打开工作区。**当前聚焦的工作区就是开关与库级操作的作用范围**（本机工作区显示「本机」，远程工作区显示「服务器 my-server」）。
 2. 打开右侧的 **Skill Loadout** 面板，确认顶部显示的是这个工作区。面板打开时会自动读取列表，之后可以点 **刷新**。
-3. 面板以「**全局 · 所有项目**」「**本 Workspace · 已启用**」「**本 Workspace · 未启用**」分区展示 skill，顶部有分类筛选区（「全部」和带颜色的分类标签）：
+3. 面板以「**全局 · 所有项目**」「**本 Workspace · 已启用**」「**本 Workspace · 未启用**」分区展示 skill，顶部有查找框（按名称、显示名、说明过滤库里的 skill）和分类筛选区（「全部」和带颜色的分类标签）：
    - 每张 skill 卡片右侧有 Agent logo 按钮（Claude、Antigravity、CodeBuddy、Codex）和一个「全部」按钮：点某个 logo 单独开/关该 Agent，点「全部」一次开/关所有 Agent。Codex 与 Antigravity 共用 `.agents/skills`，开启 Codex 会自动带上 Antigravity，取消 Antigravity 也会同时取消 Codex。已启用的 skill 会排在「已启用」分区。
    - 顶部分类区可点分类筛选；分类标签上的地球图标可设为/取消全局分类（会弹确认）；右键分类可重命名，拖动分类可排序。
    - 卡片上的分类标签可点开分类选择器，把 skill 移动到/添加到其它分类或新建分类；铅笔按钮修改分类与一句话介绍；垃圾桶按钮删除该 skill（移入回收站）。
-   - 右上角 ＋ 从 GitHub 安装 skill，垃圾桶图标打开回收站，听诊器图标 **体检** 可检查失效链接、同名冲突等问题，能自动修的会出现 **修复** 按钮。
+   - 右上角 ＋ 从 GitHub 安装 skill，⟳ 刷新；**⋯** 菜单里有 **回收站**、**体检**（检查失效链接、同名冲突等问题，能自动修的会出现 **修复** 按钮）和 **显示所有智能体**。
+   - 副本被你改过的 skill，关闭或删除时会让你选：**移到回收站并停用**，或 **保留为项目私有**。没选之前什么都不会改。
    - 只有发现缺失链接、同名冲突、失效链接、残留链接等异常时，卡片上才显示问题摘要；正常状态不再显示「已同步到 3 个目录」之类的文字。
    - 库级操作（分类、删除、安装、体检、回收站等）会带上当前列表的 `workspaceId`；若执行前焦点已切到其它工作区，操作会被拒绝并提示 `WORKSPACE_CHANGED`，刷新后再操作即可。
    不方便用面板时，也可以在服务器终端用下面的命令开关（效果完全相同）：
@@ -215,9 +219,18 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
    ~/.orca-skill-library/bin/orca-skill --workspace "/服务器上的/工作区/路径" disable my-skill
    ```
 
-   链接方式：工作区的 `.claude/skills/`（Claude Code）和 `.codebuddy/skills/`（CodeBuddy）使用指向库的**软链接**；`.agents/skills/`（Codex、Antigravity；Windows 本机工作区所有目录都用镜像）和 `.agent/skills/`（仅 Antigravity）使用**硬链接/复制镜像**（真实目录 + `.orca-skill-managed.json` 标记），因为 Antigravity 不跟随软链接。如果两个目标目录其实是同一个物理目录（例如 `.agents/skills` 是指向 `.claude/skills` 的软链接），只通过非软链接的主目录管理，另一个目录在结果中标记为 `shared`。
-4. **新建对话一定生效**；已经打开的对话大多需要重开（CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话）。
-5. 每个工作区单独记录在它自己的 `.orca-skills.json` 里，工作区之间、项目之间、你的本地电脑互不影响。
+   链接方式：工作区的 `.claude/skills/`（Claude Code）和 `.codebuddy/skills/`（CodeBuddy）使用指向库的**软链接**；`.agents/skills/`（Codex、Antigravity；Windows 本机工作区所有目录都用镜像）和 `.agent/skills/`（仅 Antigravity）使用**镜像**（真实目录里的独立副本 + `.orca-skill-managed.json` 标记），因为 Antigravity 不跟随软链接。如果两个目标目录其实是同一个物理目录（例如 `.agents/skills` 是指向 `.claude/skills` 的软链接），只通过非软链接的主目录管理，另一个目录在结果中标记为 `shared`。
+   **改 skill 文件会影响谁**：
+
+   | 在哪里改 | 影响 |
+   |---|---|
+   | 库 `~/.orca-skill-library/skills/` | 所有启用它的工作区（镜像在面板刷新时同步） |
+   | 软链接目录：Linux 上的 `.claude/skills`、`.codebuddy/skills`（含全局目录） | **等于直接改库**，所有启用它的工作区都会变；智能体自己改 skill 文件时也一样 |
+   | 镜像目录：`.agents/skills`、`.agent/skills`，以及 Windows 上的全部目录 | 只影响这一份；它从此不再随库更新，面板会提示“副本被你改过” |
+
+   v1.2.1 及更早版本的镜像是硬链接，和库是同一个文件，原地编辑会串改库和其他工作区；升级后第一次刷新会自动换成独立副本。
+4. **新对话一定生效，已打开的通常要重开**（CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话）。
+5. 每个工作区单独记录在它自己的 `.orca-skills.json` 里，一个工作区的开关不会改变其他工作区或你本地电脑的开关。文件内容则不是完全隔离的，见上面第 3 条的表格。
 
 ---
 
@@ -244,7 +257,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 |---|---|
 | `no_focused_workspace` / 未选中 Workspace | Orca 当前没有聚焦的工作区；先打开一个工作区，再刷新。 |
 | `workspace_path_unknown` / 找不到 Workspace 的文件夹 | 服务器没有返回该工作区的文件夹路径；稍等几秒刷新，或确认工作区仍在服务器上存在。 |
-| `server_cli_not_installed` / 服务器未安装同步工具 | 服务器上找不到 `orca-skill` 或 `node`；回到第一节重装，并在服务器上确认 `~/.orca-skill-library/bin/orca-skill --help` 能输出帮助。 |
+| `server_cli_not_installed` / 服务器未安装同步工具 | 工作区所在的机器（服务器或 Linux 本机）上找不到 `orca-skill` 或 `node`；回到第一节安装，并在那台机器上确认 `~/.orca-skill-library/bin/orca-skill --help` 能输出帮助。 |
 | `local_cli_not_installed` / 本机未找到 orca-skill 脚本 | 插件自带的 `cli/orca-skill.mjs` 不见了（插件文件损坏）；在 Orca 里重新安装插件，或在插件设置 `Plugin repo path` 中填写本机仓库路径。 |
 | `node_not_found` / 本机未找到 Node.js | 本机未找到 Node.js 20+；请安装 Node.js 并重启 Orca。 |
 | `local_command_failed` / 本机同步工具执行失败 | 本机 `orca-skill` 子进程失败或输出不是有效 JSON；展开详细信息查看日志。 |
@@ -257,7 +270,10 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 | `output_truncated` / 输出被截断 | 远端终端只保留约 2000 行（256 KB，通常是 skill 太多）；减少一次要看的数量，或直接在服务器上用 `~/.orca-skill-library/bin/orca-skill list` 查。 |
 | `WORKSPACE_CHANGED` / Workspace 已切换 | 面板列表加载后焦点切到了另一个工作区；本次操作已取消且未改动任何内容，刷新后再点一次。 |
 | `LINK_CONFLICT`（默认标题「操作失败」或冲突提示） | 工作区或全局目录里已有同名真实文件夹或别的软链接；手动改名或移走后重试，插件不会覆盖或删除它们。 |
-| `REMOVE_BLOCKED` / 无法删除 Skill | 预检发现工作区或全局目录被阻挡（如镜像被手动修改、记录文件损坏）；技能库和所有位置都未改动，先处理提示里的冲突路径。 |
+| `REMOVE_BLOCKED` / 无法删除 Skill | 预检发现工作区或全局目录被阻挡（如镜像被手动修改、记录文件损坏）；技能库和所有位置都未改动，先处理提示里的冲突路径。如果只是副本被改过，面板会直接让你选择处理方式（命令行加 `--modified trash` 或 `--modified keep`）。 |
+| `MIRROR_MODIFIED` / 副本被你改过，没有动它 | 要关闭的目录里有你改过的副本。在卡片上选「移到回收站并停用」或「保留为项目私有」；命令行用 `disable <名字> --modified trash`（或 `keep`），全局目录里的副本用 `global resolve <名字> --modified trash`（或 `keep`）。 |
+| `LOCK_TIMEOUT` / 技能库正被另一个操作占用 | 另一个窗口、命令或同步脚本正在修改同一个库，等了 10 秒仍未结束，本次什么都没改；稍后重试。异常退出留下的锁会自动清除，不需要手动删文件。 |
+| `TRASH_NO_SKILL_MD` / 不能还原到技能库 | 这份改过的副本里没有 `SKILL.md`。文件仍在 `~/.orca-skill-library/.trash/<id>/`，请手动取回。 |
 | `TRASH_NOT_FOUND` / 回收站中已找不到该记录 | 该条目可能已被还原或永久删除；刷新回收站列表。 |
 | `SKILL_EXISTS` / 库中已存在同名 Skill | 还原时目标名称已在库中存在；选择「覆盖还原」或先处理库中的同名 Skill。 |
 | `SKILL_IS_GLOBAL` / 该 Skill 属于全局分类 | 全局分类里的 Skill 自动安装到所有项目和所有 Agent，不能在单个工作区里单独开关。 |
@@ -268,7 +284,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 | `bad_frame` / `terminal_exited` / `remote_command_failed` / `command_too_long` / 操作失败 | 远端回包无法解析、终端提前退出、命令无回包或一次传入的 skill 名称过多；重试或减少一次操作的数量。 |
 | `UNKNOWN_COMMAND` / 服务器上的同步工具版本太旧 | 服务器上的 `orca-skill` 不支持该操作；按第一节更新服务器端 CLI。 |
 | `INVALID_URL` / 链接无法识别 | 粘贴公开 GitHub 仓库链接或其中文件夹链接（`…/tree/<ref>/<path>`）；解码后路径段含 `/`、`\` 或 `..` 的链接会被拒绝。 |
-| `REPO_NOT_FOUND` / 找不到这个仓库、`REF_NOT_FOUND` / 找不到这个分支或版本、`PATH_NOT_FOUND` / 找不到这个文件夹 | 仓库不存在/私有、分支或提交不存在、链接路径不存在或解析到下载内容之外。检查链接后重试（提交号需完整 40 位）。 |
+| `REPO_NOT_FOUND` / 找不到这个仓库、`REF_NOT_FOUND` / 找不到这个分支或版本、`PATH_NOT_FOUND` / 找不到这个文件夹 | 仓库不存在/私有、分支或提交不存在、链接路径不存在或解析到下载内容之外。检查链接后重试（提交号需完整 40 位；名字带 `/` 的分支如 `tree/feature/x` 可以直接粘贴）。 |
 | `DOWNLOAD_FAILED` / 下载失败、`DOWNLOAD_EXPIRED` / 下载已过期、`GIT_NOT_FOUND`（服务器端安装）/ 未安装 git | 服务器无法访问 GitHub / git 失败；下载结果只保留一小时，重新检测链接；服务器需安装 git。 |
 | `plugin_repo_not_found` / 未找到插件仓库目录 | 在插件设置 `Plugin repo path` 指向本机 `skill-loadout` 仓库目录（插件不会从当前工作目录向上查找）。 |
 | `plugin_repo_mismatch` / 插件仓库地址不匹配 | 该仓库的 `origin` 远程不是 `skill-loadout`（或旧名 `orca-skill-sync`）；修正 `origin` 或设置正确的 `Plugin repo path`。 |
