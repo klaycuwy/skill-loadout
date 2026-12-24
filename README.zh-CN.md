@@ -132,8 +132,8 @@ Skill Loadout 1.3 已经在日常使用，但还是早期版本。安装前请�
 
 - **只适配了四个智能体**：Claude Code、Codex、Antigravity、CodeBuddy。Orca 能运行的其他智能体（Cursor、Gemini CLI、GitHub Copilot、OpenCode、Grok、Kiro、Qoder 等）**还没有适配**，不会写入它们的 skill 目录。
 - **没有在 macOS 上测试过**，无论是作为远程服务器还是本机工作区。
-- **1.3 没有人工实测的情况**：在 Windows 的 Orca 里打开远程 Linux 服务器上的项目；在 Windows 上用中文输入法打字（输入框的浏览器自动化测试已通过）。
-- **已测试的环境**：远程 Linux 服务器、Linux 本机工作区、Windows 本机工作区。把 Windows 电脑当作*远程服务器*暂不支持。
+- **1.3 没有人工实测的情况**：远程服务器上的项目（从任何电脑连接）；在 Windows 上用中文输入法打字（输入框的浏览器自动化测试已通过）。
+- **已测试的环境**：Linux 本机工作区、Windows 本机工作区。远程 Linux 服务器在之前的版本测过，1.3 没有重新实测。把 Windows 电脑当作*远程服务器*暂不支持。
 - **skills.sh 搜索用的是未公开的接口**（`skills` 命令行工具在用的那个）。如果 skills.sh 改了接口，搜索会失效；贴 GitHub 链接安装不受影响。
 - **只能从公开的 GitHub 仓库安装**。安装框不支持其他 git 托管平台；本地文件夹可以用「导入」或直接复制进库。
 - 仓库根目录本身就是 skill 时，它和下面的子 skill 会分别列出。安装根 skill 会带上整个文件夹（含子 skill 的文件，不含 `.git`）；子 skill 要单独使用，需要另外勾选安装。

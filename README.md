@@ -139,8 +139,8 @@ Skill Loadout 1.3 is in daily use, but it is still an early release. Please read
 
 - **Four agents only.** It manages skills for Claude Code, Codex, Antigravity and CodeBuddy. Other agents Orca can run (Cursor, Gemini CLI, GitHub Copilot, OpenCode, Grok, Kiro, Qoder and others) are **not adapted yet**: their skill folders are not written.
 - **macOS has not been tested**, neither as a remote server nor as a local workspace.
-- **Not tested by hand in 1.3:** Orca on Windows with a project on a remote Linux server, and typing with a Chinese input method on Windows (automated browser checks of the input boxes pass).
-- **Tested setups:** remote Linux servers, local Linux workspaces and local Windows workspaces. A Windows machine used as a *remote server* is not supported.
+- **Not tested by hand in 1.3:** projects on a remote server, connected from any computer, and typing with a Chinese input method on Windows (automated browser checks of the input boxes pass).
+- **Tested setups:** local Linux workspaces and local Windows workspaces. Remote Linux servers were tested with earlier versions, not again with 1.3. A Windows machine used as a *remote server* is not supported.
 - **skills.sh search uses an undocumented API**, the one the `skills` CLI uses. If skills.sh changes it, search stops working; pasting a GitHub link keeps working.
 - **Installs come from public GitHub repositories only.** Other git hosts are not supported in the install box; local folders can be imported or copied into the library.
 - When a repository's root folder is itself a skill, it is listed next to the skills below it. Installing the root skill copies its whole folder (including the files of the skills below, without `.git`); to use one of those on its own, tick it as well.
