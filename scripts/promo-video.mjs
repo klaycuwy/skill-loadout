@@ -1,15 +1,16 @@
-// v1.2: the install scene shows the skills.sh search (preview-search) instead of the GitHub scan.
 // Builds the ~30 s promo video of Skill Loadout, in English and Chinese:
 //
-//   node plugin/scripts/preview.mjs && node plugin/scripts/preview.mjs --theme light
-//   node plugin/scripts/preview.mjs --lang en && node plugin/scripts/preview.mjs --lang en --theme light
 //   node scripts/promo-video.mjs [--lang en|zh-CN] [--fps 30]
 //   node scripts/promo-video.mjs --remux     # only rebuild the soundtrack of the existing videos
 //
 // Writes docs/media/promo.<lang>.mp4 (1920×1080, H.264). The video is an HTML stage whose every
 // element is placed by a pure function of time, `renderAt(t)`, so each frame is deterministic.
 // Headless Chrome (CHROME_BIN overrides) is driven over the DevTools protocol: set t, capture a
-// PNG, pipe it to ffmpeg. The panel pictures are the real panel previews from plugin/.preview.
+// PNG, pipe it to ffmpeg. The panel pictures are the real panel, filmed by scripts/promo-panel.mjs.
+//
+// The README shows the video about 830 px wide and mostly muted, so nothing on the stage is smaller than
+// 26 px and every step is told by text. The first frame is a finished picture: players use it as the cover.
+// GitHub accepts attachments up to 10 MB on free accounts; the script fails above that.
 
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -17,15 +18,15 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { writeSoundtrack } from './promo-audio.mjs'
+import { filmPanel, openChrome, PANEL_SCALE, PANEL_WIDTH } from './promo-panel.mjs'
 import { castCss, castHtml, castScript, castSoundEvents } from './promo-cast.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
-const PREVIEW = path.join(ROOT, 'plugin', '.preview')
 const AGENTS_DIR = path.join(ROOT, 'plugin', 'assets', 'agents')
 const OUT_DIR = path.join(ROOT, 'docs', 'media')
-const CHROME_BIN = process.env.CHROME_BIN || '/usr/bin/google-chrome'
 const W = 1920
 const H = 1080
+const MAX_BYTES = 10_000_000
 
 const arg = (flag, fallback) => {
   const i = process.argv.indexOf(flag)
@@ -36,12 +37,6 @@ const LANGS = process.argv.includes('--lang') ? [arg('--lang', 'en')] : ['en', '
 
 const url = (file) => pathToFileURL(file).href
 const logo = (id) => url(path.join(AGENTS_DIR, fs.existsSync(path.join(AGENTS_DIR, `${id}.png`)) ? `${id}.png` : `${id}.svg`))
-const shot = (lang, name) => {
-  const file = path.join(lang === 'en' ? path.join(PREVIEW, 'en') : PREVIEW, `${name}.png`)
-  if (!fs.existsSync(file)) throw new Error(`${file} is missing: run plugin/scripts/preview.mjs first (see the top of this file)`)
-  return url(file)
-}
-
 // ---- Wording -------------------------------------------------------------------------------
 const TEXT = {
   en: {
@@ -53,13 +48,15 @@ const TEXT = {
     solutionSub: 'and links it into each workspace for the agents you pick',
     library: 'Shared skill library',
     toggleTitle: 'Toggle skills<br>per workspace',
-    togglePoints: ['Tap a logo: one agent', 'Tap the stack: all four', 'Only this workspace changes'],
-    installTitle: 'Search skills.sh,<br>install in one click',
-    installPoints: ['Results sorted by installs', 'Or paste any GitHub link', 'Same name? It asks first'],
-    globalTitle: 'Categories,<br>global in one click',
-    globalPoints: ['A global category: every project, every agent', 'Problems flagged right on the card'],
-    whereTitle: 'Works where you work',
-    wherePoints: ['Remote Linux servers', 'Local Windows workspaces', 'Dark & light · English & 中文'],
+    togglePoints: ['Tap a logo: one agent', 'Tap the stack: all four'],
+    filterTitle: 'Find it<br>as you type',
+    filterPoints: ['New search box over your library'],
+    installTitle: 'Search skills.sh,<br>install in a click',
+    installPoints: ['Or paste any GitHub link'],
+    globalTitle: 'One category,<br>every project',
+    globalPoints: ['Tap the globe to make it global'],
+    editedTitle: 'Edited a copy?<br>You decide',
+    editedPoints: ['Recycle bin, or keep it', 'Your edits are never dropped silently'],
     outroTitle: 'Get Skill Loadout',
     outroCmd: 'orca plugin install klaycuwy.skill-loadout',
     outroSub: 'or search "Skill Loadout" in Orca → Settings → Plugins',
@@ -74,13 +71,15 @@ const TEXT = {
     solutionSub: '按工作区，为你选中的智能体建立链接',
     library: '共享 skill 库',
     toggleTitle: '按工作区<br>开关 skill',
-    togglePoints: ['点图标：单个智能体', '点叠层按钮：四个一起', '只影响当前工作区'],
+    togglePoints: ['点图标：单个智能体', '点叠层按钮：四个一起'],
+    filterTitle: '边打字<br>边找 skill',
+    filterPoints: ['新增查找框，直接搜库里的 skill'],
     installTitle: '搜索 skills.sh<br>一键安装',
-    installPoints: ['结果按安装量排好序', '也能直接贴 GitHub 链接', '同名会先问，旧版本进回收站'],
-    globalTitle: '按分类管理<br>整类设为全局',
-    globalPoints: ['全局分类：所有项目、所有智能体', '冲突和失效链接直接在卡片上提示'],
-    whereTitle: '在哪都能用',
-    wherePoints: ['远程 Linux 服务器', 'Windows 本机工作区', '深色、浅色 · 中文、English'],
+    installPoints: ['也能直接贴 GitHub 链接'],
+    globalTitle: '整类设为全局<br>所有项目都能用',
+    globalPoints: ['点一下分类上的地球图标'],
+    editedTitle: '改过的副本<br>去留由你定',
+    editedPoints: ['移到回收站，或保留为项目私有', '不会悄悄丢掉你的修改'],
     outroTitle: '安装 Skill Loadout',
     outroCmd: 'orca plugin install klaycuwy.skill-loadout',
     outroSub: '或在 Orca → 设置 → 插件 里搜索「Skill Loadout」',
@@ -94,41 +93,71 @@ const S = {
   intro: [0, 3.6],
   problem: [3.4, 6.4],
   solution: [6.2, 9.4],
-  toggle: [9.2, 16.2],
-  install: [16.0, 20.8],
-  global: [20.6, 25.2],
-  where: [25.0, 28.4],
-  outro: [28.2, 32.5]
+  toggle: [9.2, 15.6],
+  filter: [15.4, 18.6],
+  install: [18.4, 21.8],
+  global: [21.6, 24.6],
+  edited: [24.4, 28.6],
+  outro: [28.4, 32.5]
 }
 const DURATION = 32.5
 /** Loudness target for the soundtrack: -16 LUFS is the usual level for web video. */
 const LOUDNORM = 'loudnorm=I=-16:TP=-1.5:LRA=11'
-// Panel screenshot → stage: the 960-wide screenshot is shown at 0.625 inside a frame at (1080, 70).
-const toStage = (x, y) => [Math.round(1080 + x * 0.625), Math.round(70 + y * 0.625)]
-// Button boxes in the screenshot (image pixels, measured): agent buttons left to right, the
-// "all agents" stack button, and the top of each card's button row.
-const BTN = { claude: 587, antigravity: 645, codebuddy: 703, codex: 761, stack: 843 }
-const ROW = { codeReview: 530, apiDocs: 703, uiPolish: 876, sync: 1049 }
-// The on/off demo: each step copies the look of a lit button from another card onto the target
-// button (a CSS crop of the same screenshot), or removes it again for "off".
-const TOGGLES = [
-  { t: 10.4, on: true, toast: 0, stickers: [{ src: [BTN.antigravity, ROW.apiDocs], dst: [BTN.antigravity, ROW.uiPolish], until: 14.2 }] },
-  { t: 11.5, on: true, toast: 1, stickers: [{ src: [BTN.codebuddy, ROW.codeReview], dst: [BTN.codebuddy, ROW.uiPolish] }] },
-  { t: 12.7, on: true, toast: 2, stack: true, stickers: [
-    { src: [BTN.claude, ROW.codeReview], dst: [BTN.claude, ROW.sync], delay: 0.05 },
-    { src: [BTN.codebuddy, ROW.codeReview], dst: [BTN.codebuddy, ROW.sync], delay: 0.15 },
-    { src: [BTN.stack, ROW.codeReview], dst: [BTN.stack, ROW.sync], w: 54, delay: 0 }
-  ] },
-  { t: 14.2, on: false, toast: 3, stickers: [] }
-]
-// Where each toggle click lands (centre of the target button), in stage pixels.
-const toggleTarget = (step) => {
-  if (step.stack) return toStage(BTN.stack + 27, ROW.sync + 31)
-  const [x, y] = step.on ? step.stickers[0].dst : [BTN.antigravity, ROW.uiPolish]
-  return toStage(x + 30, y + 31)
+// Where the panel stands on the stage, and how far each scene scrolls it: [t, scrolled pixels].
+const FRAME = { x: 1000, y: 60, w: PANEL_WIDTH * PANEL_SCALE, h: 960 }
+const SCROLL = {
+  toggle: [[9.2, 0], [9.6, 0], [10.1, 330]],
+  filter: [[15.4, 0]],
+  install: [[18.4, 0]],
+  global: [[21.6, 0]],
+  edited: [[24.4, 0], [24.6, 0], [25.0, 330]]
 }
-// Cursor clicks: [t, x, y] in stage pixels (the toggles, the + button, the globe of a category).
-const CLICKS = [...TOGGLES.map((s) => [s.t, ...toggleTarget(s)]), [17.5, 1527, 103], [22.1, 1632, 280]]
+// The cursor's story. spot: the control it clicks (named by promo-panel.mjs); shot: what the panel shows
+// from then on (`later` seconds after the click for answers that take a moment).
+const ACTIONS = [
+  { scene: 'toggle', t: 10.4, spot: 'toggle-1', shot: 'toggle-1', toast: 0, on: true },
+  { scene: 'toggle', t: 11.5, spot: 'toggle-2', shot: 'toggle-2', toast: 1, on: true },
+  { scene: 'toggle', t: 12.7, spot: 'toggle-3', shot: 'toggle-3', toast: 2, on: true },
+  { scene: 'toggle', t: 14.2, spot: 'toggle-4', shot: 'toggle-4', toast: 3, on: false },
+  { scene: 'filter', t: 16.1, spot: 'filter', shot: 'filter-0' },
+  { scene: 'install', t: 19.1, spot: 'install-open', shot: 'install-0' },
+  { scene: 'install', t: 20.4, spot: 'install-pick', shot: 'install-2', later: 0.5 },
+  { scene: 'global', t: 22.3, spot: 'global-open', shot: 'global-1' },
+  { scene: 'global', t: 23.4, spot: 'global-confirm', shot: 'global-2' },
+  { scene: 'edited', t: 25.4, spot: 'edited-off', shot: 'edited-1' },
+  { scene: 'edited', t: 27.3, spot: 'edited-trash', shot: 'edited-2' }
+]
+const FIRST_SHOT = { toggle: 'toggle-0', filter: 'toggle-0', install: 'toggle-0', global: 'toggle-0', edited: 'edited-0' }
+const scrollAt = (scene, t) => SCROLL[scene].filter(([at]) => at <= t).pop()[1]
+const SHIMMERS = [20.95, 23.45, 25.55]
+
+/** Everything the stage needs to know about the panel, from one filming. */
+function stagePlan({ shots, spots }) {
+  const typed = Object.keys(shots).filter((name) => /^filter-[1-9]/.test(name))
+  const frames = Object.entries(FIRST_SHOT).map(([scene, name]) => ({ scene, t: 0, name }))
+    .concat(ACTIONS.map((a) => ({ scene: a.scene, t: a.t + (a.later ?? 0.05), name: a.shot })))
+    // Letters appear over 0.8 s whatever the length of the word.
+    .concat(typed.map((name, i) => ({ scene: 'filter', t: 16.4 + (i * 0.8) / typed.length, name })))
+    .concat([{ scene: 'install', t: 19.6, name: 'install-1' }])
+    .sort((a, b) => a.t - b.t)
+  const clicks = ACTIONS.map((a) => {
+    const s = spots[a.spot]
+    // In a wide control the cursor goes to its left part, where the text is.
+    return { ...a, x: FRAME.x + s.x + Math.min(s.w / 2, 110), y: FRAME.y + s.y + s.h / 2 - scrollAt(a.scene, a.t) }
+  })
+  // Rest on each control around its click; fade in and out with the scene.
+  const cursor = []
+  for (const scene of Object.keys(SCROLL)) {
+    const own = clicks.filter((c) => c.scene === scene)
+    cursor.push([own[0].t - 0.75, own[0].x + 60, own[0].y + 260, 0])
+    for (const [i, c] of own.entries()) {
+      cursor.push([c.t - 0.12, c.x, c.y, 1], [Math.min(c.t + 0.55, (own[i + 1]?.t ?? 99) - 0.5), c.x, c.y, 1])
+    }
+    const last = own.at(-1)
+    cursor.push([last.t + 0.9, last.x + 40, last.y + 90, 0])
+  }
+  return { frames, clicks, cursor }
+}
 
 // The mascots (Clawd, GPT, Gemini, the CodeBuddy headphone buddy) live in promo-cast.mjs.
 
@@ -140,14 +169,14 @@ function soundEvents() {
     whoosh: starts,
     // The four agent logos pop in on the intro and on the solution scene (delays match data-d).
     pop: [0, 1, 2, 3].map((i) => S.intro[0] + 1.0 + i * 0.15).concat([0, 1, 2, 3].map((i) => S.solution[0] + 1.0 + i * 0.12)),
-    click: CLICKS.map(([t]) => t),
-    chirpUp: TOGGLES.filter((s) => s.on).map((s) => s.t + 0.05),
-    chirpDown: TOGGLES.filter((s) => !s.on).map((s) => s.t + 0.05),
-    shimmer: [17.8, 22.1], // the highlight rings
+    click: ACTIONS.map((a) => a.t),
+    chirpUp: ACTIONS.filter((a) => a.on === true).map((a) => a.t + 0.05),
+    chirpDown: ACTIONS.filter((a) => a.on === false).map((a) => a.t + 0.05),
+    shimmer: SHIMMERS,
     ...castSoundEvents(), // boing, thud, tap, tune, blip
     chime: [S.outro[0] + 0.25],
     beatFrom: S.toggle[0],
-    beatTo: S.where[1]
+    beatTo: S.edited[1]
   }
 }
 
@@ -162,8 +191,8 @@ const FOLDERS = [
 ]
 const SKILLS = ['code-review/', 'pdf/', 'api-docs/']
 
-/** A feature scene: text on the left, a real panel screenshot on the right (in image pixels, 960 wide). */
-const featureScene = (id, title, points, img, extra = '') => `
+/** A feature scene: text on the left, the filmed panel on the right (one picture per step, stacked). */
+const featureScene = (id, title, points, film, extra = '') => `
   <div class="scene" id="${id}">
     <div class="feat-text">
       <div class="brand a" data-a="up" data-d="0"><span class="tile">${BRAND_SVG(26)}</span>Skill Loadout</div>
@@ -171,11 +200,12 @@ const featureScene = (id, title, points, img, extra = '') => `
       <ul>${points.map((p, i) => `<li class="a" data-a="up" data-d="${0.35 + i * 0.25}">${p}</li>`).join('')}</ul>
     </div>
     <div class="panel-frame a" data-a="right" data-d="0.05">
-      <div class="panel-zoom" id="${id}-zoom"><img src="${img}" alt="">${extra}</div>
+      <div class="panel-zoom" id="${id}-zoom">${film.plan.frames.filter((f) => f.scene === id).map((f) => `<img class="step" data-t="${f.t}" src="${url(film.shots[f.name])}" alt="">`).join('')}${extra}</div>
     </div>
   </div>`
 
-const html = (lang) => {
+const html = (lang, film) => {
+  const ring = (id, spot) => { const s = film.spots[spot]; return `<div class="ring" id="${id}" style="left:${s.x - 8}px;top:${s.y - 8}px;width:${s.w + 16}px;height:${s.h + 16}px"></div>` }
   const t = TEXT[lang]
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -188,63 +218,57 @@ const html = (lang) => {
   .scene { position: absolute; inset: 0; }
   .tile { display: inline-flex; align-items: center; justify-content: center; border-radius: 22%;
     background: linear-gradient(160deg, #3a3a44, #1b1b21); border: 1px solid #4a4a55; }
-  .agent { width: 64px; height: 64px; border-radius: 16px; background: #fff; padding: 8px; }
+  .agent { width: 76px; height: 76px; border-radius: 16px; background: #fff; padding: 8px; }
   /* Intro */
   #intro { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; }
   #intro .tile { width: 132px; height: 132px; }
   #intro h1 { font-size: 104px; font-weight: 800; letter-spacing: -2px; }
-  #intro .tag { font-size: 40px; color: #c9c9d1; }
+  #intro .tag { font-size: 48px; color: #c9c9d1; }
   #intro .agents { display: flex; gap: 22px; margin-top: 8px; }
-  #intro .names { font-size: 24px; color: #8b8b97; }
+  #intro .names { font-size: 32px; color: #8b8b97; }
   /* Problem / solution */
   .caption { position: absolute; left: 0; right: 0; text-align: center; }
-  .caption h2 { font-size: 58px; font-weight: 800; }
-  .caption p { font-size: 28px; color: #a1a1aa; margin-top: 14px; }
-  .folders { position: absolute; top: 430px; left: 0; right: 0; display: flex; justify-content: center; gap: 36px; }
-  .folder { width: 380px; padding: 24px; border-radius: 20px; background: rgba(255,255,255,.04); border: 1px solid #34343c; }
-  .folder .hd { display: flex; align-items: center; gap: 14px; font-size: 24px; font-weight: 700; }
+  .caption h2 { font-size: 72px; font-weight: 800; }
+  .caption p { font-size: 40px; color: #a1a1aa; margin-top: 14px; }
+  .folders { position: absolute; top: 430px; left: 0; right: 0; display: flex; justify-content: center; gap: 24px; }
+  .folder { width: 392px; padding: 24px; border-radius: 20px; background: rgba(255,255,255,.04); border: 1px solid #34343c; }
+  .folder .hd { display: flex; align-items: center; gap: 14px; font-size: 32px; font-weight: 700; }
   .folder .hd img { width: 44px; height: 44px; border-radius: 11px; background: #fff; padding: 5px; }
-  .folder .dir { font-size: 20px; color: #c4b5fd; margin: 12px 0 10px; }
-  .chip { font-size: 19px; padding: 8px 14px; border-radius: 10px; background: #1d1d25; border: 1px solid #2e2e38; margin-top: 8px; }
+  .folder .dir { font-size: 27px; color: #c4b5fd; margin: 12px 0 10px; }
+  .chip { font-size: 26px; padding: 8px 14px; border-radius: 10px; background: #1d1d25; border: 1px solid #2e2e38; margin-top: 8px; }
   .chip.dup { border-style: dashed; color: #a1a1aa; }
   .library { position: absolute; left: 50%; top: 400px; width: 560px; margin-left: -280px; padding: 28px 32px; border-radius: 24px;
     background: rgba(167,139,250,.10); border: 2px solid #8b7be0; }
-  .library h3 { font-size: 30px; font-weight: 800; }
-  .library .dir { font-size: 20px; color: #c4b5fd; margin: 8px 0 6px; }
-  .fan { position: absolute; top: 790px; left: 0; right: 0; display: flex; justify-content: center; gap: 120px; }
-  .fan div { display: flex; flex-direction: column; align-items: center; gap: 10px; font-size: 22px; color: #d4d4d8; }
+  .library h3 { font-size: 38px; font-weight: 800; }
+  .library .dir { font-size: 27px; color: #c4b5fd; margin: 8px 0 6px; }
+  .fan { position: absolute; top: 790px; left: 0; right: 0; display: flex; justify-content: center; }
+  /* As wide as the arrows are apart. */
+  .fan div { width: 184px; white-space: nowrap; display: flex; flex-direction: column; align-items: center; gap: 10px; font-size: 30px; color: #d4d4d8; }
   svg.links { position: absolute; inset: 0; }
   /* Feature scenes */
-  .feat-text { position: absolute; left: 150px; top: 0; bottom: 0; width: 760px; display: flex; flex-direction: column; justify-content: center; gap: 36px; }
+  .feat-text { position: absolute; left: 110px; top: 0; bottom: 90px; width: 850px; display: flex; flex-direction: column; justify-content: center; gap: 36px; }
   .brand { display: flex; align-items: center; gap: 16px; font-size: 30px; font-weight: 700; color: #c4b5fd; }
   .brand .tile { width: 56px; height: 56px; }
-  h2 { font-size: 84px; font-weight: 800; line-height: 1.12; letter-spacing: -1px; }
-  ul { list-style: none; display: grid; gap: 22px; font-size: 36px; color: #d4d4dc; }
+  h2 { font-size: 88px; font-weight: 800; line-height: 1.12; letter-spacing: -1px; }
+  ul { list-style: none; display: grid; gap: 22px; font-size: 42px; color: #d4d4dc; }
   li { position: relative; padding-left: 36px; }
   li::before { content: ""; position: absolute; left: 0; top: .55em; width: 14px; height: 14px; border-radius: 50%; background: #a78bfa; }
-  .panel-frame { position: absolute; left: 1080px; top: 70px; width: 600px; height: 940px; border-radius: 22px; overflow: hidden;
+  .panel-frame { position: absolute; left: ${FRAME.x}px; top: ${FRAME.y}px; width: ${FRAME.w}px; height: ${FRAME.h}px; border-radius: 22px; overflow: hidden;
     border: 1px solid #34343c; background: #0a0a0a; box-shadow: 0 40px 100px rgba(0,0,0,.6), 0 0 0 8px rgba(255,255,255,.03); }
-  .panel-frame::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 110px; background: linear-gradient(transparent, #0a0a0a); }
-  .panel-zoom { position: absolute; left: 0; top: 0; width: 960px; transform-origin: 0 0; }
-  .panel-zoom img { display: block; width: 960px; }
+  .panel-frame::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 70px; background: linear-gradient(transparent, #0a0a0a); }
+  .panel-zoom { position: absolute; left: 0; top: 0; }
+  .panel-zoom img { position: absolute; left: 0; top: 0; width: ${FRAME.w}px; }
   .ring { position: absolute; border: 4px solid #a78bfa; border-radius: 18px; box-shadow: 0 0 0 6px rgba(167,139,250,.25), 0 0 40px rgba(167,139,250,.5); }
-  /* Where */
-  #where .duo { position: absolute; left: 1000px; top: 90px; display: flex; gap: 36px; }
-  #where .duo .panel-frame { position: relative; left: 0; top: 0; width: 400px; height: 900px; }
-  #where .duo .panel-frame.light { background: #fff; border-color: #d4d4d8; }
-  #where .duo .panel-frame.light::after { background: linear-gradient(transparent, #fff); }
-  #where .duo img { width: 400px; display: block; }
   /* Outro */
   #outro { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 34px; }
   #outro .tile { width: 110px; height: 110px; }
   #outro h1 { font-size: 88px; font-weight: 800; }
-  #outro .cmd { font-size: 38px; padding: 22px 40px; border-radius: 16px; background: #15151c; border: 1px solid #3f3f4a; color: #e4e4e7; }
+  #outro .cmd { font-size: 44px; padding: 22px 40px; border-radius: 16px; background: #15151c; border: 1px solid #3f3f4a; color: #e4e4e7; }
   #outro .cmd b { color: #a78bfa; font-weight: 400; }
-  #outro p { font-size: 28px; color: #a1a1aa; }
-  #outro .gh { font-size: 30px; color: #c4b5fd; }
-  /* On/off demo: a lit button copied from another card of the same screenshot ("sticker"). */
-  .sticker { position: absolute; height: 62px; background-repeat: no-repeat; background-size: 960px auto; border-radius: 12px; }
-  .toast { position: absolute; z-index: 11; padding: 10px 20px; border-radius: 999px; font-size: 24px; font-weight: 700; white-space: nowrap;
+  #outro p { font-size: 36px; color: #a1a1aa; }
+  #outro .gh { font-size: 36px; color: #c4b5fd; }
+  /* What a switch just did, in words */
+  .toast { position: absolute; z-index: 11; padding: 10px 20px; border-radius: 999px; font-size: 32px; font-weight: 700; white-space: nowrap;
     transform-origin: 50% 100%; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
   .toast.on { background: #14532d; color: #dcfce7; border: 2px solid #22c55e; }
   .toast.off { background: #27272a; color: #e4e4e7; border: 2px solid #71717a; }
@@ -284,21 +308,11 @@ const html = (lang) => {
   <div class="fan">${FOLDERS.map((f, i) => `<div class="a" data-a="pop" data-d="${1.0 + i * 0.12}"><img class="agent" src="${logo(f.agent)}" alt=""><span>${f.name}</span></div>`).join('')}</div>
 </div>
 
-${featureScene('toggle', t.toggleTitle, t.togglePoints, shot(lang, 'preview-normal'), TOGGLES.flatMap((step) => step.stickers.map((st) => `<div class="sticker" data-on="${step.t + (st.delay ?? 0)}" data-off="${st.until ?? 99}" style="left:${st.dst[0]}px;top:${st.dst[1]}px;width:${st.w ?? 61}px;background-image:url('${shot(lang, 'preview-normal')}');background-position:${-st.src[0]}px ${-st.src[1]}px"></div>`)).join(''))}
-${featureScene('install', t.installTitle, t.installPoints, shot(lang, 'preview-search'), '<div class="ring" id="install-ring" style="left:22px;top:176px;width:896px;height:800px"></div>')}
-${featureScene('global', t.globalTitle, t.globalPoints, shot(lang, 'preview-confirm'), '<div class="ring" id="global-ring" style="left:22px;top:374px;width:896px;height:188px"></div>')}
-
-<div class="scene" id="where">
-  <div class="feat-text">
-    <div class="brand a" data-a="up" data-d="0"><span class="tile">${BRAND_SVG(26)}</span>Skill Loadout</div>
-    <h2 class="a" data-a="up" data-d="0.1">${t.whereTitle}</h2>
-    <ul>${t.wherePoints.map((p, i) => `<li class="a" data-a="up" data-d="${0.35 + i * 0.25}">${p}</li>`).join('')}</ul>
-  </div>
-  <div class="duo">
-    <div class="panel-frame a" data-a="right" data-d="0.1"><img src="${shot(lang, 'preview-normal')}" alt=""></div>
-    <div class="panel-frame light a" data-a="right" data-d="0.3"><img src="${shot(lang, 'preview-light')}" alt=""></div>
-  </div>
-</div>
+${featureScene('toggle', t.toggleTitle, t.togglePoints, film)}
+${featureScene('filter', t.filterTitle, t.filterPoints, film)}
+${featureScene('install', t.installTitle, t.installPoints, film, ring('install-ring', 'install-done'))}
+${featureScene('global', t.globalTitle, t.globalPoints, film)}
+${featureScene('edited', t.editedTitle, t.editedPoints, film, ring('edited-ring', 'edited-choice'))}
 
 <div class="scene" id="outro">
   <span class="tile a" data-a="scale" data-d="0">${BRAND_SVG(60)}</span>
@@ -308,13 +322,17 @@ ${featureScene('global', t.globalTitle, t.globalPoints, shot(lang, 'preview-conf
   <div class="gh mono a" data-a="up" data-d="1.1">github.com/klaycuwy/skill-loadout</div>
 </div>
 
-${TOGGLES.map((step, i) => `<div class="toast ${step.on ? 'on' : 'off'}" id="toast-${i}">${step.on ? '● ' : '○ '}${t.toasts[step.toast]}</div>`).join('')}
+${film.plan.clicks.filter((c) => c.toast !== undefined).map((step, i) => `<div class="toast ${step.on ? 'on' : 'off'}" id="toast-${i}">${step.on ? '● ' : '○ '}${t.toasts[step.toast]}</div>`).join('')}
 ${castHtml()}
 <svg id="cursor" viewBox="0 0 24 24"><path d="M4 2 L4 20 L9 15 L12.5 22 L15.5 20.6 L12 13.8 L19 13.8 Z" fill="#fff" stroke="#111" stroke-width="1.3" stroke-linejoin="round"/></svg>
 <div id="click"></div>
 
 <script>
 const SCENES = ${JSON.stringify(S)};
+const SCROLL = ${JSON.stringify(SCROLL)};
+const CURSOR = ${JSON.stringify(film.plan.cursor)};
+const CLICKS = ${JSON.stringify(film.plan.clicks)};
+const TOASTS = CLICKS.filter((c) => c.toast !== undefined);
 const clamp = (v) => Math.max(0, Math.min(1, v));
 const ease = (v) => { v = clamp(v); return v < 0.5 ? 4 * v * v * v : 1 - Math.pow(-2 * v + 2, 3) / 2; };
 const lerp = (a, b, v) => a + (b - a) * v;
@@ -331,23 +349,6 @@ function track(keys, t) {
   return keys[keys.length - 1].slice(1);
 }
 
-// Panel zoom per feature scene: [t, scale, x, y] in image pixels of the 960-wide screenshot.
-// The frame is 600 px wide, so scale 0.625 shows the whole width. Zooming in cut off the card text,
-// so every scene currently shows the full width; the rings and the cursor point at the details.
-const ZOOM = {
-  toggle: [[9.2, 0.625, 0, 0]],
-  install: [[16.0, 0.625, 0, 0]],
-  global: [[20.6, 0.625, 0, 0]]
-};
-// Cursor path in stage pixels: [t, x, y, opacity]; clicks at the listed times.
-const CURSOR = [
-  [9.8, 1440, 1100, 0], [10.0, 1440, 960, 1], [10.3, 1502, 637, 1], [11.15, 1502, 637, 1], [11.4, 1538, 637, 1], [12.3, 1538, 637, 1],
-  [12.6, 1624, 745, 1], [13.75, 1624, 745, 1], [14.1, 1502, 637, 1], [15.0, 1502, 637, 1], [15.4, 1560, 800, 0],
-  [16.3, 1650, 700, 0], [16.6, 1650, 600, 1], [17.2, 1527, 103, 1], [17.8, 1527, 103, 1], [18.4, 1350, 320, 1], [19.0, 1350, 320, 0],
-  [20.9, 1650, 800, 0], [21.2, 1650, 700, 1], [21.9, 1632, 280, 1], [22.4, 1632, 280, 1], [22.8, 1500, 420, 1], [23.2, 1500, 420, 0]
-];
-const CLICKS = ${JSON.stringify(CLICKS)};
-const TOGGLES = ${JSON.stringify(TOGGLES.map((step) => ({ t: step.t, at: toggleTarget(step) })))};
 ${castScript}
 
 const animated = [...document.querySelectorAll('.a')].map((el) => ({
@@ -359,16 +360,19 @@ window.renderAt = (t) => {
     const scene = document.getElementById(id);
     const visible = t >= tin - 0.01 && t <= tout + 0.01;
     scene.style.display = visible ? '' : 'none';
-    // Whole scene fades out over its last 0.45 s (the next scene overlaps it).
-    scene.style.opacity = String(clamp((tout - t) / 0.45));
+    // Whole scene fades out over its last 0.45 s (the next scene overlaps it). The outro stays: a player
+    // keeps showing the last frame.
+    scene.style.opacity = id === 'outro' ? '1' : String(clamp((tout - t) / 0.45));
   }
   for (const a of animated) {
     const start = SCENES[a.scene][0] + a.delay;
-    const v = ease((t - start) / 0.7);
+    // The intro is complete from the first frame (the cover); its logos only bounce.
+    const v = a.scene === 'intro' ? 1 : ease((t - start) / 0.7);
     let tf = '';
     if (a.kind === 'up') tf = 'translateY(' + lerp(40, 0, v) + 'px)';
     else if (a.kind === 'right') tf = 'translateX(' + lerp(120, 0, v) + 'px)';
     else if (a.kind === 'scale') tf = 'scale(' + lerp(0.8, 1, v) + ')';
+    else if (a.scene === 'intro') tf = 'scale(' + (1 + 0.18 * Math.sin(Math.PI * clamp((t - start) / 0.35))) + ')';
     else if (a.kind === 'pop') tf = 'scale(' + lerp(0.4, 1, ease((t - start) / 0.45)) + ')';
     a.el.style.opacity = String(v);
     a.el.style.transform = tf;
@@ -379,43 +383,36 @@ window.renderAt = (t) => {
     const dx = (1.5 - i) * 416 * merge;
     if (t > 5.4) { f.style.transform = 'translateX(' + dx + 'px) scale(' + lerp(1, 0.6, merge) + ')'; }
   });
-  for (const [id, keys] of Object.entries(ZOOM)) {
-    const [s, x, y] = track(keys, t);
-    document.getElementById(id + '-zoom').style.transform = 'scale(' + s + ') translate(' + (-x) + 'px,' + (-y) + 'px)';
+  for (const [id, keys] of Object.entries(SCROLL)) {
+    document.getElementById(id + '-zoom').style.transform = 'translateY(' + (-track(keys, t)[0]) + 'px)';
   }
+  // The newest picture lies on top and fades in quickly.
+  document.querySelectorAll('.step').forEach((el) => { el.style.opacity = String(clamp((t - Number(el.dataset.t)) / 0.12)); });
   // Highlight rings pulse while their part is being shown.
   const ring = (id, from, to) => {
     const el = document.getElementById(id);
     const on = clamp((t - from) / 0.3) * clamp((to - t) / 0.3);
     el.style.opacity = String(on * (0.75 + 0.25 * Math.sin(t * 6)));
   };
-  ring('install-ring', 17.8, 20.4);
-  ring('global-ring', 22.1, 24.8);
+  ring('install-ring', 20.95, 21.7);
+  ring('edited-ring', 25.55, 27.2);
   const [cx, cy, co] = track(CURSOR, t);
   const cur = document.getElementById('cursor');
   cur.style.transform = 'translate(' + cx + 'px,' + cy + 'px)';
   cur.style.opacity = String(co);
   const click = document.getElementById('click');
-  const hit = CLICKS.find(([ct]) => t >= ct && t < ct + 0.5);
+  const hit = CLICKS.find((c) => t >= c.t && t < c.t + 0.5);
   if (hit) {
-    const v = (t - hit[0]) / 0.5;
-    click.style.left = hit[1] + 6 + 'px'; click.style.top = hit[2] + 6 + 'px';
+    const v = (t - hit.t) / 0.5;
+    click.style.left = hit.x + 6 + 'px'; click.style.top = hit.y + 6 + 'px';
     click.style.opacity = String(1 - v); click.style.transform = 'scale(' + lerp(0.3, 1.4, v) + ')';
   } else click.style.opacity = '0';
-  // On/off stickers pop in when clicked on, and shrink away when clicked off.
-  document.querySelectorAll('.sticker').forEach((el) => {
-    const on = Number(el.dataset.on), off = Number(el.dataset.off);
-    const vin = ease((t - on) / 0.18), vout = 1 - ease((t - off) / 0.18);
-    const v = Math.min(vin, vout);
-    el.style.opacity = String(v);
-    el.style.transform = 'scale(' + (t < off ? lerp(0.6, 1, vin) + 0.08 * Math.sin(Math.PI * clamp((t - on) / 0.3)) : lerp(0.6, 1, vout)) + ')';
-  });
-  TOGGLES.forEach((step, i) => {
+  TOASTS.forEach((step, i) => {
     const el = document.getElementById('toast-' + i);
     const a = t - step.t;
     const v = a < 0 || a > 1.25 ? 0 : Math.min(ease(a / 0.18), clamp((1.25 - a) / 0.2));
     el.style.opacity = String(v);
-    el.style.left = step.at[0] + 'px'; el.style.top = step.at[1] - 86 + 'px';
+    el.style.left = Math.min(step.x, ${W - 40} - el.offsetWidth / 2) + 'px'; el.style.top = step.y - 108 + 'px';
     el.style.transform = 'translateX(-50%) translateY(' + lerp(12, 0, ease(a / 0.25)) + 'px) scale(' + lerp(0.8, 1, ease(a / 0.18)) + ')';
   });
   // The mascots.
@@ -427,64 +424,19 @@ window.renderAt(0);
 </script></body></html>`
 }
 
-// ---- Chrome over the DevTools protocol ------------------------------------------------------------
-async function openChrome() {
-  const port = 9300 + Math.floor(Math.random() * 600)
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'promo-chrome-'))
-  const chrome = spawn(CHROME_BIN, [
-    '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--hide-scrollbars',
-    '--allow-file-access-from-files', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
-    `--window-size=${W},${H}`, 'about:blank'
-  ], { stdio: 'ignore' })
-  let target
-  for (let i = 0; i < 100 && !target; i++) {
-    await new Promise((r) => setTimeout(r, 100))
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-      target = list.find((x) => x.type === 'page')
-    } catch {}
-  }
-  if (!target) throw new Error('Chrome did not start')
-  const ws = new WebSocket(target.webSocketDebuggerUrl)
-  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j })
-  let id = 0
-  const pending = new Map()
-  ws.onmessage = (m) => {
-    const msg = JSON.parse(m.data)
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id)
-      pending.delete(msg.id)
-      msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result)
-    }
-  }
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
-    const n = ++id
-    pending.set(n, { resolve, reject })
-    ws.send(JSON.stringify({ id: n, method, params }))
-  })
-  // Wait for Chrome to exit before removing its profile: it keeps writing there while shutting down.
-  const close = async () => {
-    ws.close()
-    const exited = new Promise((r) => chrome.once('exit', r))
-    chrome.kill()
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 3000))])
-    try {
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-    } catch {
-      // A leftover temp folder is harmless; never fail a finished video over it.
-    }
-  }
-  return { send, close }
+/** Films the panel into `dir` and works out the timeline from it. */
+async function film(lang, dir) {
+  const result = await filmPanel(lang, dir)
+  return { ...result, plan: stagePlan(result) }
 }
 
 async function render(lang) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'promo-'))
   const page = path.join(tmp, 'promo.html')
-  fs.writeFileSync(page, html(lang))
+  fs.writeFileSync(page, html(lang, await film(lang, tmp)))
   const out = path.join(OUT_DIR, `promo.${lang}.mp4`)
-  const { send, close } = await openChrome()
+  const { send, close } = await openChrome(W, H)
   try {
-    await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false })
     await send('Page.enable')
     await send('Page.navigate', { url: url(page) })
     // Wait until fonts and every screenshot have loaded, so no frame shows a half-drawn page.
@@ -517,6 +469,12 @@ async function render(lang) {
     await close()
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+  const { size } = fs.statSync(out)
+  if (size >= MAX_BYTES) throw new Error(`${out} has ${size} bytes: GitHub refuses attachments over 10 MB on free accounts`)
+  // The still for places without a player: the video's own first frame.
+  const poster = path.join(OUT_DIR, `promo-poster.${lang}.jpg`)
+  await new Promise((r, j) => spawn('ffmpeg', ['-y', '-loglevel', 'error', '-i', out, '-frames:v', '1', '-vf', 'scale=1280:-1', '-q:v', '3', poster], { stdio: 'inherit' })
+    .on('close', (code) => (code === 0 ? r() : j(new Error(`ffmpeg exited ${code}`)))))
   console.log(`wrote ${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1048576).toFixed(1)} MB, ${DURATION}s @ ${FPS} fps)`)
 }
 
@@ -525,9 +483,8 @@ fs.mkdirSync(OUT_DIR, { recursive: true })
 if (process.argv.includes('--frame')) {
   const lang = LANGS[0]
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'promo-'))
-  fs.writeFileSync(path.join(tmp, 'p.html'), html(lang))
-  const { send, close } = await openChrome()
-  await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false })
+  fs.writeFileSync(path.join(tmp, 'p.html'), html(lang, await film(lang, tmp)))
+  const { send, close } = await openChrome(W, H)
   await send('Page.navigate', { url: url(path.join(tmp, 'p.html')) })
   await new Promise((r) => setTimeout(r, 1500))
   for (const ts of arg('--frame', '0').split(',')) {
@@ -556,5 +513,5 @@ if (process.argv.includes('--frame')) {
   }
   fs.rmSync(tmp, { recursive: true, force: true })
 } else {
-  for (const lang of LANGS) await render(lang)
+  await Promise.all(LANGS.map(render)) // two Chromes and two encoders: fine on four cores
 }

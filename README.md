@@ -22,10 +22,12 @@ English · [简体中文](README.zh-CN.md)
 
 ## Demo
 
-<a href="docs/media/promo.en.mp4"><img src="docs/media/promo-poster.en.jpg" alt="Watch the 30-second Skill Loadout demo" width="720"></a>
+<!-- GitHub shows a player only for an uploaded attachment whose address stands alone on its line. The same file is in docs/media. -->
 
-A 30-second tour: one library for four agents, per-workspace switches, skills.sh search and global categories.
-[Watch the video](docs/media/promo.en.mp4) · [中文版](docs/media/promo.zh-CN.mp4)
+https://github.com/user-attachments/assets/PLACEHOLDER-PROMO-EN
+
+A 30-second tour: one library for four agents, per-workspace switches, finding and installing skills, global categories, and what happens to copies you edited.
+[中文版视频](README.zh-CN.md#演示视频) · No player? [Open the file](docs/media/promo.en.mp4)
 
 ## Why
 

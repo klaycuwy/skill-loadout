@@ -20,10 +20,12 @@
 
 ## 演示视频
 
-<a href="docs/media/promo.zh-CN.mp4"><img src="docs/media/promo-poster.zh-CN.jpg" alt="观看 30 秒 Skill Loadout 演示" width="720"></a>
+<!-- GitHub 只有在上传的附件地址单独占一行时才显示播放器；同一个文件在 docs/media 里也有一份。 -->
 
-30 秒看完：一套 skill 库供四个智能体使用、按工作区开关、搜索 skills.sh 安装、整类设为全局。
-[观看视频](docs/media/promo.zh-CN.mp4) · [English](docs/media/promo.en.mp4)
+https://github.com/user-attachments/assets/PLACEHOLDER-PROMO-ZH-CN
+
+30 秒看完：一套 skill 库供四个智能体使用、按工作区开关、查找和安装 skill、整类设为全局，以及改过的副本怎么处理。
+[English video](README.md#demo) · 没看到播放器？[打开视频文件](docs/media/promo.zh-CN.mp4)
 
 ## 为什么做这个
 
