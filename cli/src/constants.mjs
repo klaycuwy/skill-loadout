@@ -11,7 +11,7 @@ import path from 'node:path';
 import { resolveHomeDir } from './fs-utils.mjs';
 import { isSkillGlobal } from './library.mjs';
 
-export const CLI_VERSION = '1.2.1';
+export const CLI_VERSION = '1.3.0';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 2;
 export const SKILL_FILENAME = 'SKILL.md';

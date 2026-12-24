@@ -8,7 +8,7 @@
 
 [English](README.md) · 简体中文
 
-![version](https://img.shields.io/badge/version-1.2.1-a78bfa)
+![version](https://img.shields.io/badge/version-1.3.0-a78bfa)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.274-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
@@ -128,15 +128,18 @@ v1.2.1 及更早版本的镜像是硬链接，和库其实是同一个文件；�
 
 ## 当前状态与已知限制
 
-Skill Loadout 1.2 已经在日常使用，但还是早期版本。安装前请先看一下：
+Skill Loadout 1.3 已经在日常使用，但还是早期版本。安装前请先看一下：
 
 - **只适配了四个智能体**：Claude Code、Codex、Antigravity、CodeBuddy。Orca 能运行的其他智能体（Cursor、Gemini CLI、GitHub Copilot、OpenCode、Grok、Kiro、Qoder 等）**还没有适配**，不会写入它们的 skill 目录。
 - **没有在 macOS 上测试过**，无论是作为远程服务器还是本机工作区。
+- **1.3 没有人工实测的情况**：在 Windows 的 Orca 里打开远程 Linux 服务器上的项目；在 Windows 上用中文输入法打字（输入框的浏览器自动化测试已通过）。
 - **已测试的环境**：远程 Linux 服务器、Linux 本机工作区、Windows 本机工作区。把 Windows 电脑当作*远程服务器*暂不支持。
 - **skills.sh 搜索用的是未公开的接口**（`skills` 命令行工具在用的那个）。如果 skills.sh 改了接口，搜索会失效；贴 GitHub 链接安装不受影响。
 - **只能从公开的 GitHub 仓库安装**。安装框不支持其他 git 托管平台；本地文件夹可以用「导入」或直接复制进库。
 - 仓库根目录本身就是 skill 时，它和下面的子 skill 会分别列出。安装根 skill 会带上整个文件夹（含子 skill 的文件，不含 `.git`）；子 skill 要单独使用，需要另外勾选安装。
 - 扫描一个仓库最多列出 200 个 skill。仓库特别大时，请贴那个 skill 所在文件夹的链接。
+- **你改过的副本不再随库更新**，直到你决定怎么处理它；面板会标出是哪一个。
+- Windows 上，正被其他程序打开的文件无法移动。这时停用 skill 会停下来并告诉你是哪个文件，关掉那个程序再试一次即可。
 - **还不能从来源自动更新**：从 GitHub 装的 skill 不会检查新版本，需要重新安装来更新。（你直接改库里的 skill，会同步到所有工作区。）
 - 面板不监听磁盘变化：打开面板、切换工作区、每次操作后以及点 ⟳ 时才刷新。
 - 开关之后，**新对话一定生效，已打开的通常要重开**。CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话。
@@ -169,6 +172,12 @@ CLI（需要 Node.js 20+）：工作区在远程服务器上，就登录服务�
 ```sh
 git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
 bash ~/skill-loadout/scripts/install-server.sh
+```
+
+Orca 只会更新插件，不会更新这个 CLI。插件更新后，请在同一台机器上执行：
+
+```sh
+cd ~/skill-loadout && git pull && bash scripts/install-server.sh
 ```
 
 ### 3. 添加 skill

@@ -22,9 +22,9 @@ The panel follows Orca's language: Chinese when Orca is set to Chinese, English 
 
 - 只适配 Claude Code、Codex、Antigravity、CodeBuddy 四个智能体，其他智能体还没有适配。Four agents only for now.
 - 没有在 macOS 上测试过。已测试：远程 Linux 服务器、Linux 本机、Windows 本机。macOS is untested.
+- 1.3 没有人工实测：Windows 的 Orca 连接远程服务器项目、Windows 上用中文输入法打字（自动化测试已通过）。Not tested by hand in 1.3: remote server projects from Orca on Windows, and Chinese input methods on Windows.
 - skills.sh 搜索用的是未公开的接口，失效时仍可贴 GitHub 链接安装。The skills.sh search API is undocumented.
 - 只能从公开 GitHub 仓库安装，装好的 skill 暂不会自动检查新版本。GitHub installs only; no update-from-source yet.
-
 - Linux 上 `.claude/skills` 和 `.codebuddy/skills` 是指向库的软链接，在里面改文件等于改库，所有用到它的 Workspace 都会变；其余目录是独立副本。On Linux, editing files under `.claude/skills` or `.codebuddy/skills` edits the shared library.
 
 ## 安装后还要做什么
@@ -36,6 +36,8 @@ The panel follows Orca's language: Chinese when Orca is set to Chinese, English 
   git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
   bash ~/skill-loadout/scripts/install-server.sh
   ```
+
+  插件更新后，这个命令行工具要自己更新：在同一台机器上执行 `cd ~/skill-loadout && git pull && bash scripts/install-server.sh`。
 
 skill 库在 `~/.orca-skill-library/skills/`（Windows 为 `%USERPROFILE%\.orca-skill-library\skills\`），
 每个 skill 一个文件夹，里面要有 `SKILL.md`。完整说明见

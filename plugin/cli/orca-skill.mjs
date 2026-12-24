@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
-export const CLI_VERSION = '1.2.1';
+export const CLI_VERSION = '1.3.0';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 2;
 export const SKILL_FILENAME = 'SKILL.md';

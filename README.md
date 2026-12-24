@@ -8,7 +8,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-![version](https://img.shields.io/badge/version-1.2.1-a78bfa)
+![version](https://img.shields.io/badge/version-1.3.0-a78bfa)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.274-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
@@ -135,15 +135,18 @@ independent copies on the next refresh.
 
 ## Status and known limitations
 
-Skill Loadout 1.2 is in daily use, but it is still an early release. Please read this before installing:
+Skill Loadout 1.3 is in daily use, but it is still an early release. Please read this before installing:
 
 - **Four agents only.** It manages skills for Claude Code, Codex, Antigravity and CodeBuddy. Other agents Orca can run (Cursor, Gemini CLI, GitHub Copilot, OpenCode, Grok, Kiro, Qoder and others) are **not adapted yet**: their skill folders are not written.
 - **macOS has not been tested**, neither as a remote server nor as a local workspace.
+- **Not tested by hand in 1.3:** Orca on Windows with a project on a remote Linux server, and typing with a Chinese input method on Windows (automated browser checks of the input boxes pass).
 - **Tested setups:** remote Linux servers, local Linux workspaces and local Windows workspaces. A Windows machine used as a *remote server* is not supported.
 - **skills.sh search uses an undocumented API**, the one the `skills` CLI uses. If skills.sh changes it, search stops working; pasting a GitHub link keeps working.
 - **Installs come from public GitHub repositories only.** Other git hosts are not supported in the install box; local folders can be imported or copied into the library.
 - When a repository's root folder is itself a skill, it is listed next to the skills below it. Installing the root skill copies its whole folder (including the files of the skills below, without `.git`); to use one of those on its own, tick it as well.
 - A repository scan lists at most 200 skills. For a very large repository, paste the link of the skill's own folder.
+- **A copy you edited stops following the library** until you decide what to do with it. The panel shows which one it is.
+- On Windows a file that is open in another program cannot be moved. Turning that skill off then stops with a message that names the file; close the program and try again.
 - **No update-from-source yet.** Skills installed from GitHub are not re-checked for newer versions; install again to update. (Edits you make to the library itself do reach every workspace.)
 - The panel does not watch the disk. It refreshes when opened, when the workspace changes, after each action and on ⟳.
 - After a switch, **new conversations always pick up the change; open ones usually need to be reopened**. CodeBuddy is the exception: name a newly enabled skill in the conversation, or start a new one.
@@ -177,6 +180,12 @@ Tested on Linux. macOS has not been tested yet.
 ```sh
 git clone https://github.com/klaycuwy/skill-loadout.git ~/skill-loadout
 bash ~/skill-loadout/scripts/install-server.sh
+```
+
+Orca updates the plugin, but not this CLI. After a plugin update, run this on the same machine:
+
+```sh
+cd ~/skill-loadout && git pull && bash scripts/install-server.sh
 ```
 
 ### 3. Add skills
