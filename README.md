@@ -24,7 +24,7 @@ English · [简体中文](README.zh-CN.md)
 
 <!-- GitHub shows a player only for an uploaded attachment whose address stands alone on its line. The same file is in docs/media. -->
 
-https://github.com/user-attachments/assets/PLACEHOLDER-PROMO-EN
+https://github.com/user-attachments/assets/bec620f6-5517-41d9-8e0b-36bb5ba64d3a
 
 A 30-second tour: one library for four agents, per-workspace switches, finding and installing skills, global categories, and what happens to copies you edited.
 [中文版视频](README.zh-CN.md#演示视频) · No player? [Open the file](docs/media/promo.en.mp4)

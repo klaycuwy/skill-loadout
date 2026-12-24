@@ -22,7 +22,7 @@
 
 <!-- GitHub 只有在上传的附件地址单独占一行时才显示播放器；同一个文件在 docs/media 里也有一份。 -->
 
-https://github.com/user-attachments/assets/PLACEHOLDER-PROMO-ZH-CN
+https://github.com/user-attachments/assets/5437fe54-82eb-4c35-bd07-17aacecde0b3
 
 30 秒看完：一套 skill 库供四个智能体使用、按工作区开关、查找和安装 skill、整类设为全局，以及改过的副本怎么处理。
 [English video](README.md#demo) · 没看到播放器？[打开视频文件](docs/media/promo.zh-CN.mp4)
