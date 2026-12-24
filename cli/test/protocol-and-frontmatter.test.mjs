@@ -134,6 +134,23 @@ describe('SKILL.md frontmatter parsing', () => {
     );
   });
 
+  it('parses quoted values with a trailing comment or spanning several lines', () => {
+    const fm = (body) => parseSkillFrontmatter(`---\n${body}\n---\n`);
+    assert.deepEqual(fm('name: "b" # c\ndescription: \'it\'\'s # here\'   # note'), { name: 'b', description: "it's # here" });
+    assert.deepEqual(fm('name: a\ndescription: "first line\n  second \\"line\\"\n\n  new paragraph" # c\nlicense: MIT'), {
+      name: 'a',
+      description: 'first line second "line"\nnew paragraph',
+    });
+    assert.deepEqual(fm("description: 'one\n  two''s\n  three'\nname: after"), { name: 'after', description: "one two's three" });
+    assert.deepEqual(fm('description:\n  "on the next line"\nname: "\\u4e2d\\x41 \\\n  joined"'), {
+      name: '\u4e2dA joined',
+      description: 'on the next line',
+    });
+    // Not valid YAML: shown as written, and the following key is still read.
+    assert.deepEqual(fm('description: "a" and "b"\nname: x'), { name: 'x', description: '"a" and "b"' });
+    assert.deepEqual(fm('description: "never closed\nname: x'), { name: 'x', description: '"never closed' });
+  });
+
   it('tolerates missing, empty, unclosed, or malformed frontmatter in list', () => {
     assert.deepEqual(parseSkillFrontmatter('# Just a markdown file\nNo frontmatter here.\n'), {
       name: null,

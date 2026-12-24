@@ -14,6 +14,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { LOCK_TOKEN_ENV, acquireLibraryLock, heldLockToken, releaseLibraryLock } from '../cli/orca-skill.mjs';
 
 function usage() {
   console.log(`Usage: node scripts/sync-from-server.mjs <user@host> [options]
@@ -153,7 +154,7 @@ function isValidSkillName(name) {
 }
 
 function isIgnoredEntryName(name) {
-  return name === '.orca-skill-managed.json' || name === '__pycache__' || name.endsWith('.pyc');
+  return name === '.orca-skill-managed.json' || name === '__pycache__' || name.endsWith('.pyc') || name.toLowerCase() === '.git';
 }
 
 function normalizeForHash(buf) {
@@ -296,7 +297,21 @@ function moveSkillToTrash(libraryRoot, skillName, skillDir, prevSkillMeta, reaso
  * Merges extracted server library (`skills/` and optional `meta.json`) into `localLibrary`.
  * Never touches `workspaces.json` or `bin/`.
  */
-export function applySyncedLibrary({
+export function applySyncedLibrary(options) {
+  if (options.dryRun) return mergeSyncedLibrary(options);
+  // Same lock as the CLI: meta.json is read at the start and written at the end, and a panel
+  // change in between would be lost.
+  if (!acquireLibraryLock(options.localLibrary)) {
+    throw new Error('Another orca-skill process is changing the local library; try again in a moment.');
+  }
+  try {
+    return mergeSyncedLibrary(options);
+  } finally {
+    releaseLibraryLock();
+  }
+}
+
+function mergeSyncedLibrary({
   extractedDir,
   localLibrary,
   addOnly = false,
@@ -419,7 +434,8 @@ export function applySyncedLibrary({
           const rmRes = spawnSync(
             process.execPath,
             [resolvedCli, 'remove', '--library', localLibrary, '--json', '--', name],
-            { shell: false, windowsHide: true, encoding: 'utf8' }
+            // The child works under the lock this process already holds.
+            { shell: false, windowsHide: true, encoding: 'utf8', env: { ...process.env, [LOCK_TOKEN_ENV]: heldLockToken() || '' } }
           );
           if (rmRes.status === 0) {
             pruned.push(name);

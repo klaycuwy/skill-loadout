@@ -86,7 +86,7 @@ function posixSingleQuote(value) {
 }
 
 function isIgnoredEntryName(name) {
-  return name === '.orca-skill-managed.json' || name === '__pycache__' || name.endsWith('.pyc');
+  return name === '.orca-skill-managed.json' || name === '__pycache__' || name.endsWith('.pyc') || name.toLowerCase() === '.git';
 }
 
 function copyDirClean(srcDir, dstDir) {
@@ -227,7 +227,7 @@ function expandHome(p) {
 }
 
 function isIgnored(name) {
-  return name === '.orca-skill-managed.json' || name === '__pycache__' || name.endsWith('.pyc');
+  return name === '.orca-skill-managed.json' || name === '__pycache__' || name.endsWith('.pyc') || name.toLowerCase() === '.git';
 }
 
 function normalizeForHash(buf) {
@@ -378,9 +378,72 @@ function formatCliError(res) {
   return (res.stderr || rawOut || '').trim() || ('exit code ' + res.status);
 }
 
+// The same lock file and format as cli/src/lock.mjs, repeated because this script runs alone on the
+// server, possibly next to an older CLI. meta.json is read first and written last; without the lock
+// a change made from the panel in between would be lost.
+function lockIsStale(lockPath) {
+  let mtimeMs;
+  let owner = null;
+  try {
+    mtimeMs = fs.statSync(lockPath).mtimeMs;
+  } catch {
+    return false;
+  }
+  try { owner = JSON.parse(fs.readFileSync(lockPath, 'utf8')); } catch {}
+  if (!owner || typeof owner.token !== 'string') return Date.now() - mtimeMs > 10000;
+  if (owner.released === true || !(Date.now() - owner.at < 600000)) return true;
+  if (owner.host !== os.hostname()) return false;
+  try {
+    process.kill(owner.pid, 0);
+    return false;
+  } catch (err) {
+    return err.code === 'ESRCH';
+  }
+}
+
+function acquireLock(lib) {
+  const lockPath = path.join(lib, '.orca-skill.lock');
+  const breakPath = lockPath + '.break';
+  const token = crypto.randomBytes(12).toString('hex');
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    try {
+      fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, host: os.hostname(), token, at: Date.now() }), { flag: 'wx' });
+      return { lockPath, token };
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+    if (lockIsStale(lockPath)) {
+      // Check again under a second lock, so that a lock someone has just taken over is not deleted.
+      try {
+        fs.closeSync(fs.openSync(breakPath, 'wx'));
+        try {
+          if (lockIsStale(lockPath)) fs.rmSync(lockPath, { force: true });
+        } finally {
+          fs.rmSync(breakPath, { force: true });
+        }
+      } catch (err) {
+        if (err.code !== 'EEXIST') throw err;
+        if (lockIsStale(breakPath)) fs.rmSync(breakPath, { force: true });
+      }
+    }
+    if (Date.now() > deadline) {
+      throw new Error('Another orca-skill process is changing the server library; try again in a moment.');
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 + Math.floor(Math.random() * 30));
+  }
+}
+
+function releaseLock(lock) {
+  try {
+    if (JSON.parse(fs.readFileSync(lock.lockPath, 'utf8')).token === lock.token) fs.rmSync(lock.lockPath, { force: true });
+  } catch {}
+}
+
 const archivePath = path.resolve(expandHome(rawArchivePath));
 const targetLib = path.resolve(expandHome(rawTargetLib));
 const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-skill-push-extract-'));
+let lock = null;
 
 try {
   const tarRes = spawnSync('tar', ['-xzf', archivePath, '-C', extractDir], { encoding: 'utf8' });
@@ -395,6 +458,13 @@ try {
 
   if (opts.prune && srcNames.length === 0) {
     throw new Error('Refusing --prune because the pushed library contains 0 valid skills.');
+  }
+
+  if (!opts.dryRun) {
+    fs.mkdirSync(dstSkillsDir, { recursive: true });
+    lock = acquireLock(targetLib);
+    // CLI processes started below work under this lock instead of waiting for it.
+    process.env.ORCA_SKILL_LOCK_TOKEN = lock.token;
   }
 
   const srcMeta = readJsonSafe(path.join(extractDir, 'meta.json'));
@@ -416,8 +486,6 @@ try {
   const pruneFailed = [];
   const replacedTrashPaths = Object.create(null);
   let pruneCliMissing = false;
-
-  if (!opts.dryRun) fs.mkdirSync(dstSkillsDir, { recursive: true });
 
   for (const name of srcNames) {
     const srcSkill = path.join(srcSkillsDir, name);
@@ -576,6 +644,7 @@ try {
     dryRun: Boolean(opts.dryRun),
   }) + '\\n');
 } finally {
+  if (lock) releaseLock(lock);
   fs.rmSync(extractDir, { recursive: true, force: true });
   if (opts.cleanupArchive !== false) {
     fs.rmSync(archivePath, { force: true });

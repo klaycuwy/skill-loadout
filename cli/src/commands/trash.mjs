@@ -29,6 +29,8 @@ import {
 } from '../library.mjs';
 import { safeRemoveDirectory } from '../mirror.mjs';
 import { dropUnrelatedConflicts, syncGlobalSkills } from '../global-sync.mjs';
+import { hasSkillFile } from '../modified.mjs';
+import { resyncReplacedSkill } from './install.mjs';
 import { chooseExitCode } from './list.mjs';
 
 // ---------------------------------------------------------------------------
@@ -133,7 +135,7 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
       const id = entry.name;
       if (!isValidTrashId(id)) continue;
       const entryDir = path.join(trashRoot, id);
-      if (!isValidTrashSkillDir(entryDir)) continue;
+      if (!isValidTrashSkillDir(library, id)) continue;
       try {
         safeRemoveDirectory(entryDir);
         removeTrashMetaBestEffort(library, id);
@@ -216,7 +218,7 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
 
   const trashRoot = getTrashRoot(library);
   const entryDir = path.join(trashRoot, id);
-  if (!isValidTrashSkillDir(entryDir)) {
+  if (!isValidTrashSkillDir(library, id)) {
     return {
       exitCode: EXIT_CODES.NOT_FOUND,
       payload: {
@@ -272,6 +274,31 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
   }
 
   // action === 'restore'
+  if (!hasSkillFile(entryDir)) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: isValidSkillName(targetName) ? targetName : null,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [
+          makeError(
+            'TRASH_NO_SKILL_MD',
+            `"${id}" has no SKILL.md, so it cannot become a library skill; its files are in ${entryDir}`,
+            { name: id, path: entryDir }
+          ),
+        ],
+      },
+    };
+  }
+
   if (!isValidSkillName(targetName)) {
     return {
       exitCode: EXIT_CODES.FAILURE,

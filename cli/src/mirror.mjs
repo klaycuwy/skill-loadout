@@ -6,6 +6,7 @@ import {
   canonicalPath,
   cmpAscii,
   getLibTreeCache,
+  isGitMetadataEntry,
   renameSyncSafe,
   rmdirSyncSafe,
   toPosixPath,
@@ -16,7 +17,7 @@ import { sha256File, sha256String } from './registry.mjs';
 import { isPathInside } from './commands/import.mjs';
 
 // ---------------------------------------------------------------------------
-// Mirror directory helpers (hardlink/copy, ownership marker, safe swap/remove)
+// Mirror directory helpers (copy, ownership marker, safe swap/remove)
 // ---------------------------------------------------------------------------
 
 /**
@@ -49,39 +50,25 @@ export function safeRemoveDirectory(dirPath) {
 }
 
 /**
- * Hard-link srcFile to dstFile; fall back to copy on EXDEV/EPERM/etc.
- * Supports ORCA_SKILL_TEST_FORCE_EXDEV=1 for deterministic EXDEV fallback testing.
+ * Copy one library file into a mirror and return the marker fields describing the copy.
+ *
+ * Mirrors used to be hard links to the library. A hard link is the same file, so any program that
+ * writes in place (`>>`, many editors, an agent's edit tool) changed the library and every other
+ * workspace at once, without a trace. A mirror is therefore always an independent copy now.
+ * COPYFILE_FICLONE still shares disk blocks copy-on-write where the file system supports it.
+ *
+ * Size and hash are taken from the copy, not the source: if the library file changes while it is
+ * being copied, the marker must describe what is really in the mirror.
  */
-function hardlinkOrCopy(srcFile, dstFile, mode) {
+function copyMirrorFile(srcFile, dstFile, mode) {
+  fs.copyFileSync(srcFile, dstFile, fs.constants.COPYFILE_FICLONE);
   try {
-    if (process.env.ORCA_SKILL_TEST_FORCE_EXDEV === '1') {
-      const simErr = new Error('EXDEV: cross-device link not permitted (simulated)');
-      simErr.code = 'EXDEV';
-      throw simErr;
-    }
-    fs.linkSync(srcFile, dstFile);
-    return { hardlink: true };
-  } catch (err) {
-    if (
-      err &&
-      (err.code === 'EXDEV' ||
-        err.code === 'EPERM' ||
-        err.code === 'EACCES' ||
-        err.code === 'ENOTSUP' ||
-        err.code === 'EOPNOTSUPP' ||
-        err.code === 'EMLINK' ||
-        err.code === 'EROFS')
-    ) {
-      fs.copyFileSync(srcFile, dstFile);
-      try {
-        fs.chmodSync(dstFile, mode);
-      } catch {
-        // ignore chmod failures
-      }
-      return { hardlink: false };
-    }
-    throw err;
+    fs.chmodSync(dstFile, mode);
+  } catch {
+    // ignore chmod failures
   }
+  const st = fs.lstatSync(dstFile);
+  return { size: st.size, mtimeMs: st.mtimeMs, sha256: sha256File(dstFile) };
 }
 
 /**
@@ -128,6 +115,10 @@ export function scanLibrarySkillTree(libSkillDir) {
 
     for (const d of dirents) {
       if (!relPrefix && d.name === MIRROR_MARKER_FILENAME) {
+        continue;
+      }
+      // A repository's history is not part of the skill (libraries filled by older versions have it).
+      if (isGitMetadataEntry(d.name)) {
         continue;
       }
       // Caches created by running the skill are never copied into mirrors (see isToolGeneratedEntry).
@@ -227,15 +218,6 @@ export function readMirrorMarker(mirrorDir) {
   return { exists: true, valid: true, marker: parsed };
 }
 
-export function isMarkerAllHardlinked(marker) {
-  for (const entry of Object.values(marker.files)) {
-    if (!entry || typeof entry !== 'object') continue;
-    if (entry.symlink !== undefined) continue;
-    if (entry.hardlink !== true) return false;
-  }
-  return true;
-}
-
 /**
  * Build a fresh mirror in a hidden temp sibling dir inside targetDirAbs, then
  * atomically swap it into `<targetDirAbs>/<skillName>` and safely remove any old entry.
@@ -249,7 +231,6 @@ export function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
 
   const tree = scanLibrarySkillTree(libSkillDir);
   const markerFiles = {};
-  let allRegularHardlinked = true;
 
   try {
     fs.mkdirSync(tmpNew, { recursive: true });
@@ -260,23 +241,22 @@ export function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
       fs.mkdirSync(dstDir, { recursive: true, mode });
     }
 
-    // Hardlink (or copy on EXDEV/EPERM) regular files
+    // Copy regular files
     const sortedFileKeys = Array.from(tree.files.keys()).sort(cmpAscii);
     for (const relPosix of sortedFileKeys) {
       const meta = tree.files.get(relPosix);
       const dstFile = path.join(tmpNew, ...relPosix.split('/'));
       fs.mkdirSync(path.dirname(dstFile), { recursive: true });
-      const { hardlink } = hardlinkOrCopy(meta.absPath, dstFile, meta.mode);
-      if (!hardlink) allRegularHardlinked = false;
-      // Record mtimeMs so read-only checks (list) can skip hashing unchanged files.
-      // For copies, dstFile gets its own mtime while libMtimeMs tracks the source library file.
-      const mirrorMtimeMs = hardlink ? meta.mtimeMs : fs.lstatSync(dstFile).mtimeMs;
+      const copied = copyMirrorFile(meta.absPath, dstFile, meta.mode);
+      // mtimeMs lets read-only checks (list) skip hashing unchanged copies; libMtimeMs does the
+      // same for the library file it came from. `hardlink: false` keeps the marker readable by
+      // older versions, which treat it as their copy fallback.
       markerFiles[relPosix] = {
-        size: meta.size,
-        mtimeMs: mirrorMtimeMs,
-        ...(hardlink ? {} : { libMtimeMs: meta.mtimeMs }),
-        sha256: sha256File(meta.absPath),
-        hardlink,
+        size: copied.size,
+        mtimeMs: copied.mtimeMs,
+        libMtimeMs: meta.mtimeMs,
+        sha256: copied.sha256,
+        hardlink: false,
       };
     }
 
@@ -310,15 +290,13 @@ export function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
             symlink: linkTarget,
           };
         } else {
-          const { hardlink } = hardlinkOrCopy(resolvedTarget, dstLink, targetStat.mode & 0o777);
-          if (!hardlink) allRegularHardlinked = false;
-          const mirrorMtimeMs = hardlink ? targetStat.mtimeMs : fs.lstatSync(dstLink).mtimeMs;
+          const copied = copyMirrorFile(resolvedTarget, dstLink, targetStat.mode & 0o777);
           markerFiles[relPosix] = {
-            size: targetStat.size,
-            mtimeMs: mirrorMtimeMs,
-            ...(hardlink ? {} : { libMtimeMs: targetStat.mtimeMs }),
-            sha256: sha256File(resolvedTarget),
-            hardlink,
+            size: copied.size,
+            mtimeMs: copied.mtimeMs,
+            libMtimeMs: targetStat.mtimeMs,
+            sha256: copied.sha256,
+            hardlink: false,
           };
         }
       }
@@ -398,7 +376,7 @@ export function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
     status: 'linked',
     owned: true,
     mode: 'mirror',
-    hardlinked: allRegularHardlinked,
+    hardlinked: false,
     path: destPath,
     target: tree.libReal,
   };

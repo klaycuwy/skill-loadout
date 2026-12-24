@@ -78,12 +78,13 @@ describe('mirror freshness, stale detection, and cross-workspace resync', () => 
     assert.equal(runCliJson(['resync', 'demo', '--workspace', wsA], { library, home }).status, 0);
     assertBoth(v2b);
 
-    // 3. in-place library edit (same inode) -> immediately visible + list refreshes marker sha
+    // 3. in-place library edit -> list detects stale copies -> resync --stale updates both
     const v3 = '---\nname: demo\ndescription: d\n---\nv3-inplace\n';
     fs.writeFileSync(libMd, v3, 'utf8');
     const liInplace = runCliJson(['list', '--workspace', wsA], { library, home });
     assert.equal(liInplace.status, 0);
-    assert.deepEqual(liInplace.json.staleMirrors, []);
+    assert.deepEqual(liInplace.json.staleMirrors, ['demo']);
+    assert.equal(runCliJson(['resync', '--stale', '--workspace', wsA], { library, home }).status, 0);
     assertBoth(v3);
 
     // 4. write-temp + rename replace (including through .claude/skills symlink) -> list detects stale -> resync --stale updates both
@@ -136,9 +137,9 @@ describe('mirror freshness, stale detection, and cross-workspace resync', () => 
 
         const libSkill = path.join(subLib, 'skills', 'demo');
         const libMd = path.join(libSkill, 'SKILL.md');
-        // Step 1: in-place edit (v3, same length as v1, marker hash goes stale)
+        // Step 1: in-place edit (v3, same length as v1)
         fs.writeFileSync(libMd, '---\nname: demo\ndescription: d\n---\nv3\n', 'utf8');
-        // Step 2: rename replace (v4, breaks hardlink; wsA and wsB still share v3 inode with nlink=2)
+        // Step 2: rename replace (v4)
         const v4 = '---\nname: demo\ndescription: d\n---\nv4\n';
         atomicReplaceFile(libMd, v4);
         // Step 3: add new file in library
@@ -172,19 +173,19 @@ describe('mirror freshness, stale detection, and cross-workspace resync', () => 
     runCascade((ws) => ['doctor', '--fix', '--workspace', ws]);
   });
 
-  it('refreshes marker sha on list/doctor after an in-place edit so a later rename-replace in a single workspace is not misjudged', () => {
+  it('an in-place edit followed by a rename-replace in a single workspace is stale, not user-modified', () => {
     const libDir = createLibrarySkill(library, 'solo', '---\nname: solo\ndescription: d\n---\nv1\n');
     assert.equal(runCliJson(['enable', 'solo', '--agents', 'codex', '--workspace', wsA], { library, home }).status, 0);
 
     // In-place edit in single workspace (same byte length as v1!)
     fs.writeFileSync(path.join(libDir, 'SKILL.md'), '---\nname: solo\ndescription: d\n---\nv3\n', 'utf8');
 
-    // list observes the hardlinked in-place edit and refreshes marker sha256
+    // Same size, so only mtime/hash reveal it
     const li1 = runCliJson(['list', '--workspace', wsA], { library, home });
     assert.equal(li1.status, 0);
-    assert.deepEqual(li1.json.staleMirrors, []);
+    assert.deepEqual(li1.json.staleMirrors, ['solo']);
 
-    // Later rename-replace drops mirror inode nlink to 1, yet marker matches v3 bytes -> stale, NOT userModified
+    // A second change before any resync -> still stale, NOT userModified
     const v4 = '---\nname: solo\ndescription: d\n---\nv4\n';
     atomicReplaceFile(path.join(libDir, 'SKILL.md'), v4);
 
@@ -203,7 +204,7 @@ describe('mirror freshness, stale detection, and cross-workspace resync', () => 
     assert.equal(runCliJson(['enable', 'guard', '--agents', 'codex', '--workspace', wsA], { library, home }).status, 0);
     assert.equal(runCliJson(['enable', 'guard', '--agents', 'codex', '--workspace', wsB], { library, home }).status, 0);
 
-    // User genuinely edits wsA's mirror by replacing the file (breaks hardlink -> nlink == 1, custom content)
+    // User genuinely edits wsA's mirror by replacing the file (custom content)
     const userContent = '---\nname: guard\n---\nmy local edits\n';
     atomicReplaceFile(path.join(wsA, '.agents/skills/guard/SKILL.md'), userContent);
 
@@ -332,12 +333,12 @@ describe('mirror freshness, stale detection, and cross-workspace resync', () => 
     );
     assert.equal(fs.readFileSync(path.join(home, '.codex/skills/imp-skill/extra.md'), 'utf8'), 'imp-extra\n');
 
-    // 6b. In-place edit (v3) -> list refreshes global mirror marker sha -> later rename-replace (v4) -> doctor --fix refreshes both
+    // 6b. In-place edit (v3) -> stale -> later rename-replace (v4) -> doctor --fix refreshes both
     for (const [dir, tag] of [[catLib, 'cat'], [impLib, 'imp']]) {
       fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${tag}\ndescription: d\n---\nv3\n`, 'utf8');
     }
     const liMid = runCliJson(['list', '--workspace', wsA], { library, home });
-    assert.deepEqual(liMid.json.staleMirrors, []);
+    assert.deepEqual(liMid.json.staleMirrors, ['cat-skill', 'imp-skill']);
 
     for (const [dir, tag] of [[catLib, 'cat'], [impLib, 'imp']]) {
       atomicReplaceFile(path.join(dir, 'SKILL.md'), `---\nname: ${tag}\ndescription: d\n---\nv4\n`);

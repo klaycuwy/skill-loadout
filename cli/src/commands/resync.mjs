@@ -41,10 +41,8 @@ function collectUniqueWorkspaces(baseWorkspaces, extraWorkspaces) {
  * Rebuild mirrors (and optionally missing/broken symlinks) for a single library skill across all
  * registered workspaces and active global targets.
  *
- * Two-phase by design: every location is inspected BEFORE any mirror is rebuilt. When a hard-linked
- * file was edited in place and later rename-replaced in the library, all copies still share the old
- * inode (nlink > 1). Inspecting and rebuilding one workspace at a time would drop nlink to 1 on the
- * last workspace mid-loop, causing it to be misclassified as "mirror modified by user".
+ * Two phases: every location is inspected before any mirror is rebuilt, so all copies are judged
+ * against the same state (hard-linked mirrors made by older versions still share their files).
  */
 export function resyncSkillMirrors(
   library,

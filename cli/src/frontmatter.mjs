@@ -2,31 +2,80 @@
 // SKILL.md YAML frontmatter parser (tolerant, zero dependencies)
 // ---------------------------------------------------------------------------
 
-function unquoteYamlScalar(raw) {
+const DOUBLE_QUOTE_ESCAPES = { n: '\n', r: '\r', t: '\t', 0: '\0' };
+
+/** A plain (unquoted) scalar: drop an inline comment, which needs whitespace before the `#`. */
+function plainYamlScalar(raw) {
   const s = raw.trim();
-  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
-    return s.slice(1, -1).replace(/''/g, "'");
-  }
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    let out = '';
-    for (let i = 1; i < s.length - 1; i++) {
-      if (s[i] === '\\' && i + 1 < s.length - 1) {
-        const next = s[i + 1];
-        if (next === 'n') { out += '\n'; i++; }
-        else if (next === 'r') { out += '\r'; i++; }
-        else if (next === 't') { out += '\t'; i++; }
-        else if (next === '"') { out += '"'; i++; }
-        else if (next === '\\') { out += '\\'; i++; }
-        else { out += next; i++; }
-      } else {
-        out += s[i];
-      }
-    }
-    return out;
-  }
-  // Strip inline comment preceded by whitespace on unquoted scalar
   const commentIdx = s.search(/\s+#/);
   return (commentIdx >= 0 ? s.slice(0, commentIdx) : s).trim();
+}
+
+/**
+ * Read a quoted scalar that starts in `first` and may go on in the indented lines from `next`.
+ * Returns { value, next } (the line after the closing quote), or null when it is not a well-formed
+ * quoted value; the caller then shows the text as it is rather than hiding it.
+ *
+ * Line breaks fold as in YAML: one becomes a space, each further blank line a newline, and in double
+ * quotes a backslash at the end of a line joins without a space.
+ */
+function readQuotedScalar(first, lines, next) {
+  const quote = first[0];
+  let text = first.slice(1);
+  let out = '';
+  for (;;) {
+    let joined = false;
+    let pendingSpace = ''; // whitespace before a line break is not part of the value
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === quote) {
+        if (quote === "'" && text[i + 1] === "'") {
+          out += pendingSpace + "'";
+          pendingSpace = '';
+          i++;
+          continue;
+        }
+        // Only a comment may follow the closing quote.
+        if (!/^(\s+#.*|\s*)$/.test(text.slice(i + 1))) return null;
+        return { value: out + pendingSpace, next };
+      }
+      if (ch === ' ' || ch === '\t') {
+        pendingSpace += ch;
+        continue;
+      }
+      out += pendingSpace;
+      pendingSpace = '';
+      if (quote === '"' && ch === '\\') {
+        const esc = text[i + 1];
+        if (esc === undefined) {
+          joined = true;
+          break;
+        }
+        const code = /^(?:x([0-9a-f]{2})|u([0-9a-f]{4}))/i.exec(text.slice(i + 1));
+        if (code) {
+          out += String.fromCharCode(Number.parseInt(code[1] || code[2], 16));
+          i += code[0].length;
+        } else {
+          out += DOUBLE_QUOTE_ESCAPES[esc] ?? esc;
+          i++;
+        }
+        continue;
+      }
+      out += ch;
+    }
+
+    let blanks = 0;
+    while (next < lines.length && lines[next].trim() === '') {
+      blanks++;
+      next++;
+    }
+    // A line without indentation is the next key: the quote was never closed.
+    if (next >= lines.length || !/^\s/.test(lines[next])) return null;
+    if (blanks > 0) out += '\n'.repeat(blanks);
+    else if (!joined) out += ' ';
+    text = lines[next].trimStart();
+    next++;
+  }
 }
 
 export function parseSkillFrontmatter(content) {
@@ -141,18 +190,32 @@ export function parseSkillFrontmatter(content) {
       continue;
     }
 
-    // Plain or quoted value (possibly with indented continuation lines for plain scalars)
-    if (rest.length > 0) {
-      let value = unquoteYamlScalar(rest);
-      const isQuoted = (rest.startsWith('"') && rest.endsWith('"')) || (rest.startsWith("'") && rest.endsWith("'"));
-      if (!isQuoted) {
-        const cont = [value];
-        while (i < fmLines.length && /^\s+\S/.test(fmLines[i])) {
-          cont.push(fmLines[i].trim());
-          i++;
-        }
-        value = cont.join(' ');
+    // Quoted value, on the key's own line or starting on the next one
+    let quotedStart = rest;
+    let quotedNext = i;
+    if (rest === '' && i < fmLines.length && /^\s+['"]/.test(fmLines[i])) {
+      quotedStart = fmLines[i].trimStart();
+      quotedNext = i + 1;
+    }
+    if (quotedStart.startsWith('"') || quotedStart.startsWith("'")) {
+      const quoted = readQuotedScalar(quotedStart, fmLines, quotedNext);
+      if (quoted) {
+        i = quoted.next;
+        const value = quoted.value.trim();
+        if (key === 'name' && value) result.name = value;
+        if (key === 'description') result.description = value;
+        continue;
       }
+    }
+
+    // Plain value, possibly with indented continuation lines
+    if (rest.length > 0) {
+      const cont = [plainYamlScalar(rest)];
+      while (i < fmLines.length && /^\s+\S/.test(fmLines[i])) {
+        cont.push(fmLines[i].trim());
+        i++;
+      }
+      const value = cont.join(' ');
       if (key === 'name' && value) result.name = value;
       if (key === 'description') result.description = value;
     } else {

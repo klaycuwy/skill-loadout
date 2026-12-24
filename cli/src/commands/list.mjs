@@ -16,6 +16,7 @@ import {
   readLibraryMeta,
   readLibrarySkills,
 } from '../library.mjs';
+import { acquireLibraryLock, releaseLibraryLock } from '../lock.mjs';
 import { readRecord } from '../record.mjs';
 import { getTargetByDir, readWorkspaceRegistry, registerWorkspace } from '../registry.mjs';
 import { inspectGlobalLink, inspectLink, isStaleMirrorInfo } from '../links.mjs';
@@ -63,10 +64,18 @@ export function cmdList({ workspace, library, home }) {
   }
 
   if (rec.exists) {
+    // Nearly always registered already. Otherwise wait only briefly for the lock: showing the list
+    // matters more, and the next list or enable registers the workspace anyway.
+    let locked = false;
     try {
-      registerWorkspace(library, workspace);
+      if (registerWorkspace(library, workspace, { checkOnly: true }).needsWrite) {
+        locked = acquireLibraryLock(library, 250);
+        if (locked) registerWorkspace(library, workspace);
+      }
     } catch {
       // best-effort registry update during list
+    } finally {
+      if (locked) releaseLibraryLock();
     }
   }
 
@@ -200,6 +209,7 @@ export function chooseExitCode(errors) {
       c === 'INVALID_META' ||
       c === 'INVALID_REGISTRY' ||
       c === 'REMOVE_BLOCKED' ||
+      c === 'LOCK_TIMEOUT' ||
       c === 'IO_ERROR' ||
       c === 'GIT_EXCLUDE_ERROR' ||
       c === 'WORKSPACE_ACCESS_ERROR'
@@ -219,7 +229,7 @@ export function chooseExitCode(errors) {
   ) {
     return EXIT_CODES.USAGE;
   }
-  if (codes.has('LINK_CONFLICT') || codes.has('SKILL_IS_GLOBAL')) {
+  if (codes.has('LINK_CONFLICT') || codes.has('MIRROR_MODIFIED') || codes.has('SKILL_IS_GLOBAL')) {
     return EXIT_CODES.PARTIAL;
   }
   return EXIT_CODES.FAILURE;

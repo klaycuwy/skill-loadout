@@ -21,6 +21,8 @@ export const META_FILENAME = 'meta.json';
 export const META_VERSION = 1;
 export const WORKSPACES_FILENAME = 'workspaces.json';
 export const WORKSPACES_VERSION = 1;
+/** Held while a command changes the library or a workspace; see lock.mjs. */
+export const LOCK_FILENAME = '.orca-skill.lock';
 export const TRASH_DIRNAME = '.trash';
 export const TRASH_META_DIRNAME = '.meta';
 export const TRASH_META_VERSION = 1;
@@ -84,7 +86,7 @@ const DEFAULT_LINK_MODE =
 /**
  * Single editable table of target project-level skill directories.
  * mode: 'symlink' creates a directory symlink; 'mirror' creates a real directory
- * with hard-linked (or copied on EXDEV/EPERM) files and an ownership marker.
+ * holding independent copies of the files and an ownership marker.
  * On Windows, all targets default to 'mirror' so no Administrator / Developer Mode
  * symlink privilege is required.
  */

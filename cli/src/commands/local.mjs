@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
+  AGENTS,
   ALL_GLOBAL_TARGETS,
   EXIT_CODES,
   GLOBAL_TARGETS,
@@ -236,7 +237,7 @@ function adoptLocal(ctx, meta, row, index) {
   if (!row.category) {
     const reg = readWorkspaceRegistry(library, { pruneWrite: false });
     if (!reg.ok) throw new Error(reg.error.message);
-    // A replacement must also refresh existing hardlinks in other projects.
+    // A replacement must also refresh existing copies in other projects.
     for (const ws of new Set([workspace, ...(replace && row.libraryHash ? reg.workspaces : [])])) {
       const rec = readRecord(ws);
       if (!rec.ok) throw new Error(rec.error.message);

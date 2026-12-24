@@ -29,7 +29,7 @@ export function expandHome(rawPath) {
 
 export const realpathSyncNative = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
 
-function sleepSyncMs(ms) {
+export function sleepSyncMs(ms) {
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   } catch {
@@ -378,6 +378,14 @@ export function writeFileAtomic(filePath, content, mode) {
     }
     throw err;
   }
+}
+
+/**
+ * `.git` at any depth, as a folder (a clone) or a file (a submodule or linked worktree). It is
+ * never part of a skill: copying it wastes space and would nest one repository in another.
+ */
+export function isGitMetadataEntry(name) {
+  return name.toLowerCase() === '.git';
 }
 
 export function toPosixPath(p) {

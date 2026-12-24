@@ -102,7 +102,8 @@ describe('orca-skill global categories & global sync', () => {
     const globalMirror = path.join(home, '.agents/skills/common-a');
     assert.equal(fs.lstatSync(globalMirror).isDirectory(), true);
     assert.equal(fs.lstatSync(globalMirror).isSymbolicLink(), false);
-    assert.equal(
+    // An independent copy, never the library's own file (see mirror-isolation.test.mjs)
+    assert.notEqual(
       fs.lstatSync(path.join(globalMirror, 'SKILL.md')).ino,
       fs.lstatSync(path.join(realG1, 'SKILL.md')).ino
     );

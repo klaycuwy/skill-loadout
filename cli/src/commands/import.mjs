@@ -14,6 +14,7 @@ import {
   cmpAscii,
   expandHome,
   formatTimestamp,
+  isGitMetadataEntry,
   isValidSkillName,
   makeError,
   normalizePathForCompare,
@@ -59,6 +60,8 @@ export function scanImportSource(sourceReal) {
     dirents.sort((a, b) => cmpAscii(a.name, b.name));
 
     for (const d of dirents) {
+      // Neither copied nor counted: a clone's history can be larger than the skill itself.
+      if (isGitMetadataEntry(d.name)) continue;
       const srcPath = path.join(curDir, d.name);
       const relPath = relPrefix ? path.join(relPrefix, d.name) : d.name;
       const lst = fs.lstatSync(srcPath);

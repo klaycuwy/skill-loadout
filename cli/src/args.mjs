@@ -1,5 +1,6 @@
 import { NONCE_RE } from './constants.mjs';
 import { makeError } from './fs-utils.mjs';
+import { MODIFIED_CHOICES } from './modified.mjs';
 
 // ---------------------------------------------------------------------------
 // Argument parsing
@@ -17,6 +18,7 @@ export function parseArgs(argv) {
     name: undefined,
     agents: undefined,
     from: undefined,
+    modified: undefined,
     replace: false,
     fix: false,
     dryRun: false,
@@ -116,6 +118,15 @@ export function parseArgs(argv) {
     }
     if (arg === '--from' || arg.startsWith('--from=')) {
       opts.from = readValue('--from');
+      continue;
+    }
+
+    if (arg === '--modified' || arg.startsWith('--modified=')) {
+      const choice = readValue('--modified');
+      if (choice !== null && !MODIFIED_CHOICES.includes(choice)) {
+        opts.parseErrors.push(makeError('USAGE_ERROR', `Invalid --modified value "${choice}": expected trash or keep`));
+      }
+      opts.modified = choice;
       continue;
     }
 

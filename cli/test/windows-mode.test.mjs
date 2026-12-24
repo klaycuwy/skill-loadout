@@ -139,7 +139,7 @@ describe('Windows path normalization and all-mirror mode', () => {
     }
   });
 
-  test('ORCA_SKILL_LINK_MODE=mirror works with cross-drive EXDEV copy fallback across all targets', () => {
+  test('ORCA_SKILL_LINK_MODE=mirror copies files across all targets', () => {
     const root = makeTempRoot('orca-skill-winmode-exdev-');
     try {
       const library = path.join(root, 'lib');
@@ -150,7 +150,7 @@ describe('Windows path normalization and all-mirror mode', () => {
 
       createLibrarySkill(library, 'gamma', '---\nname: Gamma\ndescription: Cross drive test\n---\n# Gamma\n');
 
-      const env = { ORCA_SKILL_LINK_MODE: 'mirror', ORCA_SKILL_TEST_FORCE_EXDEV: '1' };
+      const env = { ORCA_SKILL_LINK_MODE: 'mirror' };
       const en = runCliJson(['--workspace', workspace, 'enable', 'gamma'], { library, home, env });
       assert.equal(en.status, 0);
       assert.equal(en.json.ok, true);

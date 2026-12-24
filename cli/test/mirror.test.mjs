@@ -27,7 +27,7 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     cleanupDir(root);
   });
 
-  it('creates hard-linked mirror with ownership marker, reports linked, and stays linked on in-place library edit', () => {
+  it('creates an independent copy with ownership marker, reports linked, and follows an in-place library edit via resync', () => {
     const libDir = createLibrarySkill(
       library,
       'm-skill',
@@ -41,17 +41,16 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(en.json.ok, true);
     assert.equal(en.json.results[0].links['.agents/skills'].mode, 'mirror');
     assert.equal(en.json.results[0].links['.agents/skills'].status, 'linked');
-    assert.equal(en.json.results[0].links['.agents/skills'].hardlinked, true);
+    assert.equal(en.json.results[0].links['.agents/skills'].hardlinked, false);
 
     const mirrorDir = path.join(workspace, '.agents/skills/m-skill');
     assert.equal(fs.lstatSync(mirrorDir).isSymbolicLink(), false);
     assert.equal(fs.lstatSync(mirrorDir).isDirectory(), true);
 
-    // Same inode as library files
+    // Never the same file as the library: an in-place write to one must not reach the other
     const libMdStat = fs.lstatSync(path.join(realLibDir, 'SKILL.md'));
     const mirMdStat = fs.lstatSync(path.join(mirrorDir, 'SKILL.md'));
-    assert.equal(mirMdStat.dev, libMdStat.dev);
-    assert.equal(mirMdStat.ino, libMdStat.ino);
+    assert.notEqual(mirMdStat.ino, libMdStat.ino);
 
     // Ownership marker schema
     const markerPath = path.join(mirrorDir, '.orca-skill-managed.json');
@@ -60,8 +59,8 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(marker.version, 1);
     assert.equal(marker.skill, 'm-skill');
     assert.equal(marker.library, realLibDir);
-    assert.equal(marker.files['SKILL.md'].hardlink, true);
-    assert.equal(marker.files['data.txt'].hardlink, true);
+    assert.equal(marker.files['SKILL.md'].hardlink, false);
+    assert.equal(marker.files['data.txt'].hardlink, false);
     assert.match(marker.files['SKILL.md'].sha256, /^[0-9a-f]{64}$/);
 
     // list -> linked
@@ -69,16 +68,15 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(li1.status, 0);
     assert.equal(li1.json.skills[0].links['.agents/skills'].status, 'linked');
     assert.equal(li1.json.skills[0].links['.agents/skills'].mode, 'mirror');
-    assert.equal(li1.json.skills[0].links['.agents/skills'].hardlinked, true);
+    assert.equal(li1.json.skills[0].links['.agents/skills'].hardlinked, false);
 
-    // Edit library file IN PLACE (same inode) -> still linked
+    // Edit library file IN PLACE -> the copy is stale until resync
     fs.writeFileSync(path.join(realLibDir, 'data.txt'), 'hello v2 in place\n', 'utf8');
-    assert.equal(
-      fs.lstatSync(path.join(mirrorDir, 'data.txt')).ino,
-      fs.lstatSync(path.join(realLibDir, 'data.txt')).ino
-    );
     const li2 = runCliJson(['list', '--workspace', workspace], { library });
-    assert.equal(li2.json.skills[0].links['.agents/skills'].status, 'linked');
+    assert.equal(li2.json.skills[0].links['.agents/skills'].status, 'broken');
+    assert.deepEqual(li2.json.staleMirrors, ['m-skill']);
+    assert.equal(fs.readFileSync(path.join(mirrorDir, 'data.txt'), 'utf8'), 'hello v1\n');
+    assert.equal(runCliJson(['resync', '--stale', '--workspace', workspace], { library }).status, 0);
     assert.equal(fs.readFileSync(path.join(mirrorDir, 'data.txt'), 'utf8'), 'hello v2 in place\n');
 
     // Disable removes mirror cleanly and leaves edited library file intact
@@ -88,20 +86,17 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(fs.readFileSync(path.join(realLibDir, 'data.txt'), 'utf8'), 'hello v2 in place\n');
   });
 
-  it('detects split hardlink after write-temp-and-rename in library and re-syncs via enable', () => {
+  it('detects a stale copy after write-temp-and-rename in library and re-syncs via enable', () => {
     const libDir = createLibrarySkill(library, 'split-skill', '---\nname: split\n---\n# v1\n');
     const realLibDir = fs.realpathSync(libDir);
     runCliJson(['enable', 'split-skill', '--workspace', workspace], { library });
 
     const mirrorDir = path.join(workspace, '.agents/skills/split-skill');
-    const oldIno = fs.lstatSync(path.join(mirrorDir, 'SKILL.md')).ino;
 
-    // Replace library file via temp file + rename (breaks hard link)
+    // Replace library file via temp file + rename
     const tmpLibFile = path.join(realLibDir, '.SKILL.md.tmp');
     fs.writeFileSync(tmpLibFile, '---\nname: split\n---\n# v2 replaced\n', 'utf8');
     fs.renameSync(tmpLibFile, path.join(realLibDir, 'SKILL.md'));
-    const newLibIno = fs.lstatSync(path.join(realLibDir, 'SKILL.md')).ino;
-    assert.notEqual(newLibIno, oldIno);
 
     // list reports broken (mirror out of date)
     const li1 = runCliJson(['list', '--workspace', workspace], { library });
@@ -115,7 +110,6 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(en2.status, 0);
     assert.equal(en2.json.ok, true);
     assert.equal(en2.json.results[0].links['.agents/skills'].status, 'linked');
-    assert.equal(fs.lstatSync(path.join(mirrorDir, 'SKILL.md')).ino, newLibIno);
     assert.match(fs.readFileSync(path.join(mirrorDir, 'SKILL.md'), 'utf8'), /v2 replaced/);
 
     // No stray hidden temp sibling dirs left in .agents/skills
@@ -235,7 +229,7 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     const en = runCliJson(['enable', 'legacy-one', '--workspace', workspace], { library });
     assert.equal(en.status, 0);
     assert.equal(en.json.results[0].links['.agents/skills'].status, 'linked');
-    assert.equal(en.json.results[0].links['.agents/skills'].hardlinked, true);
+    assert.equal(en.json.results[0].links['.agents/skills'].hardlinked, false);
     assert.equal(fs.lstatSync(legacyLink).isSymbolicLink(), false);
     assert.equal(fs.lstatSync(legacyLink).isDirectory(), true);
 
@@ -257,7 +251,7 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(fs.existsSync(path.join(realLibDir, 'SKILL.md')), true);
   });
 
-  it('falls back to copying on EXDEV with hardlinked: false and detects out-of-date and user edits', () => {
+  it('keeps file modes in copies and detects out-of-date and user edits', () => {
     const libDir = createLibrarySkill(
       library,
       'exdev-skill',
@@ -266,8 +260,7 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     );
     fs.chmodSync(path.join(libDir, 'scripts/tool.sh'), 0o755);
 
-    const exdevEnv = { ORCA_SKILL_TEST_FORCE_EXDEV: '1' };
-    const en = runCliJson(['enable', 'exdev-skill', '--workspace', workspace], { library, env: exdevEnv });
+    const en = runCliJson(['enable', 'exdev-skill', '--workspace', workspace], { library });
     assert.equal(en.status, 0);
     assert.equal(en.json.results[0].links['.agents/skills'].status, 'linked');
     assert.equal(en.json.results[0].links['.agents/skills'].mode, 'mirror');
@@ -280,23 +273,23 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     );
     assert.ok((fs.statSync(path.join(mirrorDir, 'scripts/tool.sh')).mode & 0o111) !== 0);
 
-    const li = runCliJson(['list', '--workspace', workspace], { library, env: exdevEnv });
+    const li = runCliJson(['list', '--workspace', workspace], { library });
     assert.equal(li.json.skills[0].links['.agents/skills'].status, 'linked');
     assert.equal(li.json.skills[0].links['.agents/skills'].hardlinked, false);
 
     // Editing library file makes copied mirror out of date -> enable re-syncs
     fs.writeFileSync(path.join(libDir, 'SKILL.md'), '---\nname: exdev-skill\n---\n# Copy v2\n', 'utf8');
-    const li2 = runCliJson(['list', '--workspace', workspace], { library, env: exdevEnv });
+    const li2 = runCliJson(['list', '--workspace', workspace], { library });
     assert.equal(li2.json.skills[0].links['.agents/skills'].status, 'broken');
     assert.match(li2.json.skills[0].links['.agents/skills'].detail, /out of date/);
 
-    const en2 = runCliJson(['enable', 'exdev-skill', '--workspace', workspace], { library, env: exdevEnv });
+    const en2 = runCliJson(['enable', 'exdev-skill', '--workspace', workspace], { library });
     assert.equal(en2.status, 0);
     assert.match(fs.readFileSync(path.join(mirrorDir, 'SKILL.md'), 'utf8'), /Copy v2/);
 
     // Editing the copied file inside the mirror triggers mirror modified by user conflict
     fs.writeFileSync(path.join(mirrorDir, 'SKILL.md'), '# user edited mirror\n', 'utf8');
-    const dis = runCliJson(['disable', 'exdev-skill', '--workspace', workspace], { library, env: exdevEnv });
+    const dis = runCliJson(['disable', 'exdev-skill', '--workspace', workspace], { library });
     assert.equal(dis.status, 2);
     assert.equal(dis.json.results[0].links['.agents/skills'].detail, 'mirror modified by user');
     assert.equal(fs.readFileSync(path.join(mirrorDir, 'SKILL.md'), 'utf8'), '# user edited mirror\n');
@@ -322,11 +315,12 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     const en = runCliJson(['enable', 'nested-skill', '--workspace', spacedRepo], { library });
     assert.equal(en.status, 0);
     assert.equal(en.json.results[0].links['.agents/skills'].status, 'linked');
-    assert.equal(en.json.results[0].links['.agents/skills'].hardlinked, true);
+    assert.equal(en.json.results[0].links['.agents/skills'].hardlinked, false);
 
     const mirrorDir = path.join(spacedRepo, '.agents/skills/nested-skill');
-    // Nested regular file is hard-linked
-    assert.equal(
+    // Nested regular file is copied, not linked
+    assert.equal(fs.readFileSync(path.join(mirrorDir, 'sub/deep/helper.txt'), 'utf8'), 'deep helper\n');
+    assert.notEqual(
       fs.lstatSync(path.join(mirrorDir, 'sub/deep/helper.txt')).ino,
       fs.lstatSync(path.join(libDir, 'sub/deep/helper.txt')).ino
     );
@@ -365,14 +359,13 @@ describe('orca-skill mirror link mode (.agents/skills)', () => {
     assert.equal(fs.readFileSync(dirtyFile, 'utf8'), 'user work\n');
   });
 
-  // Regression (v1.0.0 review A#1): an in-place edit of a library file also changes the
-  // hard-linked mirror, so the marker hash goes stale. Once the library copy is replaced the mirror
-  // must still be recognised as ours (the old bytes survive in .trash/), not as a user edit.
-  it('still owns a hard-linked mirror after an in-place library edit followed by import --replace', () => {
+  // Regression (v1.0.0 review A#1): the mirror must still be recognised as ours after an
+  // in-place library edit followed by a replacement, not as a user edit. (The hard-linked mirrors
+  // of older versions are covered in mirror-isolation.test.mjs.)
+  it('still owns a mirror after an in-place library edit followed by import --replace', () => {
     const libDir = createLibrarySkill(library, 'edit-skill', '---\nname: edit-skill\n---\n# v1\n');
     const en = runCliJson(['enable', 'edit-skill', '--workspace', workspace], { library });
     assert.equal(en.status, 0);
-    if (en.json.results[0].links['.agents/skills'].hardlinked !== true) return; // copy fallback: not applicable
 
     fs.appendFileSync(path.join(libDir, 'SKILL.md'), 'edited in place\n');
     const src = path.join(root, 'src');

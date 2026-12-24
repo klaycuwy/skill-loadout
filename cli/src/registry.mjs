@@ -112,7 +112,7 @@ export function readWorkspaceRegistry(libraryRoot, { pruneWrite = true } = {}) {
   return { ok: true, exists: true, path: regPath, workspaces: sorted, pruned };
 }
 
-export function registerWorkspace(libraryRoot, workspace) {
+export function registerWorkspace(libraryRoot, workspace, { checkOnly = false } = {}) {
   const regPath = getWorkspacesRegistryPath(libraryRoot);
   const realWs = canonicalPath(workspace);
   const existing = readWorkspaceRegistry(libraryRoot, { pruneWrite: false });
@@ -135,11 +135,11 @@ export function registerWorkspace(libraryRoot, workspace) {
     sorted.length !== existing.workspaces.length ||
     sorted.some((v, idx) => v !== existing.workspaces[idx]);
 
-  if (needsWrite) {
+  if (needsWrite && !checkOnly) {
     fs.mkdirSync(libraryRoot, { recursive: true });
     writeFileAtomic(regPath, JSON.stringify({ version: WORKSPACES_VERSION, workspaces: sorted }, null, 2) + '\n');
   }
-  return { ok: true, path: regPath, workspaces: sorted };
+  return { ok: true, path: regPath, workspaces: sorted, needsWrite };
 }
 
 export function sha256File(filePath) {

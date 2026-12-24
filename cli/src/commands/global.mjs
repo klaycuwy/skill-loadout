@@ -1,5 +1,5 @@
-import { EXIT_CODES, META_VERSION, globalTargetsFor } from '../constants.mjs';
-import { cmpAscii, makeError } from '../fs-utils.mjs';
+import { ALL_GLOBAL_TARGETS, EXIT_CODES, META_VERSION, globalTargetsFor } from '../constants.mjs';
+import { cmpAscii, isValidSkillName, makeError } from '../fs-utils.mjs';
 import {
   getGlobalCategoriesFromMeta,
   getMetaPath,
@@ -11,13 +11,14 @@ import {
 } from '../library.mjs';
 import { inspectGlobalLink } from '../links.mjs';
 import { serializeLinkInfo, syncGlobalSkills } from '../global-sync.mjs';
+import { settleModifiedMirror } from '../modified.mjs';
 import { chooseExitCode } from './list.mjs';
 
 // ---------------------------------------------------------------------------
 // Global command
 // ---------------------------------------------------------------------------
 
-export function cmdGlobal({ workspace, library, home, args }) {
+export function cmdGlobal({ workspace, library, home, args, modified }) {
   const metaRes = readLibraryMeta(library);
   if (!metaRes.ok) {
     return {
@@ -124,6 +125,45 @@ export function cmdGlobal({ workspace, library, home, args }) {
         workspacesCleaned: syncRes.workspacesCleaned,
         errors: syncRes.errors,
       },
+    };
+  }
+
+  // `orca-skill global resolve <name> --modified trash|keep`: decide about edited global copies of
+  // one skill. `disable --modified` does the same for the copies inside a workspace.
+  if (sub === 'resolve') {
+    const name = args[1];
+    const base = { command: 'global', action: 'resolve', name: name || null, workspace, library, home };
+    if (args.length !== 2 || !isValidSkillName(name) || !modified) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          ...base,
+          settled: [],
+          errors: [makeError('USAGE_ERROR', 'Usage: global resolve <skill-name> --modified trash|keep')],
+        },
+      };
+    }
+    const settled = [];
+    const errors = [];
+    for (const gTarget of ALL_GLOBAL_TARGETS) {
+      const info = inspectGlobalLink(home, library, gTarget, name);
+      if (!info.userModified) continue;
+      try {
+        settled.push(settleModifiedMirror(library, name, info.path, modified, { target: gTarget.key }));
+      } catch (err) {
+        errors.push(makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path }));
+      }
+    }
+    // Put the library version back where a trashed copy was, if the skill is still global. Folders
+    // just kept are the user's own now; reporting them as conflicts would contradict their choice.
+    const kept = new Set(settled.filter((s) => s.action === 'kept').map((s) => s.path));
+    const syncRes = syncGlobalSkills(library, home, metaRes.data, { onlyName: name });
+    errors.push(...syncRes.errors.filter((e) => !(e.code === 'LINK_CONFLICT' && kept.has(e.path))));
+    const exitCode = chooseExitCode(errors);
+    return {
+      exitCode,
+      payload: { ok: exitCode === EXIT_CODES.OK, ...base, settled, linked: syncRes.linked, removed: syncRes.removed, errors },
     };
   }
 
@@ -265,7 +305,7 @@ export function cmdGlobal({ workspace, library, home, args }) {
       library,
       home,
       globalCategories: getGlobalCategoriesFromMeta(metaRes.data),
-      errors: [makeError('USAGE_ERROR', `Unknown global subcommand "${sub}". Expected: global, global set <category> on|off, or global sync`)],
+      errors: [makeError('USAGE_ERROR', `Unknown global subcommand "${sub}". Expected: global, global set <category> on|off, global sync, or global resolve <skill-name> --modified trash|keep`)],
     },
   };
 }

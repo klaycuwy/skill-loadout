@@ -30,16 +30,17 @@ export function formatUsageText() {
     '  ignore-local -- <choice-json...>              Ignore or unignore selected local skills',
     '  clear-global -- <choice-json...>              Remove imported global targets',
     '  enable <name...> [--agents <a,b,...>]         Enable skill(s) for exact agent set (default: all)',
-    '  disable <name...>                             Disable skill(s) in the workspace',
+    '  disable <name...> [--modified trash|keep]     Disable skill(s) in the workspace',
     '  global                                        Show global categories and global skill links',
     '  global set <category> on|off                  Toggle a global category and sync',
     '  global sync                                   Reconcile global dirs and clean workspaces',
+    '  global resolve <name> --modified trash|keep   Settle edited global copies of a skill',
     '  import <path> [--name <n>] [--replace]        Import a skill folder into the library',
     '  install <github-url>                          Download a GitHub repo/folder and list the skills in it',
     '  install --from <token> [--replace] -- <name...>  Install skills listed by the previous step',
-    '  doctor [--fix]                                Check (and optionally fix) workspace & global links',
+    '  doctor [--fix [--modified trash|keep]]        Check (and optionally fix) workspace & global links',
     '  tags <name> [--] [tag...]                     Set (or clear) tags for a library skill (auto-syncs global)',
-    '  remove <name> [--dry-run]                     Disable across workspaces & global dirs and trash skill',
+    '  remove <name> [--dry-run] [--modified trash|keep]  Disable across workspaces & global dirs and trash skill',
     '  trash [list]                                  List skills currently in the library recycle bin',
     '  trash restore [--replace] <id>                Restore a skill (and its tags) from the recycle bin',
     '  trash delete <id>                             Permanently delete a skill from the recycle bin',
@@ -49,6 +50,8 @@ export function formatUsageText() {
     'Global options:',
     '  --workspace <path>                            Target workspace directory (default: cwd)',
     '  --library <path>                              Override ORCA_SKILL_LIBRARY (~/.orca-skill-library)',
+    '  --modified trash|keep                         For copies you edited: move to the trash, or leave them',
+    '                                                to the project (enable, disable, remove, doctor --fix)',
     '  --json                                        Output single JSON document on stdout',
     '  --frame <nonce>                               Output base64-framed JSON (<=64 char lines)',
     '  --gzip                                        With --frame: gzip the JSON before base64 (about 6x fewer lines)',
@@ -128,6 +131,8 @@ function formatHuman(payload) {
           lines.push(`  - ${c.name} at ${c.dir} (${c.detail || 'conflict'})`);
         }
       }
+    } else if (payload.action === 'resolve') {
+      for (const s of payload.settled || []) lines.push(`${s.action}: ${s.path}`);
     } else {
       const header =
         payload.action === 'set' && payload.category !== undefined
@@ -195,6 +200,10 @@ function formatHuman(payload) {
     } else if (payload.workspaces && payload.workspaces.length > 0) {
       for (const w of payload.workspaces) {
         lines.push(`  - [${w.action}] ${w.path}`);
+      }
+      for (const m of payload.modified || []) lines.push(`  edited copy: ${m.path}`);
+      if ((payload.modified || []).length > 0) {
+        lines.push(`Decide with: orca-skill remove ${payload.name} --modified trash|keep`);
       }
     }
   } else if (cmd === 'trash') {

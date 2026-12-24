@@ -152,6 +152,66 @@ describe('orca-skill install command', () => {
     assert.equal(again.json.errors[0].code, 'DOWNLOAD_EXPIRED');
   });
 
+  it('lists the skills below a root skill and never installs .git', () => {
+    const files = {
+      'SKILL.md': skillMd('pack-root', 'Root'),
+      'skills/one/SKILL.md': skillMd('one', '1'),
+      'skills/two/SKILL.md': skillMd('two', '2'),
+      'skills/two/inner/SKILL.md': skillMd('inner', 'not searched'),
+    };
+    makeRepo('rooted', files);
+    const scan = runCliJson(['install', 'https://github.com/acme/rooted'], { library, env });
+    assert.deepEqual(
+      scan.json.candidates.map((c) => [c.name, c.path, c.fileCount, c.problem]),
+      [
+        // The root skill is its whole folder, so the nested ones count as its files.
+        ['pack-root', '', 4, null],
+        ['one', 'skills/one', 1, null],
+        ['two', 'skills/two', 2, null],
+      ]
+    );
+    const total = Object.values(files).reduce((n, text) => n + Buffer.byteLength(text), 0);
+    assert.equal(scan.json.candidates[0].totalBytes, total);
+
+    const inst = runCliJson(['install', '--from', scan.json.token, '--', 'pack-root', 'one'], { library, env });
+    assert.equal(inst.status, 0, JSON.stringify(inst.json.errors));
+    const lib = path.join(library, 'skills');
+    assert.deepEqual(fs.readdirSync(lib).sort(), ['one', 'pack-root']);
+    assert.equal(fs.existsSync(path.join(lib, 'pack-root/.git')), false);
+    assert.ok(fs.existsSync(path.join(lib, 'pack-root/skills/two/SKILL.md')), 'nested skills stay as plain files');
+    // Only what is directly under skills/ is a library skill.
+    assert.deepEqual(runCliJson(['list'], { library }).json.skills.map((s) => s.name), ['one', 'pack-root']);
+
+    const ws = path.join(root, 'ws');
+    fs.mkdirSync(ws);
+    assert.equal(runCliJson(['enable', 'pack-root', '--workspace', ws], { library }).status, 0);
+    assert.equal(fs.existsSync(path.join(ws, '.agents/skills/pack-root/.git')), false);
+  });
+
+  it('finds a branch whose name contains slashes, or says that none matches', () => {
+    makeRepo('slash', { 'skills/a/SKILL.md': skillMd('a', 'main') });
+    const work = path.join(root, 'work/slash');
+    runGit(work, ['checkout', '-q', '-b', 'feature/x']);
+    fs.writeFileSync(path.join(work, 'skills/a/SKILL.md'), skillMd('a', 'feature'));
+    runGit(work, ['commit', '-qam', 'x']);
+    runGit(work, ['tag', 'rel/v1/final']);
+    runGit(work, ['push', '-q', path.join(base, 'acme/slash.git'), 'feature/x', 'rel/v1/final']);
+    for (const [url, ref, p] of [
+      ['tree/feature/x', 'feature/x', ''],
+      ['tree/feature/x/skills/a', 'feature/x', 'skills/a'],
+      ['blob/feature/x/skills/a/SKILL.md', 'feature/x', 'skills/a'],
+      ['tree/rel/v1/final/skills', 'rel/v1/final', 'skills'],
+    ]) {
+      const res = runCliJson(['install', `https://github.com/acme/slash/${url}`], { library, env });
+      assert.equal(res.status, 0, `${url}: ${JSON.stringify(res.json.errors)}`);
+      assert.deepEqual([res.json.source.ref, res.json.source.path], [ref, p]);
+      assert.equal(res.json.candidates[0].description, 'feature');
+    }
+    const none = runCliJson(['install', 'https://github.com/acme/slash/tree/feature/y/skills'], { library, env });
+    assert.equal(none.json.errors[0].code, 'REF_NOT_FOUND');
+    assert.match(none.json.errors[0].message, /No branch or tag .* "feature\/y\/skills"/);
+  });
+
   it('refuses an existing skill unless --replace, and keeps its tags when replacing', () => {
     makeRepo('one', { 'SKILL.md': skillMd('solo', 'from github') });
     createSkillDir(path.join(library, 'skills'), 'solo', skillMd('solo', 'local'));

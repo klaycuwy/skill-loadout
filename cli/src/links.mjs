@@ -6,13 +6,12 @@ import {
   knownMissing,
   pathsEqual,
   realpathSyncNative,
+  isGitMetadataEntry,
   unlinkSyncSafe,
-  writeFileAtomic,
 } from './fs-utils.mjs';
-import { getExpectedSkillDir, getLibrarySkillsDir, hasValidSkillInLibrary } from './library.mjs';
+import { getExpectedSkillDir, getLibrarySkillsDir, getTrashRoot, hasValidSkillInLibrary } from './library.mjs';
 import { getTargetByDir, sha256File } from './registry.mjs';
 import {
-  isMarkerAllHardlinked,
   isToolGeneratedEntry,
   readMirrorMarker,
   safeRemoveDirectory,
@@ -23,6 +22,9 @@ import { isPathInside } from './commands/import.mjs';
 // ---------------------------------------------------------------------------
 // Symlink & Mirror inspection / ownership checks
 // ---------------------------------------------------------------------------
+
+/** Detail of a mirror made by an older version whose files are still the library's own files. */
+const MIRROR_SHARED_DETAIL = 'mirror shares files with the library';
 
 function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
   const linkPath = path.join(workspace, targetDir, skillName);
@@ -137,6 +139,33 @@ function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
   };
 }
 
+/**
+ * Whether this very file (same inode, so the same bytes) is also part of a trashed copy of the
+ * skill. Only used for hard-linked mirrors made by older versions, see inspectMirrorLink.
+ */
+function isFileKeptInTrash(libraryRoot, skillName, relPosix, lst) {
+  if (lst.ino === 0 || !(lst.nlink > 1)) return false;
+  const trashRoot = getTrashRoot(libraryRoot);
+  let ids;
+  try {
+    ids = fs.readdirSync(trashRoot);
+  } catch {
+    return false;
+  }
+  // Trash ids start with the skill name, cut short for very long names (buildTrashEntryId).
+  const prefix = skillName.slice(0, 180);
+  for (const id of ids) {
+    if (!id.startsWith(prefix)) continue;
+    try {
+      const st = fs.lstatSync(path.join(trashRoot, id, ...relPosix.split('/')));
+      if (st.dev === lst.dev && st.ino === lst.ino) return true;
+    } catch {
+      // not in this trashed copy
+    }
+  }
+  return false;
+}
+
 function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
   const linkPath = path.join(workspace, targetDir, skillName);
   if (knownMissing(linkPath)) {
@@ -225,7 +254,8 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
     };
   }
 
-  const hardlinked = isMarkerAllHardlinked(marker);
+  // True while any file is still the library's own file: a mirror made by an older version.
+  let hardlinked = false;
 
   // Inspect library skill tree if present
   const libValid = hasValidSkillInLibrary(libraryRoot, skillName);
@@ -246,16 +276,22 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
       markerAncestors.add(parts.slice(0, i).join('/'));
     }
   }
+  // Older versions also mirrored a repository's `.git`. Its empty folders (refs/tags, ...) are in
+  // neither the marker nor the library tree, but they are ours when that `.git` is in the marker.
+  const isInsideMirroredGitDir = (rel) => {
+    const parts = rel.split('/');
+    const i = parts.findIndex((p) => isGitMetadataEntry(p));
+    return i >= 0 && markerAncestors.has(parts.slice(0, i + 1).join('/'));
+  };
 
   // Walk mirror directory without following symlinks
   const mirrorDirs = new Set();
   const mirrorFiles = new Map(); // relPosix -> { absPath, size, mtimeMs, dev, ino, sha256, statMatchesMarker }
   const mirrorSymlinks = new Map(); // relPosix -> rawTarget
   let userModified = false;
-  // Refresh marker sha256/size/mtimeMs when a hard-linked file was edited in place through the
-  // library so a later rename-replace will still recognize those bytes as ours (not a user edit).
-  let markerNeedsRefresh = false;
-  const refreshedMarkerEntries = new Map();
+  // Set when a file is fine to replace but the marker no longer describes it: rebuild the mirror,
+  // or the next library update would mistake that file for a user edit.
+  let markerOutdated = false;
   const nowMs = Date.now();
   // Avoid trusting mtime equality for files modified within the current clock tick window.
   const RACY_MTIME_WINDOW_MS = 100;
@@ -296,7 +332,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         mirrorDirs.add(relPosix);
         walkMirror(absPath, relPosix);
         const inLibDirs = libTree ? libTree.dirs.has(relPosix) : false;
-        if (!inLibDirs && !markerAncestors.has(relPosix)) {
+        if (!inLibDirs && !markerAncestors.has(relPosix) && !isInsideMirroredGitDir(relPosix)) {
           userModified = true;
         }
         continue;
@@ -320,12 +356,12 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         }
 
         const libFile = libTree ? libTree.files.get(relPosix) : null;
-        const stillHardlinkedToLib =
-          rec.hardlink === true &&
-          libFile != null &&
-          lst.ino !== 0 &&
-          libFile.dev === lst.dev &&
-          libFile.ino === lst.ino;
+        // Mirrors made by older versions are hard links. While the inode is still the library's own,
+        // the content cannot differ from the library, so replacing the link by a copy loses nothing.
+        if (rec.hardlink === true && libFile != null && lst.ino !== 0 && libFile.dev === lst.dev && libFile.ino === lst.ino) {
+          hardlinked = true;
+          continue;
+        }
 
         // Cheap fast-path: skip hashing when size and mtime still match the marker and the file
         // is outside the coarse-mtime racy window.
@@ -335,24 +371,6 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
           lst.mtimeMs === rec.mtimeMs &&
           Math.abs(nowMs - lst.mtimeMs) >= RACY_MTIME_WINDOW_MS;
         mEntry.statMatchesMarker = statMatchesMarker;
-
-        if (stillHardlinkedToLib) {
-          if (!statMatchesMarker) {
-            const mSha = sha256File(absPath);
-            mEntry.sha256 = mSha;
-            if (mSha !== rec.sha256 || lst.size !== rec.size || rec.mtimeMs !== lst.mtimeMs) {
-              markerNeedsRefresh = true;
-              refreshedMarkerEntries.set(relPosix, {
-                ...rec,
-                size: lst.size,
-                mtimeMs: lst.mtimeMs,
-                sha256: mSha,
-              });
-            }
-          }
-          continue;
-        }
-
         if (statMatchesMarker) {
           // Bytes still match what the marker recorded, so the mirror was not edited by the user.
           continue;
@@ -360,29 +378,18 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
         const mSha = sha256File(absPath);
         mEntry.sha256 = mSha;
-        const matchesRecordedHash = lst.size === rec.size && mSha === rec.sha256;
-        // A hard-linked mirror file shares its content with the library file it was linked from.
-        // If that library file was edited in place (editor save, `>>`, or a save through
-        // .claude/skills/<name>) the mirror's bytes change too, so the hash in the marker goes
-        // stale. That was harmless while the inode still matched the library, but as soon as the
-        // library copy was replaced (import/install --replace, trash restore --replace, rename
-        // replace, or sync scripts) the inode no longer matched and the mirror looked "modified
-        // by user" forever: it could not be resynced, disabled or removed.
-        //
-        // If the file still has another hard link (nlink > 1), the same bytes live on somewhere
-        // else (the old library copy now in .trash/, or another workspace's mirror), so replacing
-        // or deleting this mirror loses nothing. Only a file whose bytes match neither the marker
-        // nor the current library and has no other hard links (nlink == 1) is protected as a user
-        // edit.
-        const editedButStillShared =
-          rec.hardlink === true && lst.ino !== 0 && typeof lst.nlink === 'number' && lst.nlink > 1;
+        if (lst.size === rec.size && mSha === rec.sha256) continue;
+
+        // The bytes are not the recorded ones. Replacing the file is safe only if they exist
+        // elsewhere: in the current library, or (old hard links only) in a trashed copy of this
+        // skill, which is where `--replace` moves the previous library version after it had been
+        // edited in place. "Has another hard link" alone proves nothing: that other link may be
+        // the mirror of another workspace, and migrating both would lose the last copy.
         const matchesCurrentLib =
-          !matchesRecordedHash &&
-          !editedButStillShared &&
-          libFile != null &&
-          lst.size === libFile.size &&
-          mSha === getLibSha(relPosix, libFile);
-        if (!matchesRecordedHash && !editedButStillShared && !matchesCurrentLib) {
+          libFile != null && lst.size === libFile.size && mSha === getLibSha(relPosix, libFile);
+        if (matchesCurrentLib || (rec.hardlink === true && isFileKeptInTrash(libraryRoot, skillName, relPosix, lst))) {
+          markerOutdated = true;
+        } else {
           userModified = true;
         }
         continue;
@@ -394,23 +401,6 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
   }
 
   walkMirror(linkPath, '');
-
-  // Best-effort refresh of stale marker hashes after observing in-place edits on hard-linked files.
-  // Never rewrite markers of user-modified mirrors; ignore I/O errors so read-only workspaces work.
-  if (!userModified && markerNeedsRefresh && refreshedMarkerEntries.size > 0) {
-    try {
-      const nextFiles = { ...marker.files };
-      for (const [relPosix, nextRec] of refreshedMarkerEntries.entries()) {
-        nextFiles[relPosix] = nextRec;
-      }
-      writeFileAtomic(
-        path.join(linkPath, MIRROR_MARKER_FILENAME),
-        JSON.stringify({ ...marker, files: nextFiles }, null, 2) + '\n'
-      );
-    } catch {
-      // ignore best-effort marker refresh failure
-    }
-  }
 
   if (userModified) {
     return {
@@ -440,7 +430,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
   // Compare mirror against current library skill tree
   let missingFiles = false;
-  let outOfDate = false;
+  let outOfDate = markerOutdated;
 
   for (const relPosix of libTree.files.keys()) {
     if (!mirrorFiles.has(relPosix)) {
@@ -489,7 +479,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
     }
   }
 
-  // Check file identity (same inode for hardlink; stat fast-path then sha256 for copy)
+  // Check file content (stat fast-path, then sha256)
   if (!missingFiles && !outOfDate) {
     for (const [relPosix, lFile] of libTree.files.entries()) {
       const mFile = mirrorFiles.get(relPosix);
@@ -498,35 +488,20 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         missingFiles = true;
         break;
       }
-      if (rec.hardlink === true) {
-        const sameInode = mFile.ino !== 0 && mFile.dev === lFile.dev && mFile.ino === lFile.ino;
-        if (!sameInode) {
-          if (mFile.ino !== 0 || mFile.size !== lFile.size) {
-            outOfDate = true;
-            break;
-          }
-          const mSha = mFile.sha256 !== null ? mFile.sha256 : sha256File(mFile.absPath);
-          if (mSha !== getLibSha(relPosix, lFile)) {
-            outOfDate = true;
-            break;
-          }
-        }
-      } else {
-        if (mFile.size !== lFile.size) {
+      if (mFile.size !== lFile.size) {
+        outOfDate = true;
+        break;
+      }
+      const libStatUnchanged =
+        mFile.statMatchesMarker &&
+        typeof rec.libMtimeMs === 'number' &&
+        lFile.mtimeMs === rec.libMtimeMs &&
+        Math.abs(nowMs - lFile.mtimeMs) >= RACY_MTIME_WINDOW_MS;
+      if (!libStatUnchanged) {
+        const mSha = mFile.sha256 !== null ? mFile.sha256 : sha256File(mFile.absPath);
+        if (mSha !== getLibSha(relPosix, lFile)) {
           outOfDate = true;
           break;
-        }
-        const libStatUnchanged =
-          mFile.statMatchesMarker &&
-          typeof rec.libMtimeMs === 'number' &&
-          lFile.mtimeMs === rec.libMtimeMs &&
-          Math.abs(nowMs - lFile.mtimeMs) >= RACY_MTIME_WINDOW_MS;
-        if (!libStatUnchanged) {
-          const mSha = mFile.sha256 !== null ? mFile.sha256 : sha256File(mFile.absPath);
-          if (mSha !== getLibSha(relPosix, lFile)) {
-            outOfDate = true;
-            break;
-          }
         }
       }
     }
@@ -539,6 +514,19 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         break;
       }
     }
+  }
+
+  if (hardlinked) {
+    return {
+      status: 'broken',
+      owned: true,
+      userModified: false,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: MIRROR_SHARED_DETAIL,
+    };
   }
 
   if (missingFiles) {
@@ -580,7 +568,8 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
 /**
  * True when an inspection result represents an owned, unmodified mirror that is lagging behind
- * the library (out-of-date files or missing newly-added files) and can be rebuilt safely.
+ * the library (out-of-date files or missing newly-added files), or still hard-linked to it by an
+ * older version, and can be rebuilt safely.
  */
 export function isStaleMirrorInfo(info) {
   return Boolean(
@@ -590,7 +579,9 @@ export function isStaleMirrorInfo(info) {
       info.owned === true &&
       !info.userModified &&
       !info.legacySymlink &&
-      (info.detail === 'mirror out of date' || info.detail === 'mirror missing files')
+      (info.detail === 'mirror out of date' ||
+        info.detail === 'mirror missing files' ||
+        info.detail === MIRROR_SHARED_DETAIL)
   );
 }
 

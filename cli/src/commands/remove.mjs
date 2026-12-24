@@ -30,13 +30,14 @@ import { readWorkspaceRegistry } from '../registry.mjs';
 import { inspectGlobalLink, inspectLink, removeManagedEntry } from '../links.mjs';
 import { dropUnrelatedConflicts, syncGlobalSkills } from '../global-sync.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
+import { settleModifiedMirror } from '../modified.mjs';
 import { chooseExitCode } from './list.mjs';
 
 // ---------------------------------------------------------------------------
 // Remove command
 // ---------------------------------------------------------------------------
 
-export function cmdRemove({ workspace, library, home, name, dryRun }) {
+export function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
   if (!name) {
     return {
       exitCode: EXIT_CODES.USAGE,
@@ -148,6 +149,10 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
   const wsReports = [];
   const blockingWorkspaces = [];
   const wsPlans = [];
+  // Every copy the user edited, in all workspaces and global folders, so that the caller can show
+  // them and ask once. With --modified they no longer block: they are trashed or kept instead.
+  const modifiedCopies = [];
+  const settled = [];
 
   // (v1.0.0 review A#7) Read-only precheck over every affected workspace before any
   // mutation, so a blocker in one workspace leaves all the others untouched too.
@@ -183,8 +188,13 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
       continue;
     }
 
+    for (const { target, info } of targetInfos) {
+      if (info.userModified) {
+        modifiedCopies.push({ scope: 'workspace', workspace: wsPath, target: target.dir, path: info.path });
+      }
+    }
     const modErrors = targetInfos
-      .filter(({ info }) => info.userModified)
+      .filter(({ info }) => info.userModified && !modified)
       .map(({ info }) =>
         makeError(
           'LINK_CONFLICT',
@@ -209,11 +219,17 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
   }));
   const globalBlockingErrors = [];
   const globalRemoved = [];
+  for (const { gTarget, info } of globalTargetInfos) {
+    // A workspace opened at the home folder was already listed above with the same path.
+    if (info.userModified && !modifiedCopies.some((m) => m.path === info.path)) {
+      modifiedCopies.push({ scope: 'global', workspace: null, target: gTarget.key, path: info.path });
+    }
+  }
 
   if (blockingWorkspaces.length === 0) {
     // Check if any global mirror is user-modified before removing any global link
     for (const { info } of globalTargetInfos) {
-      if (info.userModified) {
+      if (info.userModified && !modified) {
         globalBlockingErrors.push(
           makeError(
             'LINK_CONFLICT',
@@ -254,6 +270,8 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
         name,
         dryRun,
         workspaces: wsReports,
+        modified: modifiedCopies,
+        settled,
         trashedTo: null,
         errors,
       },
@@ -275,6 +293,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
         name,
         dryRun: true,
         workspaces: wsReports,
+        modified: modifiedCopies,
         trashedTo: null,
         errors: [],
       },
@@ -311,13 +330,13 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
       }
 
       if (info.userModified) {
-        wsBlockingErrors.push(
-          makeError(
-            'LINK_CONFLICT',
-            `Left user-modified mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
-            { name, path: info.path }
-          )
-        );
+        try {
+          settled.push(settleModifiedMirror(library, name, info.path, modified, { workspace: wsPath, target: target.dir }));
+        } catch (err) {
+          wsBlockingErrors.push(
+            makeError('IO_ERROR', `Failed to ${modified || 'remove'} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path })
+          );
+        }
         continue;
       }
 
@@ -351,8 +370,21 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
   }
 
   if (blockingWorkspaces.length === 0 && globalBlockingErrors.length === 0) {
-    for (const { gTarget, info } of globalTargetInfos) {
+    for (const { gTarget } of globalTargetInfos) {
+      // Inspected again: a workspace opened at the home folder shares these folders.
+      const info = inspectGlobalLink(home, library, gTarget, name);
       if (info.status === 'missing') continue;
+      if (info.userModified) {
+        try {
+          if (!modified) throw new Error('it was edited just now');
+          settled.push(settleModifiedMirror(library, name, info.path, modified, { target: gTarget.key }));
+        } catch (err) {
+          globalBlockingErrors.push(
+            makeError('IO_ERROR', `Failed to ${modified || 'remove'} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path })
+          );
+        }
+        continue;
+      }
       if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
         try {
           removeManagedEntry(info.path, {
@@ -456,6 +488,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
       name,
       dryRun: false,
       workspaces: wsReports,
+      settled,
       trashedTo,
       globalRemoved,
       globalSync: {

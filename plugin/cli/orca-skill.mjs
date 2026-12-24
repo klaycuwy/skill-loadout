@@ -27,6 +27,8 @@ export const META_FILENAME = 'meta.json';
 export const META_VERSION = 1;
 export const WORKSPACES_FILENAME = 'workspaces.json';
 export const WORKSPACES_VERSION = 1;
+/** Held while a command changes the library or a workspace; see lock.mjs. */
+const LOCK_FILENAME = '.orca-skill.lock';
 export const TRASH_DIRNAME = '.trash';
 export const TRASH_META_DIRNAME = '.meta';
 export const TRASH_META_VERSION = 1;
@@ -90,7 +92,7 @@ const DEFAULT_LINK_MODE =
 /**
  * Single editable table of target project-level skill directories.
  * mode: 'symlink' creates a directory symlink; 'mirror' creates a real directory
- * with hard-linked (or copied on EXDEV/EPERM) files and an ownership marker.
+ * holding independent copies of the files and an ownership marker.
  * On Windows, all targets default to 'mirror' so no Administrator / Developer Mode
  * symlink privilege is required.
  */
@@ -532,6 +534,14 @@ function writeFileAtomic(filePath, content, mode) {
   }
 }
 
+/**
+ * `.git` at any depth, as a folder (a clone) or a file (a submodule or linked worktree). It is
+ * never part of a skill: copying it wastes space and would nest one repository in another.
+ */
+function isGitMetadataEntry(name) {
+  return name.toLowerCase() === '.git';
+}
+
 function toPosixPath(p) {
   return p.split(path.sep).join('/');
 }
@@ -549,34 +559,300 @@ function formatTimestamp(date = new Date()) {
 }
 
 // ---------------------------------------------------------------------------
+// One lock per library, held while a command changes anything
+//
+// Every change is read-modify-write on shared files (.orca-skills.json, meta.json,
+// workspaces.json, git's info/exclude) plus the folders they describe. Two processes doing that at
+// the same time dropped each other's updates. A single lock instead of one per file means there is
+// no lock order to get wrong, hence no deadlock.
+//
+// The lock is a file created with O_EXCL (`wx`), which is atomic on Linux, macOS and Windows and
+// needs no native module. Read-only commands and downloads never take it.
+// ---------------------------------------------------------------------------
+
+/** Set by a process that holds the lock for the CLI processes it starts (scripts/sync-*.mjs). */
+export const LOCK_TOKEN_ENV = 'ORCA_SKILL_LOCK_TOKEN';
+const LOCK_TIMEOUT_MS = 10_000;
+/** A recorded owner this old is not trusted even if its pid exists: pids are reused. */
+const LOCK_MAX_AGE_MS = 10 * 60_000;
+/** The file is created first and filled right after; empty for longer means its owner died. */
+const LOCK_UNREADABLE_GRACE_MS = 10_000;
+
+/** Lock held by this process: { path, token, depth }. Commands call each other, so it nests. */
+let heldLock = null;
+
+function lockTimeoutMs() {
+  const raw = Number(process.env.ORCA_SKILL_LOCK_TIMEOUT_MS);
+  return process.env.ORCA_SKILL_LOCK_TIMEOUT_MS && Number.isFinite(raw) && raw >= 0 ? raw : LOCK_TIMEOUT_MS;
+}
+
+function readLock(lockPath) {
+  try {
+    const { mtimeMs } = fs.statSync(lockPath);
+    let owner = null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      if (parsed && typeof parsed.token === 'string') owner = parsed;
+    } catch {
+      // being written right now, or left half-written
+    }
+    return { exists: true, mtimeMs, owner };
+  } catch {
+    return { exists: false };
+  }
+}
+
+function isStaleLock({ mtimeMs, owner }) {
+  if (!owner) return Date.now() - mtimeMs > LOCK_UNREADABLE_GRACE_MS;
+  if (owner.released === true) return true;
+  if (!(Date.now() - owner.at < LOCK_MAX_AGE_MS)) return true;
+  // Pids mean nothing on another machine that shares the library over a network drive.
+  if (owner.host !== os.hostname()) return false;
+  try {
+    process.kill(owner.pid, 0);
+    return false;
+  } catch (err) {
+    return Boolean(err && err.code === 'ESRCH');
+  }
+}
+
+/**
+ * Remove a lock whose owner is gone. Several waiters find it at the same moment; without a second
+ * lock around "check again, then delete", a slow one would delete the lock a faster one has just
+ * taken, and two processes would run at once.
+ */
+function breakStaleLock(lockPath) {
+  const breakPath = `${lockPath}.break`;
+  try {
+    fs.closeSync(fs.openSync(breakPath, 'wx'));
+  } catch {
+    const other = readLock(breakPath);
+    if (other.exists && Date.now() - other.mtimeMs > LOCK_UNREADABLE_GRACE_MS) {
+      try {
+        unlinkSyncSafe(breakPath);
+      } catch {
+        // someone else removed it
+      }
+    }
+    return;
+  }
+  try {
+    const current = readLock(lockPath);
+    if (current.exists && isStaleLock(current)) unlinkSyncSafe(lockPath);
+  } catch {
+    // try again on the next round
+  } finally {
+    try {
+      unlinkSyncSafe(breakPath);
+    } catch {
+      // removed after the grace period by the next waiter
+    }
+  }
+}
+
+/** Where the lock goes when the library folder is missing or read-only: still one per library. */
+function fallbackLockPath(libraryRoot) {
+  const key = crypto.createHash('sha256').update(canonicalPath(libraryRoot)).digest('hex').slice(0, 16);
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'user';
+  return path.join(os.tmpdir(), `orca-skill-${uid}-${key}.lock`);
+}
+
+/** Returns 'taken', 'busy' or 'unusable' (this location cannot hold a lock file). */
+function tryCreateLock(lockPath, token) {
+  let fd;
+  try {
+    fd = fs.openSync(lockPath, 'wx');
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return 'busy';
+    // Windows also answers EPERM/EACCES for a moment while the previous lock is being deleted.
+    if (IS_WINDOWS && err && (err.code === 'EPERM' || err.code === 'EACCES')) return 'denied';
+    return 'unusable';
+  }
+  try {
+    fs.writeSync(fd, JSON.stringify({ pid: process.pid, host: os.hostname(), token, at: Date.now() }));
+    fs.closeSync(fd);
+    return 'taken';
+  } catch {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // already closed
+    }
+    try {
+      unlinkSyncSafe(lockPath);
+    } catch {
+      // expires as an unreadable lock
+    }
+    return 'unusable';
+  }
+}
+
+/** Take the library lock; false when it stayed busy for `timeoutMs`. Pair with releaseLibraryLock. */
+export function acquireLibraryLock(libraryRoot, timeoutMs = lockTimeoutMs()) {
+  if (heldLock) {
+    heldLock.depth += 1;
+    return true;
+  }
+  let lockPath = path.join(libraryRoot, LOCK_FILENAME);
+  const inherited = process.env[LOCK_TOKEN_ENV];
+  if (inherited && readLock(lockPath).owner?.token === inherited) {
+    // The parent process holds the lock and waits for us: waiting for it would be a deadlock.
+    heldLock = { path: null, token: inherited, depth: 1 };
+    return true;
+  }
+
+  const token = crypto.randomBytes(12).toString('hex');
+  const startedAt = Date.now();
+  let deniedSince = null;
+  for (;;) {
+    let state = tryCreateLock(lockPath, token);
+    if (state === 'taken') {
+      heldLock = { path: lockPath, token, depth: 1 };
+      return true;
+    }
+    if (state === 'denied') {
+      deniedSince ??= Date.now();
+      // Not a deletion in progress: the folder really is read-only.
+      if (Date.now() - deniedSince > 1000 && !readLock(lockPath).exists) state = 'unusable';
+    } else {
+      deniedSince = null;
+    }
+    if (state === 'unusable') {
+      const fallback = fallbackLockPath(libraryRoot);
+      if (lockPath === fallback) return false;
+      lockPath = fallback;
+      continue;
+    }
+    const current = readLock(lockPath);
+    if (current.exists && isStaleLock(current)) breakStaleLock(lockPath);
+    else if (Date.now() - startedAt >= timeoutMs) return false;
+    // Random, so that many waiters do not retry in step.
+    if (current.exists) sleepSyncMs(10 + Math.floor(Math.random() * 30));
+    if (Date.now() - startedAt >= timeoutMs + LOCK_UNREADABLE_GRACE_MS) return false;
+  }
+}
+
+export function releaseLibraryLock() {
+  if (!heldLock) return;
+  heldLock.depth -= 1;
+  if (heldLock.depth > 0) return;
+  const { path: lockPath, token } = heldLock;
+  heldLock = null;
+  if (lockPath === null) return; // the parent's lock
+  // Never delete a lock that was taken over because this process was suspended for too long.
+  if (readLock(lockPath).owner?.token !== token) return;
+  try {
+    unlinkSyncSafe(lockPath);
+  } catch {
+    try {
+      // A virus scanner may keep the file open on Windows; mark it free instead.
+      fs.writeFileSync(lockPath, JSON.stringify({ token, released: true }));
+    } catch {
+      // expires by owner pid
+    }
+  }
+}
+
+/** Token for child CLI processes started while this process holds the lock (LOCK_TOKEN_ENV). */
+export function heldLockToken() {
+  return heldLock ? heldLock.token : null;
+}
+
+function lockTimeoutResult(base) {
+  return {
+    exitCode: EXIT_CODES.FAILURE,
+    payload: {
+      ok: false,
+      ...base,
+      errors: [
+        makeError(
+          'LOCK_TIMEOUT',
+          `Another orca-skill process is changing this library; nothing was changed. Try again in a moment. If none is running, delete ${path.join(base.library, LOCK_FILENAME)}`,
+          { path: path.join(base.library, LOCK_FILENAME) }
+        ),
+      ],
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // SKILL.md YAML frontmatter parser (tolerant, zero dependencies)
 // ---------------------------------------------------------------------------
 
-function unquoteYamlScalar(raw) {
+const DOUBLE_QUOTE_ESCAPES = { n: '\n', r: '\r', t: '\t', 0: '\0' };
+
+/** A plain (unquoted) scalar: drop an inline comment, which needs whitespace before the `#`. */
+function plainYamlScalar(raw) {
   const s = raw.trim();
-  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
-    return s.slice(1, -1).replace(/''/g, "'");
-  }
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    let out = '';
-    for (let i = 1; i < s.length - 1; i++) {
-      if (s[i] === '\\' && i + 1 < s.length - 1) {
-        const next = s[i + 1];
-        if (next === 'n') { out += '\n'; i++; }
-        else if (next === 'r') { out += '\r'; i++; }
-        else if (next === 't') { out += '\t'; i++; }
-        else if (next === '"') { out += '"'; i++; }
-        else if (next === '\\') { out += '\\'; i++; }
-        else { out += next; i++; }
-      } else {
-        out += s[i];
-      }
-    }
-    return out;
-  }
-  // Strip inline comment preceded by whitespace on unquoted scalar
   const commentIdx = s.search(/\s+#/);
   return (commentIdx >= 0 ? s.slice(0, commentIdx) : s).trim();
+}
+
+/**
+ * Read a quoted scalar that starts in `first` and may go on in the indented lines from `next`.
+ * Returns { value, next } (the line after the closing quote), or null when it is not a well-formed
+ * quoted value; the caller then shows the text as it is rather than hiding it.
+ *
+ * Line breaks fold as in YAML: one becomes a space, each further blank line a newline, and in double
+ * quotes a backslash at the end of a line joins without a space.
+ */
+function readQuotedScalar(first, lines, next) {
+  const quote = first[0];
+  let text = first.slice(1);
+  let out = '';
+  for (;;) {
+    let joined = false;
+    let pendingSpace = ''; // whitespace before a line break is not part of the value
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === quote) {
+        if (quote === "'" && text[i + 1] === "'") {
+          out += pendingSpace + "'";
+          pendingSpace = '';
+          i++;
+          continue;
+        }
+        // Only a comment may follow the closing quote.
+        if (!/^(\s+#.*|\s*)$/.test(text.slice(i + 1))) return null;
+        return { value: out + pendingSpace, next };
+      }
+      if (ch === ' ' || ch === '\t') {
+        pendingSpace += ch;
+        continue;
+      }
+      out += pendingSpace;
+      pendingSpace = '';
+      if (quote === '"' && ch === '\\') {
+        const esc = text[i + 1];
+        if (esc === undefined) {
+          joined = true;
+          break;
+        }
+        const code = /^(?:x([0-9a-f]{2})|u([0-9a-f]{4}))/i.exec(text.slice(i + 1));
+        if (code) {
+          out += String.fromCharCode(Number.parseInt(code[1] || code[2], 16));
+          i += code[0].length;
+        } else {
+          out += DOUBLE_QUOTE_ESCAPES[esc] ?? esc;
+          i++;
+        }
+        continue;
+      }
+      out += ch;
+    }
+
+    let blanks = 0;
+    while (next < lines.length && lines[next].trim() === '') {
+      blanks++;
+      next++;
+    }
+    // A line without indentation is the next key: the quote was never closed.
+    if (next >= lines.length || !/^\s/.test(lines[next])) return null;
+    if (blanks > 0) out += '\n'.repeat(blanks);
+    else if (!joined) out += ' ';
+    text = lines[next].trimStart();
+    next++;
+  }
 }
 
 export function parseSkillFrontmatter(content) {
@@ -691,18 +967,32 @@ export function parseSkillFrontmatter(content) {
       continue;
     }
 
-    // Plain or quoted value (possibly with indented continuation lines for plain scalars)
-    if (rest.length > 0) {
-      let value = unquoteYamlScalar(rest);
-      const isQuoted = (rest.startsWith('"') && rest.endsWith('"')) || (rest.startsWith("'") && rest.endsWith("'"));
-      if (!isQuoted) {
-        const cont = [value];
-        while (i < fmLines.length && /^\s+\S/.test(fmLines[i])) {
-          cont.push(fmLines[i].trim());
-          i++;
-        }
-        value = cont.join(' ');
+    // Quoted value, on the key's own line or starting on the next one
+    let quotedStart = rest;
+    let quotedNext = i;
+    if (rest === '' && i < fmLines.length && /^\s+['"]/.test(fmLines[i])) {
+      quotedStart = fmLines[i].trimStart();
+      quotedNext = i + 1;
+    }
+    if (quotedStart.startsWith('"') || quotedStart.startsWith("'")) {
+      const quoted = readQuotedScalar(quotedStart, fmLines, quotedNext);
+      if (quoted) {
+        i = quoted.next;
+        const value = quoted.value.trim();
+        if (key === 'name' && value) result.name = value;
+        if (key === 'description') result.description = value;
+        continue;
       }
+    }
+
+    // Plain value, possibly with indented continuation lines
+    if (rest.length > 0) {
+      const cont = [plainYamlScalar(rest)];
+      while (i < fmLines.length && /^\s+\S/.test(fmLines[i])) {
+        cont.push(fmLines[i].trim());
+        i++;
+      }
+      const value = cont.join(' ');
       if (key === 'name' && value) result.name = value;
       if (key === 'description') result.description = value;
     } else {
@@ -800,6 +1090,7 @@ function writeTrashMetaBestEffort(libraryRoot, id, info) {
       name: info.name,
       trashedAt: info.trashedAt || new Date().toISOString(),
       reason: info.reason || 'remove',
+      ...(info.from ? { from: info.from } : {}),
       ...(info.meta && typeof info.meta === 'object' && !Array.isArray(info.meta) ? { meta: info.meta } : {}),
     };
     writeFileAtomic(getTrashMetaPath(libraryRoot, id), JSON.stringify(record, null, 2) + '\n');
@@ -827,15 +1118,17 @@ function removeTrashMetaBestEffort(libraryRoot, id) {
   }
 }
 
-function isValidTrashSkillDir(entryDir) {
+function isValidTrashSkillDir(libraryRoot, id) {
+  const entryDir = path.join(getTrashRoot(libraryRoot), id);
   try {
     const lst = fs.lstatSync(entryDir);
     if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
-    const mdStat = fs.statSync(path.join(entryDir, SKILL_FILENAME));
-    return mdStat.isFile();
   } catch {
     return false;
   }
+  // An edited copy can lack SKILL.md because that file is what the user deleted. The rest must
+  // still be visible in the trash, not silently lost there.
+  return hasSkillFile(entryDir) || readTrashMeta(libraryRoot, id)?.reason === MODIFIED_TRASH_REASON;
 }
 
 function countTrashEntries(libraryRoot) {
@@ -869,7 +1162,7 @@ function readTrashEntries(libraryRoot) {
     const id = entry.name;
     if (!isValidTrashId(id)) continue;
     const entryDir = path.join(trashRoot, id);
-    if (!isValidTrashSkillDir(entryDir)) continue;
+    if (!isValidTrashSkillDir(libraryRoot, id)) continue;
 
     const sidecar = readTrashMeta(libraryRoot, id);
     const fallback = parseTrashIdFallback(id);
@@ -902,6 +1195,9 @@ function readTrashEntries(libraryRoot) {
       description: fm.description || '',
       trashedAt,
       reason,
+      // Where an edited copy came from, and whether it can become a library skill again.
+      ...(typeof sidecar?.from?.path === 'string' ? { from: sidecar.from.path } : {}),
+      ...(hasSkillFile(entryDir) ? {} : { restorable: false }),
       tags,
       fileCount: countRegularFiles(entryDir),
       existsInLibrary: isValidSkillName(name) ? hasValidSkillInLibrary(libraryRoot, name) : false,
@@ -1156,7 +1452,7 @@ function countRegularFiles(dirPath) {
     }
     // The dirent already knows its type: no stat per file (slow on Windows).
     for (const d of dirents) {
-      if (d.isSymbolicLink()) continue;
+      if (d.isSymbolicLink() || isGitMetadataEntry(d.name)) continue;
       if (d.isDirectory()) {
         walk(path.join(curDir, d.name));
       } else if (d.isFile()) {
@@ -1436,7 +1732,7 @@ function readWorkspaceRegistry(libraryRoot, { pruneWrite = true } = {}) {
   return { ok: true, exists: true, path: regPath, workspaces: sorted, pruned };
 }
 
-function registerWorkspace(libraryRoot, workspace) {
+function registerWorkspace(libraryRoot, workspace, { checkOnly = false } = {}) {
   const regPath = getWorkspacesRegistryPath(libraryRoot);
   const realWs = canonicalPath(workspace);
   const existing = readWorkspaceRegistry(libraryRoot, { pruneWrite: false });
@@ -1459,11 +1755,11 @@ function registerWorkspace(libraryRoot, workspace) {
     sorted.length !== existing.workspaces.length ||
     sorted.some((v, idx) => v !== existing.workspaces[idx]);
 
-  if (needsWrite) {
+  if (needsWrite && !checkOnly) {
     fs.mkdirSync(libraryRoot, { recursive: true });
     writeFileAtomic(regPath, JSON.stringify({ version: WORKSPACES_VERSION, workspaces: sorted }, null, 2) + '\n');
   }
-  return { ok: true, path: regPath, workspaces: sorted };
+  return { ok: true, path: regPath, workspaces: sorted, needsWrite };
 }
 
 function sha256File(filePath) {
@@ -1482,7 +1778,7 @@ function getTargetByDir(dir) {
 }
 
 // ---------------------------------------------------------------------------
-// Mirror directory helpers (hardlink/copy, ownership marker, safe swap/remove)
+// Mirror directory helpers (copy, ownership marker, safe swap/remove)
 // ---------------------------------------------------------------------------
 
 /**
@@ -1515,39 +1811,25 @@ function safeRemoveDirectory(dirPath) {
 }
 
 /**
- * Hard-link srcFile to dstFile; fall back to copy on EXDEV/EPERM/etc.
- * Supports ORCA_SKILL_TEST_FORCE_EXDEV=1 for deterministic EXDEV fallback testing.
+ * Copy one library file into a mirror and return the marker fields describing the copy.
+ *
+ * Mirrors used to be hard links to the library. A hard link is the same file, so any program that
+ * writes in place (`>>`, many editors, an agent's edit tool) changed the library and every other
+ * workspace at once, without a trace. A mirror is therefore always an independent copy now.
+ * COPYFILE_FICLONE still shares disk blocks copy-on-write where the file system supports it.
+ *
+ * Size and hash are taken from the copy, not the source: if the library file changes while it is
+ * being copied, the marker must describe what is really in the mirror.
  */
-function hardlinkOrCopy(srcFile, dstFile, mode) {
+function copyMirrorFile(srcFile, dstFile, mode) {
+  fs.copyFileSync(srcFile, dstFile, fs.constants.COPYFILE_FICLONE);
   try {
-    if (process.env.ORCA_SKILL_TEST_FORCE_EXDEV === '1') {
-      const simErr = new Error('EXDEV: cross-device link not permitted (simulated)');
-      simErr.code = 'EXDEV';
-      throw simErr;
-    }
-    fs.linkSync(srcFile, dstFile);
-    return { hardlink: true };
-  } catch (err) {
-    if (
-      err &&
-      (err.code === 'EXDEV' ||
-        err.code === 'EPERM' ||
-        err.code === 'EACCES' ||
-        err.code === 'ENOTSUP' ||
-        err.code === 'EOPNOTSUPP' ||
-        err.code === 'EMLINK' ||
-        err.code === 'EROFS')
-    ) {
-      fs.copyFileSync(srcFile, dstFile);
-      try {
-        fs.chmodSync(dstFile, mode);
-      } catch {
-        // ignore chmod failures
-      }
-      return { hardlink: false };
-    }
-    throw err;
+    fs.chmodSync(dstFile, mode);
+  } catch {
+    // ignore chmod failures
   }
+  const st = fs.lstatSync(dstFile);
+  return { size: st.size, mtimeMs: st.mtimeMs, sha256: sha256File(dstFile) };
 }
 
 /**
@@ -1594,6 +1876,10 @@ function scanLibrarySkillTree(libSkillDir) {
 
     for (const d of dirents) {
       if (!relPrefix && d.name === MIRROR_MARKER_FILENAME) {
+        continue;
+      }
+      // A repository's history is not part of the skill (libraries filled by older versions have it).
+      if (isGitMetadataEntry(d.name)) {
         continue;
       }
       // Caches created by running the skill are never copied into mirrors (see isToolGeneratedEntry).
@@ -1693,15 +1979,6 @@ function readMirrorMarker(mirrorDir) {
   return { exists: true, valid: true, marker: parsed };
 }
 
-function isMarkerAllHardlinked(marker) {
-  for (const entry of Object.values(marker.files)) {
-    if (!entry || typeof entry !== 'object') continue;
-    if (entry.symlink !== undefined) continue;
-    if (entry.hardlink !== true) return false;
-  }
-  return true;
-}
-
 /**
  * Build a fresh mirror in a hidden temp sibling dir inside targetDirAbs, then
  * atomically swap it into `<targetDirAbs>/<skillName>` and safely remove any old entry.
@@ -1715,7 +1992,6 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
 
   const tree = scanLibrarySkillTree(libSkillDir);
   const markerFiles = {};
-  let allRegularHardlinked = true;
 
   try {
     fs.mkdirSync(tmpNew, { recursive: true });
@@ -1726,23 +2002,22 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
       fs.mkdirSync(dstDir, { recursive: true, mode });
     }
 
-    // Hardlink (or copy on EXDEV/EPERM) regular files
+    // Copy regular files
     const sortedFileKeys = Array.from(tree.files.keys()).sort(cmpAscii);
     for (const relPosix of sortedFileKeys) {
       const meta = tree.files.get(relPosix);
       const dstFile = path.join(tmpNew, ...relPosix.split('/'));
       fs.mkdirSync(path.dirname(dstFile), { recursive: true });
-      const { hardlink } = hardlinkOrCopy(meta.absPath, dstFile, meta.mode);
-      if (!hardlink) allRegularHardlinked = false;
-      // Record mtimeMs so read-only checks (list) can skip hashing unchanged files.
-      // For copies, dstFile gets its own mtime while libMtimeMs tracks the source library file.
-      const mirrorMtimeMs = hardlink ? meta.mtimeMs : fs.lstatSync(dstFile).mtimeMs;
+      const copied = copyMirrorFile(meta.absPath, dstFile, meta.mode);
+      // mtimeMs lets read-only checks (list) skip hashing unchanged copies; libMtimeMs does the
+      // same for the library file it came from. `hardlink: false` keeps the marker readable by
+      // older versions, which treat it as their copy fallback.
       markerFiles[relPosix] = {
-        size: meta.size,
-        mtimeMs: mirrorMtimeMs,
-        ...(hardlink ? {} : { libMtimeMs: meta.mtimeMs }),
-        sha256: sha256File(meta.absPath),
-        hardlink,
+        size: copied.size,
+        mtimeMs: copied.mtimeMs,
+        libMtimeMs: meta.mtimeMs,
+        sha256: copied.sha256,
+        hardlink: false,
       };
     }
 
@@ -1776,15 +2051,13 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
             symlink: linkTarget,
           };
         } else {
-          const { hardlink } = hardlinkOrCopy(resolvedTarget, dstLink, targetStat.mode & 0o777);
-          if (!hardlink) allRegularHardlinked = false;
-          const mirrorMtimeMs = hardlink ? targetStat.mtimeMs : fs.lstatSync(dstLink).mtimeMs;
+          const copied = copyMirrorFile(resolvedTarget, dstLink, targetStat.mode & 0o777);
           markerFiles[relPosix] = {
-            size: targetStat.size,
-            mtimeMs: mirrorMtimeMs,
-            ...(hardlink ? {} : { libMtimeMs: targetStat.mtimeMs }),
-            sha256: sha256File(resolvedTarget),
-            hardlink,
+            size: copied.size,
+            mtimeMs: copied.mtimeMs,
+            libMtimeMs: targetStat.mtimeMs,
+            sha256: copied.sha256,
+            hardlink: false,
           };
         }
       }
@@ -1864,15 +2137,98 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
     status: 'linked',
     owned: true,
     mode: 'mirror',
-    hardlinked: allRegularHardlinked,
+    hardlinked: false,
     path: destPath,
     target: tree.libReal,
   };
 }
 
 // ---------------------------------------------------------------------------
+// Mirrors the user has edited
+//
+// Nothing ever discards such a mirror on its own. Commands that would have to delete it stop with
+// MIRROR_MODIFIED (or REMOVE_BLOCKED) until the user picks one of two outcomes:
+//   trash: the edited folder moves to <lib>/.trash/ and can be restored from there;
+//   keep:  the folder stays where it is and becomes the project's own (only our marker is
+//          removed), so it is never managed, resynced or in the way of `remove` again.
+// ---------------------------------------------------------------------------
+
+const MODIFIED_CHOICES = Object.freeze(['trash', 'keep']);
+const MODIFIED_TRASH_REASON = 'modified-mirror';
+
+function mirrorModifiedError(name, mirrorPath) {
+  return makeError(
+    'MIRROR_MODIFIED',
+    `The copy of "${name}" at ${mirrorPath} was edited, so nothing was changed. Run again with --modified trash (move it to the trash) or --modified keep (leave it to the project)`,
+    { name, path: mirrorPath }
+  );
+}
+
+/** Move a folder, falling back to copy + delete when the trash is on another file system. */
+function moveDirectory(src, dst) {
+  try {
+    renameSyncSafe(src, dst);
+  } catch (err) {
+    if (!err || err.code !== 'EXDEV') throw err;
+    try {
+      fs.cpSync(src, dst, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+    } catch (copyErr) {
+      // The original is still complete; do not leave half a copy in the trash.
+      rmDirBestEffort(dst);
+      throw copyErr;
+    }
+    safeRemoveDirectory(src);
+  }
+}
+
+/**
+ * Apply the user's choice to one edited mirror (already identified by an inspection with
+ * `userModified`). Returns { action: 'trashed' | 'kept', path, trashId? }; throws on I/O errors.
+ */
+function settleModifiedMirror(library, name, mirrorPath, choice, { workspace = null, target = null } = {}) {
+  // Look again right before acting: the inspection may be older than another program's change.
+  const st = fs.lstatSync(mirrorPath);
+  if (st.isSymbolicLink() || !st.isDirectory() || !readMirrorMarker(mirrorPath).valid) {
+    throw new Error('it is no longer a managed copy');
+  }
+  if (choice === 'keep') {
+    unlinkSyncSafe(path.join(mirrorPath, MIRROR_MARKER_FILENAME));
+    return { action: 'kept', path: mirrorPath };
+  }
+  const alloc = allocateTrashPath(library, name, formatTimestamp());
+  const metaRes = readLibraryMeta(library);
+  // Written first: an entry without SKILL.md is only recognised in the trash by its sidecar.
+  writeTrashMetaBestEffort(library, alloc.id, {
+    name,
+    reason: MODIFIED_TRASH_REASON,
+    meta: metaRes.ok ? metaRes.data.skills[name] : null,
+    from: { workspace, target, path: mirrorPath },
+  });
+  moveDirectory(mirrorPath, alloc.path);
+  try {
+    // The marker describes a mirror; a restored skill must not carry it into the library.
+    unlinkSyncSafe(path.join(alloc.path, MIRROR_MARKER_FILENAME));
+  } catch {
+    // harmless leftover: library scans skip a marker at the top level
+  }
+  return { action: 'trashed', path: mirrorPath, trashId: alloc.id };
+}
+
+/** Trash entries normally need a SKILL.md; an edited copy is kept even when the user deleted it. */
+function hasSkillFile(entryDir) {
+  try {
+    return fs.statSync(path.join(entryDir, SKILL_FILENAME)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Symlink & Mirror inspection / ownership checks
 // ---------------------------------------------------------------------------
+
+/** Detail of a mirror made by an older version whose files are still the library's own files. */
+const MIRROR_SHARED_DETAIL = 'mirror shares files with the library';
 
 function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
   const linkPath = path.join(workspace, targetDir, skillName);
@@ -1987,6 +2343,33 @@ function inspectSymlinkLink(workspace, libraryRoot, targetDir, skillName) {
   };
 }
 
+/**
+ * Whether this very file (same inode, so the same bytes) is also part of a trashed copy of the
+ * skill. Only used for hard-linked mirrors made by older versions, see inspectMirrorLink.
+ */
+function isFileKeptInTrash(libraryRoot, skillName, relPosix, lst) {
+  if (lst.ino === 0 || !(lst.nlink > 1)) return false;
+  const trashRoot = getTrashRoot(libraryRoot);
+  let ids;
+  try {
+    ids = fs.readdirSync(trashRoot);
+  } catch {
+    return false;
+  }
+  // Trash ids start with the skill name, cut short for very long names (buildTrashEntryId).
+  const prefix = skillName.slice(0, 180);
+  for (const id of ids) {
+    if (!id.startsWith(prefix)) continue;
+    try {
+      const st = fs.lstatSync(path.join(trashRoot, id, ...relPosix.split('/')));
+      if (st.dev === lst.dev && st.ino === lst.ino) return true;
+    } catch {
+      // not in this trashed copy
+    }
+  }
+  return false;
+}
+
 function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
   const linkPath = path.join(workspace, targetDir, skillName);
   if (knownMissing(linkPath)) {
@@ -2075,7 +2458,8 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
     };
   }
 
-  const hardlinked = isMarkerAllHardlinked(marker);
+  // True while any file is still the library's own file: a mirror made by an older version.
+  let hardlinked = false;
 
   // Inspect library skill tree if present
   const libValid = hasValidSkillInLibrary(libraryRoot, skillName);
@@ -2096,16 +2480,22 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
       markerAncestors.add(parts.slice(0, i).join('/'));
     }
   }
+  // Older versions also mirrored a repository's `.git`. Its empty folders (refs/tags, ...) are in
+  // neither the marker nor the library tree, but they are ours when that `.git` is in the marker.
+  const isInsideMirroredGitDir = (rel) => {
+    const parts = rel.split('/');
+    const i = parts.findIndex((p) => isGitMetadataEntry(p));
+    return i >= 0 && markerAncestors.has(parts.slice(0, i + 1).join('/'));
+  };
 
   // Walk mirror directory without following symlinks
   const mirrorDirs = new Set();
   const mirrorFiles = new Map(); // relPosix -> { absPath, size, mtimeMs, dev, ino, sha256, statMatchesMarker }
   const mirrorSymlinks = new Map(); // relPosix -> rawTarget
   let userModified = false;
-  // Refresh marker sha256/size/mtimeMs when a hard-linked file was edited in place through the
-  // library so a later rename-replace will still recognize those bytes as ours (not a user edit).
-  let markerNeedsRefresh = false;
-  const refreshedMarkerEntries = new Map();
+  // Set when a file is fine to replace but the marker no longer describes it: rebuild the mirror,
+  // or the next library update would mistake that file for a user edit.
+  let markerOutdated = false;
   const nowMs = Date.now();
   // Avoid trusting mtime equality for files modified within the current clock tick window.
   const RACY_MTIME_WINDOW_MS = 100;
@@ -2146,7 +2536,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         mirrorDirs.add(relPosix);
         walkMirror(absPath, relPosix);
         const inLibDirs = libTree ? libTree.dirs.has(relPosix) : false;
-        if (!inLibDirs && !markerAncestors.has(relPosix)) {
+        if (!inLibDirs && !markerAncestors.has(relPosix) && !isInsideMirroredGitDir(relPosix)) {
           userModified = true;
         }
         continue;
@@ -2170,12 +2560,12 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         }
 
         const libFile = libTree ? libTree.files.get(relPosix) : null;
-        const stillHardlinkedToLib =
-          rec.hardlink === true &&
-          libFile != null &&
-          lst.ino !== 0 &&
-          libFile.dev === lst.dev &&
-          libFile.ino === lst.ino;
+        // Mirrors made by older versions are hard links. While the inode is still the library's own,
+        // the content cannot differ from the library, so replacing the link by a copy loses nothing.
+        if (rec.hardlink === true && libFile != null && lst.ino !== 0 && libFile.dev === lst.dev && libFile.ino === lst.ino) {
+          hardlinked = true;
+          continue;
+        }
 
         // Cheap fast-path: skip hashing when size and mtime still match the marker and the file
         // is outside the coarse-mtime racy window.
@@ -2185,24 +2575,6 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
           lst.mtimeMs === rec.mtimeMs &&
           Math.abs(nowMs - lst.mtimeMs) >= RACY_MTIME_WINDOW_MS;
         mEntry.statMatchesMarker = statMatchesMarker;
-
-        if (stillHardlinkedToLib) {
-          if (!statMatchesMarker) {
-            const mSha = sha256File(absPath);
-            mEntry.sha256 = mSha;
-            if (mSha !== rec.sha256 || lst.size !== rec.size || rec.mtimeMs !== lst.mtimeMs) {
-              markerNeedsRefresh = true;
-              refreshedMarkerEntries.set(relPosix, {
-                ...rec,
-                size: lst.size,
-                mtimeMs: lst.mtimeMs,
-                sha256: mSha,
-              });
-            }
-          }
-          continue;
-        }
-
         if (statMatchesMarker) {
           // Bytes still match what the marker recorded, so the mirror was not edited by the user.
           continue;
@@ -2210,29 +2582,18 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
         const mSha = sha256File(absPath);
         mEntry.sha256 = mSha;
-        const matchesRecordedHash = lst.size === rec.size && mSha === rec.sha256;
-        // A hard-linked mirror file shares its content with the library file it was linked from.
-        // If that library file was edited in place (editor save, `>>`, or a save through
-        // .claude/skills/<name>) the mirror's bytes change too, so the hash in the marker goes
-        // stale. That was harmless while the inode still matched the library, but as soon as the
-        // library copy was replaced (import/install --replace, trash restore --replace, rename
-        // replace, or sync scripts) the inode no longer matched and the mirror looked "modified
-        // by user" forever: it could not be resynced, disabled or removed.
-        //
-        // If the file still has another hard link (nlink > 1), the same bytes live on somewhere
-        // else (the old library copy now in .trash/, or another workspace's mirror), so replacing
-        // or deleting this mirror loses nothing. Only a file whose bytes match neither the marker
-        // nor the current library and has no other hard links (nlink == 1) is protected as a user
-        // edit.
-        const editedButStillShared =
-          rec.hardlink === true && lst.ino !== 0 && typeof lst.nlink === 'number' && lst.nlink > 1;
+        if (lst.size === rec.size && mSha === rec.sha256) continue;
+
+        // The bytes are not the recorded ones. Replacing the file is safe only if they exist
+        // elsewhere: in the current library, or (old hard links only) in a trashed copy of this
+        // skill, which is where `--replace` moves the previous library version after it had been
+        // edited in place. "Has another hard link" alone proves nothing: that other link may be
+        // the mirror of another workspace, and migrating both would lose the last copy.
         const matchesCurrentLib =
-          !matchesRecordedHash &&
-          !editedButStillShared &&
-          libFile != null &&
-          lst.size === libFile.size &&
-          mSha === getLibSha(relPosix, libFile);
-        if (!matchesRecordedHash && !editedButStillShared && !matchesCurrentLib) {
+          libFile != null && lst.size === libFile.size && mSha === getLibSha(relPosix, libFile);
+        if (matchesCurrentLib || (rec.hardlink === true && isFileKeptInTrash(libraryRoot, skillName, relPosix, lst))) {
+          markerOutdated = true;
+        } else {
           userModified = true;
         }
         continue;
@@ -2244,23 +2605,6 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
   }
 
   walkMirror(linkPath, '');
-
-  // Best-effort refresh of stale marker hashes after observing in-place edits on hard-linked files.
-  // Never rewrite markers of user-modified mirrors; ignore I/O errors so read-only workspaces work.
-  if (!userModified && markerNeedsRefresh && refreshedMarkerEntries.size > 0) {
-    try {
-      const nextFiles = { ...marker.files };
-      for (const [relPosix, nextRec] of refreshedMarkerEntries.entries()) {
-        nextFiles[relPosix] = nextRec;
-      }
-      writeFileAtomic(
-        path.join(linkPath, MIRROR_MARKER_FILENAME),
-        JSON.stringify({ ...marker, files: nextFiles }, null, 2) + '\n'
-      );
-    } catch {
-      // ignore best-effort marker refresh failure
-    }
-  }
 
   if (userModified) {
     return {
@@ -2290,7 +2634,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
   // Compare mirror against current library skill tree
   let missingFiles = false;
-  let outOfDate = false;
+  let outOfDate = markerOutdated;
 
   for (const relPosix of libTree.files.keys()) {
     if (!mirrorFiles.has(relPosix)) {
@@ -2339,7 +2683,7 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
     }
   }
 
-  // Check file identity (same inode for hardlink; stat fast-path then sha256 for copy)
+  // Check file content (stat fast-path, then sha256)
   if (!missingFiles && !outOfDate) {
     for (const [relPosix, lFile] of libTree.files.entries()) {
       const mFile = mirrorFiles.get(relPosix);
@@ -2348,35 +2692,20 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         missingFiles = true;
         break;
       }
-      if (rec.hardlink === true) {
-        const sameInode = mFile.ino !== 0 && mFile.dev === lFile.dev && mFile.ino === lFile.ino;
-        if (!sameInode) {
-          if (mFile.ino !== 0 || mFile.size !== lFile.size) {
-            outOfDate = true;
-            break;
-          }
-          const mSha = mFile.sha256 !== null ? mFile.sha256 : sha256File(mFile.absPath);
-          if (mSha !== getLibSha(relPosix, lFile)) {
-            outOfDate = true;
-            break;
-          }
-        }
-      } else {
-        if (mFile.size !== lFile.size) {
+      if (mFile.size !== lFile.size) {
+        outOfDate = true;
+        break;
+      }
+      const libStatUnchanged =
+        mFile.statMatchesMarker &&
+        typeof rec.libMtimeMs === 'number' &&
+        lFile.mtimeMs === rec.libMtimeMs &&
+        Math.abs(nowMs - lFile.mtimeMs) >= RACY_MTIME_WINDOW_MS;
+      if (!libStatUnchanged) {
+        const mSha = mFile.sha256 !== null ? mFile.sha256 : sha256File(mFile.absPath);
+        if (mSha !== getLibSha(relPosix, lFile)) {
           outOfDate = true;
           break;
-        }
-        const libStatUnchanged =
-          mFile.statMatchesMarker &&
-          typeof rec.libMtimeMs === 'number' &&
-          lFile.mtimeMs === rec.libMtimeMs &&
-          Math.abs(nowMs - lFile.mtimeMs) >= RACY_MTIME_WINDOW_MS;
-        if (!libStatUnchanged) {
-          const mSha = mFile.sha256 !== null ? mFile.sha256 : sha256File(mFile.absPath);
-          if (mSha !== getLibSha(relPosix, lFile)) {
-            outOfDate = true;
-            break;
-          }
         }
       }
     }
@@ -2389,6 +2718,19 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         break;
       }
     }
+  }
+
+  if (hardlinked) {
+    return {
+      status: 'broken',
+      owned: true,
+      userModified: false,
+      mode: 'mirror',
+      hardlinked,
+      path: linkPath,
+      target: expectedTarget,
+      detail: MIRROR_SHARED_DETAIL,
+    };
   }
 
   if (missingFiles) {
@@ -2430,7 +2772,8 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 
 /**
  * True when an inspection result represents an owned, unmodified mirror that is lagging behind
- * the library (out-of-date files or missing newly-added files) and can be rebuilt safely.
+ * the library (out-of-date files or missing newly-added files), or still hard-linked to it by an
+ * older version, and can be rebuilt safely.
  */
 function isStaleMirrorInfo(info) {
   return Boolean(
@@ -2440,7 +2783,9 @@ function isStaleMirrorInfo(info) {
       info.owned === true &&
       !info.userModified &&
       !info.legacySymlink &&
-      (info.detail === 'mirror out of date' || info.detail === 'mirror missing files')
+      (info.detail === 'mirror out of date' ||
+        info.detail === 'mirror missing files' ||
+        info.detail === MIRROR_SHARED_DETAIL)
   );
 }
 
@@ -2679,8 +3024,6 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
   for (const name of desiredNames) {
     const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, name));
     const gTargets = globalTargetsFor(metaData, name);
-    // Inspect all global targets for this skill before rebuilding any mirror so nlink stays intact
-    // while each copy is judged.
     const inspectedGlobal = gTargets.map((gTarget) => ({
       gTarget,
       info: inspectGlobalLink(homeDir, libraryRoot, gTarget, name),
@@ -2895,8 +3238,23 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
           const inRecord = Object.prototype.hasOwnProperty.call(nextEnabled, skillName);
           let removedAnyLink = false;
 
-          for (const target of TARGETS) {
-            const info = inspectLink(wsPath, libraryRoot, target, skillName);
+          // A project copy the user edited needs their decision first (disable --modified). Until
+          // then the whole skill stays as it is here: clearing only the record used to orphan
+          // the edited folder.
+          const infos = TARGETS.map((target) => ({ target, info: inspectLink(wsPath, libraryRoot, target, skillName) }));
+          const edited = infos.filter(({ info }) => info.userModified);
+          for (const { info } of edited) {
+            errors.push(
+              makeError(
+                'LINK_CONFLICT',
+                `Left user-modified project mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
+                { name: skillName, path: info.path }
+              )
+            );
+          }
+          if (edited.length > 0) continue;
+
+          for (const { target, info } of infos) {
             if (info.status === 'missing') continue;
 
             if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
@@ -2915,14 +3273,6 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
                   })
                 );
               }
-            } else if (info.userModified) {
-              errors.push(
-                makeError(
-                  'LINK_CONFLICT',
-                  `Left user-modified project mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
-                  { name: skillName, path: info.path }
-                )
-              );
             }
           }
 
@@ -2970,6 +3320,8 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
 function serializeLinkInfo(info, action) {
   const obj = { status: info.status, mode: info.mode || 'symlink', path: info.path };
   if (info.hardlinked !== undefined) obj.hardlinked = info.hardlinked;
+  // Lets the panel offer "trash" / "keep" instead of parsing `detail`.
+  if (info.userModified) obj.userModified = true;
   if (action !== undefined) obj.action = action;
   if (info.target !== undefined) obj.target = info.target;
   if (info.detail !== undefined) obj.detail = info.detail;
@@ -3348,7 +3700,7 @@ function adoptLocal(ctx, meta, row, index) {
   if (!row.category) {
     const reg = readWorkspaceRegistry(library, { pruneWrite: false });
     if (!reg.ok) throw new Error(reg.error.message);
-    // A replacement must also refresh existing hardlinks in other projects.
+    // A replacement must also refresh existing copies in other projects.
     for (const ws of new Set([workspace, ...(replace && row.libraryHash ? reg.workspaces : [])])) {
       const rec = readRecord(ws);
       if (!rec.ok) throw new Error(rec.error.message);
@@ -3586,10 +3938,18 @@ function cmdList({ workspace, library, home }) {
   }
 
   if (rec.exists) {
+    // Nearly always registered already. Otherwise wait only briefly for the lock: showing the list
+    // matters more, and the next list or enable registers the workspace anyway.
+    let locked = false;
     try {
-      registerWorkspace(library, workspace);
+      if (registerWorkspace(library, workspace, { checkOnly: true }).needsWrite) {
+        locked = acquireLibraryLock(library, 250);
+        if (locked) registerWorkspace(library, workspace);
+      }
     } catch {
       // best-effort registry update during list
+    } finally {
+      if (locked) releaseLibraryLock();
     }
   }
 
@@ -3723,6 +4083,7 @@ function chooseExitCode(errors) {
       c === 'INVALID_META' ||
       c === 'INVALID_REGISTRY' ||
       c === 'REMOVE_BLOCKED' ||
+      c === 'LOCK_TIMEOUT' ||
       c === 'IO_ERROR' ||
       c === 'GIT_EXCLUDE_ERROR' ||
       c === 'WORKSPACE_ACCESS_ERROR'
@@ -3742,13 +4103,13 @@ function chooseExitCode(errors) {
   ) {
     return EXIT_CODES.USAGE;
   }
-  if (codes.has('LINK_CONFLICT') || codes.has('SKILL_IS_GLOBAL')) {
+  if (codes.has('LINK_CONFLICT') || codes.has('MIRROR_MODIFIED') || codes.has('SKILL_IS_GLOBAL')) {
     return EXIT_CODES.PARTIAL;
   }
   return EXIT_CODES.FAILURE;
 }
 
-function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) {
+function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, modified }) {
   if (names.length === 0) {
     return {
       exitCode: EXIT_CODES.USAGE,
@@ -3786,13 +4147,16 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
     requestedAgents = [...ALL_AGENT_IDS];
   }
 
-  const desiredDirs = new Set(dirsForAgents(requestedAgents));
-  // If a requested folder is an alias of another target folder, the entry has to be created in
-  // the primary folder (the alias then shows it too); see findTargetDirAlias.
-  for (const dir of [...desiredDirs]) {
-    const primaryDir = findTargetDirAlias(workspace, dir);
-    if (primaryDir !== null) desiredDirs.add(primaryDir);
-  }
+  const desiredDirsFor = (agents) => {
+    const dirs = new Set(dirsForAgents(agents));
+    // If a requested folder is an alias of another target folder, the entry has to be created in
+    // the primary folder (the alias then shows it too); see findTargetDirAlias.
+    for (const dir of [...dirs]) {
+      const primaryDir = findTargetDirAlias(workspace, dir);
+      if (primaryDir !== null) dirs.add(primaryDir);
+    }
+    return dirs;
+  };
 
   const rec = readRecord(workspace);
   if (!rec.ok) {
@@ -3876,10 +4240,29 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
     const links = {};
     let skillHadError = false;
 
-    // Pre-inspect existing targets before mutating any mirror so rebuilding/removing one target
-    // cannot drop a shared hard-link's nlink to 1 before another target in this workspace is judged.
-    // Targets that were initially missing are re-inspected in-loop in case an alias folder becomes live.
+    // Pre-inspect existing targets before mutating any of them. Targets that were initially missing are re-inspected in-loop in case an alias folder becomes live.
     const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
+
+    // A folder the new agent set no longer needs may hold a copy the user edited. Without a
+    // decision about it, only add: agents that were on stay on, so the record never claims "off"
+    // for a folder that still has files in it.
+    let agents = requestedAgents;
+    let desiredDirs = desiredDirsFor(agents);
+    const undecided = new Set();
+    if (!modified) {
+      for (const target of TARGETS) {
+        const info = preInspected.get(target.dir);
+        if (info.userModified && !desiredDirs.has(target.dir)) {
+          undecided.add(target.dir);
+          skillHadError = true;
+          errors.push(mirrorModifiedError(name, info.path));
+        }
+      }
+      if (undecided.size > 0) {
+        agents = normalizeAgents([...prevAgents, ...requestedAgents]);
+        desiredDirs = desiredDirsFor(agents);
+      }
+    }
 
     for (const target of TARGETS) {
       const targetDirAbs = path.join(workspace, target.dir);
@@ -3889,6 +4272,11 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
       // Aliased folder: everything happens in its primary folder (findTargetDirAlias).
       if (info.alias) {
         links[target.dir] = serializeLinkInfo(info, 'shared');
+        continue;
+      }
+
+      if (undecided.has(target.dir)) {
+        links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
         continue;
       }
 
@@ -3988,15 +4376,12 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
         }
 
         if (info.userModified) {
-          skillHadError = true;
-          errors.push(
-            makeError(
-              'LINK_CONFLICT',
-              `Left user-modified mirror untouched at ${info.path} (${info.detail || info.status})`,
-              { name, path: info.path }
-            )
-          );
-          links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
+          const settled = settleInWorkspace({ workspace, library, name, target, info, modified });
+          links[target.dir] = settled.link;
+          if (settled.error) {
+            skillHadError = true;
+            errors.push(settled.error);
+          }
           continue;
         }
 
@@ -4005,9 +4390,9 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
       }
     }
 
-    enabledMap[name] = [...requestedAgents];
+    enabledMap[name] = [...agents];
     mutatedRecord = true;
-    results.push({ name, ok: !skillHadError, enabled: true, agents: [...requestedAgents], links });
+    results.push({ name, ok: !skillHadError, enabled: true, agents: [...agents], links });
   }
 
   let savedRecord = {
@@ -4053,7 +4438,23 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) 
   };
 }
 
-function cmdDisable({ workspace, library, names }) {
+/** Apply --modified to one edited project copy; returns the link entry and an error, if any. */
+function settleInWorkspace({ workspace, library, name, target, info, modified }) {
+  try {
+    const { action } = settleModifiedMirror(library, name, info.path, modified, { workspace, target: target.dir });
+    return { link: serializeLinkInfo(inspectLink(workspace, library, target, name), action) };
+  } catch (err) {
+    return {
+      link: serializeLinkInfo(info, 'error'),
+      error: makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${info.path}: ${err.message}`, {
+        name,
+        path: info.path,
+      }),
+    };
+  }
+}
+
+function cmdDisable({ workspace, library, names, modified }) {
   if (names.length === 0) {
     return {
       exitCode: EXIT_CODES.USAGE,
@@ -4115,9 +4516,25 @@ function cmdDisable({ workspace, library, names }) {
     const links = {};
     let skillHadError = false;
 
-    // Pre-inspect all target folders before removing any mirror so removing one target cannot drop
-    // a shared hard-link's nlink to 1 before another target in this workspace is judged.
+    // Pre-inspect all target folders before removing anything.
     const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
+
+    // All or nothing: with an edited copy and no decision about it, switching off the other
+    // folders and clearing the record used to leave a half-disabled skill that looked "off".
+    const edited = TARGETS.filter((t) => preInspected.get(t.dir).userModified);
+    if (edited.length > 0 && !modified) {
+      for (const target of TARGETS) {
+        const info = preInspected.get(target.dir);
+        const action = info.userModified ? 'skipped_conflict' : info.alias ? 'shared' : info.status === 'missing' ? 'absent' : 'unchanged';
+        links[target.dir] = serializeLinkInfo(info, action);
+      }
+      for (const target of edited) errors.push(mirrorModifiedError(name, preInspected.get(target.dir).path));
+      results.push({ name, ok: false, wasEnabled, enabled: wasEnabled, agents: prevAgents, links });
+      continue;
+    }
+    // An entry of ours that could not be removed is still in use: keep the skill recorded so the
+    // panel shows it as on and the user can retry.
+    let ownEntryLeft = false;
 
     for (const target of TARGETS) {
       const info = preInspected.get(target.dir);
@@ -4146,6 +4563,7 @@ function cmdDisable({ workspace, library, names }) {
           );
         } catch (err) {
           skillHadError = true;
+          ownEntryLeft = true;
           errors.push(
             makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
               name,
@@ -4157,7 +4575,18 @@ function cmdDisable({ workspace, library, names }) {
         continue;
       }
 
-      // Real file/dir, user-modified mirror, or foreign symlink: NEVER touch, report it
+      if (info.userModified) {
+        const settled = settleInWorkspace({ workspace, library, name, target, info, modified });
+        links[target.dir] = settled.link;
+        if (settled.error) {
+          skillHadError = true;
+          ownEntryLeft = true;
+          errors.push(settled.error);
+        }
+        continue;
+      }
+
+      // Real file/dir or foreign symlink: NEVER touch, report it
       skillHadError = true;
       errors.push(
         makeError(
@@ -4169,6 +4598,10 @@ function cmdDisable({ workspace, library, names }) {
       links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
     }
 
+    if (ownEntryLeft && wasEnabled) {
+      results.push({ name, ok: false, wasEnabled, enabled: true, agents: prevAgents, links });
+      continue;
+    }
     delete enabledMap[name];
     results.push({ name, ok: !skillHadError, wasEnabled, enabled: false, agents: [], links });
   }
@@ -4247,6 +4680,8 @@ function scanImportSource(sourceReal) {
     dirents.sort((a, b) => cmpAscii(a.name, b.name));
 
     for (const d of dirents) {
+      // Neither copied nor counted: a clone's history can be larger than the skill itself.
+      if (isGitMetadataEntry(d.name)) continue;
       const srcPath = path.join(curDir, d.name);
       const relPath = relPrefix ? path.join(relPrefix, d.name) : d.name;
       const lst = fs.lstatSync(srcPath);
@@ -4664,14 +5099,15 @@ export const DOWNLOAD_TTL_MS = 60 * 60 * 1000;
 const GIT_TIMEOUT_MS = 120 * 1000;
 const INSTALL_SCAN_MAX_DEPTH = 8;
 const INSTALL_MAX_CANDIDATES = 200;
-const INSTALL_SKIP_DIRS = new Set(['.git', 'node_modules']);
+const INSTALL_SKIP_DIRS = new Set(['node_modules']);
 const GITHUB_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
 const GIT_REF_RE = /^[A-Za-z0-9._\/-]+$/;
 const TOKEN_RE = /^[a-f0-9]{24}$/;
 
 /**
  * Accepts https://github.com/<owner>/<repo>[.git][/tree|blob/<ref>[/<path>]] (scheme optional).
- * The first segment after tree/blob is taken as the ref, so a branch name with "/" is not supported.
+ * The first segment after tree/blob is taken as the ref. A link does not say where a branch name with
+ * "/" ends, so such links are settled with the remote's own refs, see resolveSlashRef.
  * A blob link to a file names the folder that holds it.
  */
 export function parseGithubUrl(raw) {
@@ -4778,6 +5214,41 @@ function downloadGithubSource(source, checkoutDir) {
   return commit;
 }
 
+/**
+ * `tree/feature/x/skills/a` may mean branch "feature" or "feature/x" or ... Ask the repository which
+ * of the possible names exist and take the longest. Null when none does.
+ */
+function resolveSlashRef(source) {
+  const segments = source.path.split('/').filter(Boolean);
+  const candidates = segments
+    .map((_, i) => ({ ref: [source.ref, ...segments.slice(0, i + 1)].join('/'), path: segments.slice(i + 1).join('/') }))
+    .filter(({ ref }) => GIT_REF_RE.test(ref));
+  if (candidates.length === 0) return null;
+  const patterns = candidates.flatMap(({ ref }) => [`refs/heads/${ref}`, `refs/tags/${ref}`]);
+  const out = runGitCommand(
+    ['-c', 'credential.helper=', 'ls-remote', '--', githubRemoteUrl(source.owner, source.repo), ...patterns],
+    undefined
+  );
+  const existing = new Set(out.split(/\r?\n/).map((line) => line.split('\t')[1]));
+  const match = candidates.reverse().find(({ ref }) => existing.has(`refs/heads/${ref}`) || existing.has(`refs/tags/${ref}`));
+  return match ? { ...source, ...match } : null;
+}
+
+const REF_NOT_FOUND_RE = /Remote branch .* not found|couldn't find remote ref|not our ref/i;
+
+/** Download, retrying once with a branch name that contains "/". Returns { source, commit }. */
+function downloadResolved(source, checkoutDir) {
+  try {
+    return { source, commit: downloadGithubSource(source, checkoutDir) };
+  } catch (err) {
+    if (!source.path || !REF_NOT_FOUND_RE.test((err && err.stderr) || '')) throw err;
+    const resolved = resolveSlashRef(source);
+    if (!resolved) throw err;
+    rmDirBestEffort(checkoutDir);
+    return { source: resolved, commit: downloadGithubSource(resolved, checkoutDir) };
+  }
+}
+
 function pruneDownloads(libraryRoot, now = Date.now()) {
   const root = path.join(libraryRoot, DOWNLOADS_DIRNAME);
   let entries;
@@ -4798,7 +5269,12 @@ function pruneDownloads(libraryRoot, now = Date.now()) {
   }
 }
 
-/** Folders under `scopeDir` that hold a SKILL.md; a skill folder is not searched further. */
+/**
+ * Folders under `scopeDir` that hold a SKILL.md. A skill folder is not searched further, except
+ * `scopeDir` itself: many repositories have a SKILL.md at the root *and* a skills/ folder, and
+ * stopping at the root hid all the others. Each one is a candidate of its own; installing the root
+ * skill still copies its whole folder, nested skills included, as its text may refer to them.
+ */
 function findSkillFolders(scopeDir) {
   const found = [];
   let truncated = false;
@@ -4815,7 +5291,7 @@ function findSkillFolders(scopeDir) {
     }
     if (st && st.isFile()) {
       found.push(dir);
-      return;
+      if (dir !== scopeDir) return;
     }
     if (depth >= INSTALL_SCAN_MAX_DEPTH) return;
     let dirents;
@@ -4826,7 +5302,7 @@ function findSkillFolders(scopeDir) {
     }
     dirents.sort((a, b) => cmpAscii(a.name, b.name));
     for (const d of dirents) {
-      if (d.isDirectory() && !INSTALL_SKIP_DIRS.has(d.name)) walk(path.join(dir, d.name), depth + 1);
+      if (d.isDirectory() && !isGitMetadataEntry(d.name) && !INSTALL_SKIP_DIRS.has(d.name)) walk(path.join(dir, d.name), depth + 1);
     }
   }
   walk(scopeDir, 0);
@@ -4890,7 +5366,7 @@ function installPayload(base, extra) {
 
 function cmdInstallScan({ workspace, library, url }) {
   const base = { workspace, library, phase: 'scan' };
-  const source = parseGithubUrl(url);
+  let source = parseGithubUrl(url);
   if (!source) {
     return {
       exitCode: EXIT_CODES.USAGE,
@@ -4913,7 +5389,7 @@ function cmdInstallScan({ workspace, library, url }) {
 
   let commit;
   try {
-    commit = downloadGithubSource(source, checkoutDir);
+    ({ source, commit } = downloadResolved(source, checkoutDir));
   } catch (err) {
     rmDirBestEffort(downloadDir);
     const stderr = err && typeof err.stderr === 'string' ? err.stderr : '';
@@ -4922,12 +5398,19 @@ function cmdInstallScan({ workspace, library, url }) {
     // GitHub answers a missing and a private repository alike: it asks for credentials.
     else if (/could not read Username|Authentication failed|Repository not found|terminal prompts disabled/i.test(stderr)) {
       code = 'REPO_NOT_FOUND';
-    } else if (/Remote branch .* not found|couldn't find remote ref|not our ref/i.test(stderr)) code = 'REF_NOT_FOUND';
+    } else if (REF_NOT_FOUND_RE.test(stderr)) code = 'REF_NOT_FOUND';
     return {
       exitCode: EXIT_CODES.FAILURE,
       payload: installPayload(base, {
         source: { ...source, commit: null },
-        errors: [makeError(code, `Could not download ${source.url}: ${gitFailureMessage(err)}`)],
+        errors: [
+          makeError(
+            code,
+            code === 'REF_NOT_FOUND' && source.path
+              ? `No branch or tag of ${source.owner}/${source.repo} matches the start of "${source.ref}/${source.path}"`
+              : `Could not download ${source.url}: ${gitFailureMessage(err)}`
+          ),
+        ],
       }),
     };
   }
@@ -5103,6 +5586,12 @@ function cmdInstallFrom({ workspace, library, home, token, names, replace }) {
 // Doctor command
 // ---------------------------------------------------------------------------
 
+/** What to run about an edited copy, appended to its issue so the CLI output is actionable. */
+function modifiedHint(name, isGlobal) {
+  const cmd = isGlobal ? `global resolve ${name}` : `disable ${name}`;
+  return `; decide with "orca-skill ${cmd} --modified trash|keep"`;
+}
+
 function scanDoctorIssues(workspace, library, record) {
   const libSkills = readLibrarySkills(library);
   const enabledMap = record.enabled || {};
@@ -5169,7 +5658,8 @@ function scanDoctorIssues(workspace, library, record) {
               ...modeFields,
               path: info.path,
               detail: info.detail,
-              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
+              ...(info.userModified ? { userModified: true } : {}),
+              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, false) : ''}`,
               fixable: false,
             });
           }
@@ -5196,7 +5686,8 @@ function scanDoctorIssues(workspace, library, record) {
               ...modeFields,
               path: info.path,
               detail: info.detail,
-              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
+              ...(info.userModified ? { userModified: true } : {}),
+              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, false) : ''}`,
               fixable: false,
             });
           }
@@ -5213,7 +5704,8 @@ function scanDoctorIssues(workspace, library, record) {
             ...modeFields,
             path: info.path,
             detail: info.detail || 'mirror modified by user',
-            message: `Unneeded mirror for "${name}" at ${info.path} was modified by user; left untouched`,
+            userModified: true,
+            message: `Unneeded mirror for "${name}" at ${info.path} was modified by user; left untouched${modifiedHint(name, false)}`,
             fixable: false,
           });
         } else if (info.owned && info.status === 'broken') {
@@ -5275,7 +5767,8 @@ function scanDoctorIssues(workspace, library, record) {
           ...modeFields,
           path: check.path,
           detail: check.detail || 'mirror modified by user',
-          message: `Unrecorded mirror at ${check.path} was modified by user; left untouched`,
+          userModified: true,
+          message: `Unrecorded mirror at ${check.path} was modified by user; left untouched${modifiedHint(d.name, false)}`,
           fixable: false,
         });
       } else if (check.broken) {
@@ -5361,7 +5854,8 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           ...modeFields,
           path: info.path,
           detail: info.detail,
-          message: `Global conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
+          ...(info.userModified ? { userModified: true } : {}),
+          message: `Global conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, true) : ''}`,
           fixable: false,
         });
       }
@@ -5404,7 +5898,8 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           ...modeFields,
           path: check.path,
           detail: check.detail || 'mirror modified by user',
-          message: `Global mirror at ${check.path} is no longer global and was modified by user; left untouched`,
+          userModified: true,
+          message: `Global mirror at ${check.path} is no longer global and was modified by user; left untouched${modifiedHint(d.name, true)}`,
           fixable: false,
         });
       } else if (check.broken) {
@@ -5439,7 +5934,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
   return issues;
 }
 
-function cmdDoctor({ workspace, library, home, fix }) {
+function cmdDoctor({ workspace, library, home, fix, modified }) {
   let rec = readRecord(workspace);
   if (!rec.ok) {
     return {
@@ -5484,9 +5979,41 @@ function cmdDoctor({ workspace, library, home, fix }) {
   let globalSyncResult = null;
 
   if (fix) {
-    // First refresh stale mirrors across ALL registered workspaces and global targets in two phases
-    // (inspect all before rebuilding any) so rebuilding one workspace never drops nlink to 1 and
-    // causes another workspace's mirror to look user-modified.
+    // `--fix --modified` first settles every edited copy, exactly like `disable --modified` (this
+    // workspace) and `global resolve --modified` (global folders) would, one skill at a time. A
+    // plain --fix leaves edited copies alone and only reports them.
+    if (modified) {
+      const editedNames = [
+        ...new Set(scanDoctorIssues(workspace, library, rec.record).filter((i) => i.userModified).map((i) => i.name)),
+      ];
+      const action = modified === 'trash' ? 'trashed_modified' : 'kept_modified';
+      if (editedNames.length > 0) {
+        const { payload } = cmdDisable({ workspace, library, names: editedNames, modified });
+        runtimeErrors.push(...payload.errors.filter((e) => e.code !== 'LINK_CONFLICT'));
+        for (const res of payload.results) {
+          for (const [dir, link] of Object.entries(res.links)) {
+            if (link.action === 'trashed' || link.action === 'kept') {
+              fixed.push({ action, name: res.name, target: dir, mode: link.mode, path: link.path });
+            }
+          }
+        }
+        const after = readRecord(workspace);
+        if (after.ok) rec = after;
+      }
+      for (const issue of scanGlobalDoctorIssues(library, home, metaRes.data)) {
+        if (!issue.userModified) continue;
+        try {
+          settleModifiedMirror(library, issue.name, issue.path, modified, { target: issue.target });
+          fixed.push({ action, scope: 'global', name: issue.name, target: issue.target, mode: issue.mode, path: issue.path });
+        } catch (err) {
+          runtimeErrors.push(
+            makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path })
+          );
+        }
+      }
+    }
+
+    // Then refresh stale mirrors across ALL registered workspaces and global targets
     const libSkills = readLibrarySkills(library);
     const reg = readWorkspaceRegistry(library);
     const regWorkspaces = reg.ok ? reg.workspaces : [];
@@ -5712,7 +6239,7 @@ function cmdDoctor({ workspace, library, home, fix }) {
 // Global command
 // ---------------------------------------------------------------------------
 
-function cmdGlobal({ workspace, library, home, args }) {
+function cmdGlobal({ workspace, library, home, args, modified }) {
   const metaRes = readLibraryMeta(library);
   if (!metaRes.ok) {
     return {
@@ -5819,6 +6346,45 @@ function cmdGlobal({ workspace, library, home, args }) {
         workspacesCleaned: syncRes.workspacesCleaned,
         errors: syncRes.errors,
       },
+    };
+  }
+
+  // `orca-skill global resolve <name> --modified trash|keep`: decide about edited global copies of
+  // one skill. `disable --modified` does the same for the copies inside a workspace.
+  if (sub === 'resolve') {
+    const name = args[1];
+    const base = { command: 'global', action: 'resolve', name: name || null, workspace, library, home };
+    if (args.length !== 2 || !isValidSkillName(name) || !modified) {
+      return {
+        exitCode: EXIT_CODES.USAGE,
+        payload: {
+          ok: false,
+          ...base,
+          settled: [],
+          errors: [makeError('USAGE_ERROR', 'Usage: global resolve <skill-name> --modified trash|keep')],
+        },
+      };
+    }
+    const settled = [];
+    const errors = [];
+    for (const gTarget of ALL_GLOBAL_TARGETS) {
+      const info = inspectGlobalLink(home, library, gTarget, name);
+      if (!info.userModified) continue;
+      try {
+        settled.push(settleModifiedMirror(library, name, info.path, modified, { target: gTarget.key }));
+      } catch (err) {
+        errors.push(makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path }));
+      }
+    }
+    // Put the library version back where a trashed copy was, if the skill is still global. Folders
+    // just kept are the user's own now; reporting them as conflicts would contradict their choice.
+    const kept = new Set(settled.filter((s) => s.action === 'kept').map((s) => s.path));
+    const syncRes = syncGlobalSkills(library, home, metaRes.data, { onlyName: name });
+    errors.push(...syncRes.errors.filter((e) => !(e.code === 'LINK_CONFLICT' && kept.has(e.path))));
+    const exitCode = chooseExitCode(errors);
+    return {
+      exitCode,
+      payload: { ok: exitCode === EXIT_CODES.OK, ...base, settled, linked: syncRes.linked, removed: syncRes.removed, errors },
     };
   }
 
@@ -5960,7 +6526,7 @@ function cmdGlobal({ workspace, library, home, args }) {
       library,
       home,
       globalCategories: getGlobalCategoriesFromMeta(metaRes.data),
-      errors: [makeError('USAGE_ERROR', `Unknown global subcommand "${sub}". Expected: global, global set <category> on|off, or global sync`)],
+      errors: [makeError('USAGE_ERROR', `Unknown global subcommand "${sub}". Expected: global, global set <category> on|off, global sync, or global resolve <skill-name> --modified trash|keep`)],
     },
   };
 }
@@ -6127,7 +6693,7 @@ function cmdTags({ workspace, library, home, args }) {
 // Remove command
 // ---------------------------------------------------------------------------
 
-function cmdRemove({ workspace, library, home, name, dryRun }) {
+function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
   if (!name) {
     return {
       exitCode: EXIT_CODES.USAGE,
@@ -6239,6 +6805,10 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
   const wsReports = [];
   const blockingWorkspaces = [];
   const wsPlans = [];
+  // Every copy the user edited, in all workspaces and global folders, so that the caller can show
+  // them and ask once. With --modified they no longer block: they are trashed or kept instead.
+  const modifiedCopies = [];
+  const settled = [];
 
   // (v1.0.0 review A#7) Read-only precheck over every affected workspace before any
   // mutation, so a blocker in one workspace leaves all the others untouched too.
@@ -6274,8 +6844,13 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
       continue;
     }
 
+    for (const { target, info } of targetInfos) {
+      if (info.userModified) {
+        modifiedCopies.push({ scope: 'workspace', workspace: wsPath, target: target.dir, path: info.path });
+      }
+    }
     const modErrors = targetInfos
-      .filter(({ info }) => info.userModified)
+      .filter(({ info }) => info.userModified && !modified)
       .map(({ info }) =>
         makeError(
           'LINK_CONFLICT',
@@ -6300,11 +6875,17 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
   }));
   const globalBlockingErrors = [];
   const globalRemoved = [];
+  for (const { gTarget, info } of globalTargetInfos) {
+    // A workspace opened at the home folder was already listed above with the same path.
+    if (info.userModified && !modifiedCopies.some((m) => m.path === info.path)) {
+      modifiedCopies.push({ scope: 'global', workspace: null, target: gTarget.key, path: info.path });
+    }
+  }
 
   if (blockingWorkspaces.length === 0) {
     // Check if any global mirror is user-modified before removing any global link
     for (const { info } of globalTargetInfos) {
-      if (info.userModified) {
+      if (info.userModified && !modified) {
         globalBlockingErrors.push(
           makeError(
             'LINK_CONFLICT',
@@ -6345,6 +6926,8 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
         name,
         dryRun,
         workspaces: wsReports,
+        modified: modifiedCopies,
+        settled,
         trashedTo: null,
         errors,
       },
@@ -6366,6 +6949,7 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
         name,
         dryRun: true,
         workspaces: wsReports,
+        modified: modifiedCopies,
         trashedTo: null,
         errors: [],
       },
@@ -6402,13 +6986,13 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
       }
 
       if (info.userModified) {
-        wsBlockingErrors.push(
-          makeError(
-            'LINK_CONFLICT',
-            `Left user-modified mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
-            { name, path: info.path }
-          )
-        );
+        try {
+          settled.push(settleModifiedMirror(library, name, info.path, modified, { workspace: wsPath, target: target.dir }));
+        } catch (err) {
+          wsBlockingErrors.push(
+            makeError('IO_ERROR', `Failed to ${modified || 'remove'} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path })
+          );
+        }
         continue;
       }
 
@@ -6442,8 +7026,21 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
   }
 
   if (blockingWorkspaces.length === 0 && globalBlockingErrors.length === 0) {
-    for (const { gTarget, info } of globalTargetInfos) {
+    for (const { gTarget } of globalTargetInfos) {
+      // Inspected again: a workspace opened at the home folder shares these folders.
+      const info = inspectGlobalLink(home, library, gTarget, name);
       if (info.status === 'missing') continue;
+      if (info.userModified) {
+        try {
+          if (!modified) throw new Error('it was edited just now');
+          settled.push(settleModifiedMirror(library, name, info.path, modified, { target: gTarget.key }));
+        } catch (err) {
+          globalBlockingErrors.push(
+            makeError('IO_ERROR', `Failed to ${modified || 'remove'} the edited copy at ${info.path}: ${err.message}`, { name, path: info.path })
+          );
+        }
+        continue;
+      }
       if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
         try {
           removeManagedEntry(info.path, {
@@ -6547,6 +7144,7 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
       name,
       dryRun: false,
       workspaces: wsReports,
+      settled,
       trashedTo,
       globalRemoved,
       globalSync: {
@@ -6663,7 +7261,7 @@ function cmdTrash({ workspace, library, home, args, replace }) {
       const id = entry.name;
       if (!isValidTrashId(id)) continue;
       const entryDir = path.join(trashRoot, id);
-      if (!isValidTrashSkillDir(entryDir)) continue;
+      if (!isValidTrashSkillDir(library, id)) continue;
       try {
         safeRemoveDirectory(entryDir);
         removeTrashMetaBestEffort(library, id);
@@ -6746,7 +7344,7 @@ function cmdTrash({ workspace, library, home, args, replace }) {
 
   const trashRoot = getTrashRoot(library);
   const entryDir = path.join(trashRoot, id);
-  if (!isValidTrashSkillDir(entryDir)) {
+  if (!isValidTrashSkillDir(library, id)) {
     return {
       exitCode: EXIT_CODES.NOT_FOUND,
       payload: {
@@ -6802,6 +7400,31 @@ function cmdTrash({ workspace, library, home, args, replace }) {
   }
 
   // action === 'restore'
+  if (!hasSkillFile(entryDir)) {
+    return {
+      exitCode: EXIT_CODES.FAILURE,
+      payload: {
+        ok: false,
+        command: 'trash',
+        action: 'restore',
+        workspace,
+        library,
+        id,
+        name: isValidSkillName(targetName) ? targetName : null,
+        replaced: false,
+        trashedPath: null,
+        tags: [],
+        errors: [
+          makeError(
+            'TRASH_NO_SKILL_MD',
+            `"${id}" has no SKILL.md, so it cannot become a library skill; its files are in ${entryDir}`,
+            { name: id, path: entryDir }
+          ),
+        ],
+      },
+    };
+  }
+
   if (!isValidSkillName(targetName)) {
     return {
       exitCode: EXIT_CODES.FAILURE,
@@ -7040,10 +7663,8 @@ function collectUniqueWorkspaces(baseWorkspaces, extraWorkspaces) {
  * Rebuild mirrors (and optionally missing/broken symlinks) for a single library skill across all
  * registered workspaces and active global targets.
  *
- * Two-phase by design: every location is inspected BEFORE any mirror is rebuilt. When a hard-linked
- * file was edited in place and later rename-replaced in the library, all copies still share the old
- * inode (nlink > 1). Inspecting and rebuilding one workspace at a time would drop nlink to 1 on the
- * last workspace mid-loop, causing it to be misclassified as "mirror modified by user".
+ * Two phases: every location is inspected before any mirror is rebuilt, so all copies are judged
+ * against the same state (hard-linked mirrors made by older versions still share their files).
  */
 function resyncSkillMirrors(
   library,
@@ -7416,6 +8037,7 @@ function parseArgs(argv) {
     name: undefined,
     agents: undefined,
     from: undefined,
+    modified: undefined,
     replace: false,
     fix: false,
     dryRun: false,
@@ -7518,6 +8140,15 @@ function parseArgs(argv) {
       continue;
     }
 
+    if (arg === '--modified' || arg.startsWith('--modified=')) {
+      const choice = readValue('--modified');
+      if (choice !== null && !MODIFIED_CHOICES.includes(choice)) {
+        opts.parseErrors.push(makeError('USAGE_ERROR', `Invalid --modified value "${choice}": expected trash or keep`));
+      }
+      opts.modified = choice;
+      continue;
+    }
+
     if (arg.startsWith('-')) {
       opts.parseErrors.push(makeError('UNKNOWN_FLAG', `Unknown flag: ${arg}`));
       continue;
@@ -7557,16 +8188,17 @@ function formatUsageText() {
     '  ignore-local -- <choice-json...>              Ignore or unignore selected local skills',
     '  clear-global -- <choice-json...>              Remove imported global targets',
     '  enable <name...> [--agents <a,b,...>]         Enable skill(s) for exact agent set (default: all)',
-    '  disable <name...>                             Disable skill(s) in the workspace',
+    '  disable <name...> [--modified trash|keep]     Disable skill(s) in the workspace',
     '  global                                        Show global categories and global skill links',
     '  global set <category> on|off                  Toggle a global category and sync',
     '  global sync                                   Reconcile global dirs and clean workspaces',
+    '  global resolve <name> --modified trash|keep   Settle edited global copies of a skill',
     '  import <path> [--name <n>] [--replace]        Import a skill folder into the library',
     '  install <github-url>                          Download a GitHub repo/folder and list the skills in it',
     '  install --from <token> [--replace] -- <name...>  Install skills listed by the previous step',
-    '  doctor [--fix]                                Check (and optionally fix) workspace & global links',
+    '  doctor [--fix [--modified trash|keep]]        Check (and optionally fix) workspace & global links',
     '  tags <name> [--] [tag...]                     Set (or clear) tags for a library skill (auto-syncs global)',
-    '  remove <name> [--dry-run]                     Disable across workspaces & global dirs and trash skill',
+    '  remove <name> [--dry-run] [--modified trash|keep]  Disable across workspaces & global dirs and trash skill',
     '  trash [list]                                  List skills currently in the library recycle bin',
     '  trash restore [--replace] <id>                Restore a skill (and its tags) from the recycle bin',
     '  trash delete <id>                             Permanently delete a skill from the recycle bin',
@@ -7576,6 +8208,8 @@ function formatUsageText() {
     'Global options:',
     '  --workspace <path>                            Target workspace directory (default: cwd)',
     '  --library <path>                              Override ORCA_SKILL_LIBRARY (~/.orca-skill-library)',
+    '  --modified trash|keep                         For copies you edited: move to the trash, or leave them',
+    '                                                to the project (enable, disable, remove, doctor --fix)',
     '  --json                                        Output single JSON document on stdout',
     '  --frame <nonce>                               Output base64-framed JSON (<=64 char lines)',
     '  --gzip                                        With --frame: gzip the JSON before base64 (about 6x fewer lines)',
@@ -7655,6 +8289,8 @@ function formatHuman(payload) {
           lines.push(`  - ${c.name} at ${c.dir} (${c.detail || 'conflict'})`);
         }
       }
+    } else if (payload.action === 'resolve') {
+      for (const s of payload.settled || []) lines.push(`${s.action}: ${s.path}`);
     } else {
       const header =
         payload.action === 'set' && payload.category !== undefined
@@ -7722,6 +8358,10 @@ function formatHuman(payload) {
     } else if (payload.workspaces && payload.workspaces.length > 0) {
       for (const w of payload.workspaces) {
         lines.push(`  - [${w.action}] ${w.path}`);
+      }
+      for (const m of payload.modified || []) lines.push(`  edited copy: ${m.path}`);
+      if ((payload.modified || []).length > 0) {
+        lines.push(`Decide with: orca-skill remove ${payload.name} --modified trash|keep`);
       }
     }
   } else if (cmd === 'trash') {
@@ -7935,6 +8575,23 @@ export function runCli(argv) {
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
+  const takesModified =
+    opts.command === 'enable' ||
+    opts.command === 'disable' ||
+    opts.command === 'remove' ||
+    (opts.command === 'doctor' && opts.fix) ||
+    (opts.command === 'global' && opts.positionals[0] === 'resolve');
+  if (!takesModified && opts.modified !== undefined) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--modified is only valid with enable, disable, remove, doctor --fix and global resolve')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
   if (opts.command !== 'doctor' && opts.fix) {
     const payload = {
       ok: false,
@@ -8034,18 +8691,40 @@ export function runCli(argv) {
     workspace = wsRes.workspace;
   }
 
+  // Everything that changes shared files runs under the library lock (lock.mjs). Read-only commands
+  // and downloads do not, so they never wait for one.
+  const [sub] = opts.positionals;
+  const changes =
+    ['enable', 'disable', 'tags', 'import', 'resync', 'import-local', 'ignore-local', 'clear-global'].includes(opts.command) ||
+    (opts.command === 'install' && opts.from !== undefined) ||
+    (opts.command === 'doctor' && opts.fix) ||
+    (opts.command === 'remove' && !opts.dryRun) ||
+    (opts.command === 'global' && sub !== undefined) ||
+    (opts.command === 'trash' && sub !== undefined && sub !== 'list');
+
   let result;
+  let locked = false;
+  let createdLibrary = false;
   try {
-    if (LOCAL_COMMANDS.includes(opts.command)) {
+    if (changes) {
+      // The first import creates the library; the lock file has to live in it from the start.
+      if (['import', 'install', 'import-local'].includes(opts.command)) {
+        createdLibrary = fs.mkdirSync(library, { recursive: true }) !== undefined;
+      }
+      locked = acquireLibraryLock(library);
+    }
+    if (changes && !locked) {
+      result = lockTimeoutResult({ command: opts.command, workspace, library });
+    } else if (LOCAL_COMMANDS.includes(opts.command)) {
       result = cmdLocal({ workspace, library, home }, opts.command, opts.positionals);
     } else if (opts.command === 'list') {
       result = withCanonicalCache(() => cmdList({ workspace, library, home }));
     } else if (opts.command === 'enable') {
-      result = cmdEnable({ workspace, library, names: opts.positionals, agents: opts.agents });
+      result = cmdEnable({ workspace, library, names: opts.positionals, agents: opts.agents, modified: opts.modified });
     } else if (opts.command === 'disable') {
-      result = cmdDisable({ workspace, library, names: opts.positionals });
+      result = cmdDisable({ workspace, library, names: opts.positionals, modified: opts.modified });
     } else if (opts.command === 'global') {
-      result = cmdGlobal({ workspace, library, home, args: opts.positionals });
+      result = cmdGlobal({ workspace, library, home, args: opts.positionals, modified: opts.modified });
     } else if (opts.command === 'import') {
       result = cmdImport({
         workspace,
@@ -8061,7 +8740,7 @@ export function runCli(argv) {
           ? cmdInstallFrom({ workspace, library, home, token: opts.from, names: opts.positionals, replace: opts.replace })
           : cmdInstallScan({ workspace, library, url: opts.positionals[0] });
     } else if (opts.command === 'doctor') {
-      result = cmdDoctor({ workspace, library, home, fix: opts.fix });
+      result = cmdDoctor({ workspace, library, home, fix: opts.fix, modified: opts.modified });
     } else if (opts.command === 'tags') {
       result = cmdTags({ workspace, library, home, args: opts.positionals });
     } else if (opts.command === 'remove') {
@@ -8071,6 +8750,7 @@ export function runCli(argv) {
         home,
         name: opts.positionals[0],
         dryRun: opts.dryRun,
+        modified: opts.modified,
       });
     } else if (opts.command === 'trash') {
       result = cmdTrash({
@@ -8100,6 +8780,16 @@ export function runCli(argv) {
         errors: [makeError('INTERNAL_ERROR', err && err.message ? err.message : String(err))],
       },
     };
+  } finally {
+    if (locked) releaseLibraryLock();
+    if (createdLibrary) {
+      try {
+        // The command was refused: do not leave an empty library behind (fails when it has content).
+        fs.rmdirSync(library);
+      } catch {
+        // in use now
+      }
+    }
   }
 
   emitOutput(opts, result.payload, result.exitCode);

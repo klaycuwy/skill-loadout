@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLI_VERSION, EXIT_CODES } from './constants.mjs';
@@ -12,6 +13,7 @@ import {
   resolveWorkspaceDir,
   withCanonicalCache,
 } from './fs-utils.mjs';
+import { acquireLibraryLock, lockTimeoutResult, releaseLibraryLock } from './lock.mjs';
 import { LOCAL_COMMANDS, cmdLocal } from './commands/local.mjs';
 import { cmdList } from './commands/list.mjs';
 import { cmdDisable, cmdEnable } from './commands/enable.mjs';
@@ -145,6 +147,23 @@ export function runCli(argv) {
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
+  const takesModified =
+    opts.command === 'enable' ||
+    opts.command === 'disable' ||
+    opts.command === 'remove' ||
+    (opts.command === 'doctor' && opts.fix) ||
+    (opts.command === 'global' && opts.positionals[0] === 'resolve');
+  if (!takesModified && opts.modified !== undefined) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--modified is only valid with enable, disable, remove, doctor --fix and global resolve')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
   if (opts.command !== 'doctor' && opts.fix) {
     const payload = {
       ok: false,
@@ -244,18 +263,40 @@ export function runCli(argv) {
     workspace = wsRes.workspace;
   }
 
+  // Everything that changes shared files runs under the library lock (lock.mjs). Read-only commands
+  // and downloads do not, so they never wait for one.
+  const [sub] = opts.positionals;
+  const changes =
+    ['enable', 'disable', 'tags', 'import', 'resync', 'import-local', 'ignore-local', 'clear-global'].includes(opts.command) ||
+    (opts.command === 'install' && opts.from !== undefined) ||
+    (opts.command === 'doctor' && opts.fix) ||
+    (opts.command === 'remove' && !opts.dryRun) ||
+    (opts.command === 'global' && sub !== undefined) ||
+    (opts.command === 'trash' && sub !== undefined && sub !== 'list');
+
   let result;
+  let locked = false;
+  let createdLibrary = false;
   try {
-    if (LOCAL_COMMANDS.includes(opts.command)) {
+    if (changes) {
+      // The first import creates the library; the lock file has to live in it from the start.
+      if (['import', 'install', 'import-local'].includes(opts.command)) {
+        createdLibrary = fs.mkdirSync(library, { recursive: true }) !== undefined;
+      }
+      locked = acquireLibraryLock(library);
+    }
+    if (changes && !locked) {
+      result = lockTimeoutResult({ command: opts.command, workspace, library });
+    } else if (LOCAL_COMMANDS.includes(opts.command)) {
       result = cmdLocal({ workspace, library, home }, opts.command, opts.positionals);
     } else if (opts.command === 'list') {
       result = withCanonicalCache(() => cmdList({ workspace, library, home }));
     } else if (opts.command === 'enable') {
-      result = cmdEnable({ workspace, library, names: opts.positionals, agents: opts.agents });
+      result = cmdEnable({ workspace, library, names: opts.positionals, agents: opts.agents, modified: opts.modified });
     } else if (opts.command === 'disable') {
-      result = cmdDisable({ workspace, library, names: opts.positionals });
+      result = cmdDisable({ workspace, library, names: opts.positionals, modified: opts.modified });
     } else if (opts.command === 'global') {
-      result = cmdGlobal({ workspace, library, home, args: opts.positionals });
+      result = cmdGlobal({ workspace, library, home, args: opts.positionals, modified: opts.modified });
     } else if (opts.command === 'import') {
       result = cmdImport({
         workspace,
@@ -271,7 +312,7 @@ export function runCli(argv) {
           ? cmdInstallFrom({ workspace, library, home, token: opts.from, names: opts.positionals, replace: opts.replace })
           : cmdInstallScan({ workspace, library, url: opts.positionals[0] });
     } else if (opts.command === 'doctor') {
-      result = cmdDoctor({ workspace, library, home, fix: opts.fix });
+      result = cmdDoctor({ workspace, library, home, fix: opts.fix, modified: opts.modified });
     } else if (opts.command === 'tags') {
       result = cmdTags({ workspace, library, home, args: opts.positionals });
     } else if (opts.command === 'remove') {
@@ -281,6 +322,7 @@ export function runCli(argv) {
         home,
         name: opts.positionals[0],
         dryRun: opts.dryRun,
+        modified: opts.modified,
       });
     } else if (opts.command === 'trash') {
       result = cmdTrash({
@@ -310,6 +352,16 @@ export function runCli(argv) {
         errors: [makeError('INTERNAL_ERROR', err && err.message ? err.message : String(err))],
       },
     };
+  } finally {
+    if (locked) releaseLibraryLock();
+    if (createdLibrary) {
+      try {
+        // The command was refused: do not leave an empty library behind (fails when it has content).
+        fs.rmdirSync(library);
+      } catch {
+        // in use now
+      }
+    }
   }
 
   emitOutput(opts, result.payload, result.exitCode);

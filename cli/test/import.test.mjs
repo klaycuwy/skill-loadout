@@ -2,6 +2,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   makeTempRoot,
   cleanupDir,
@@ -69,6 +70,55 @@ describe('orca-skill import command', () => {
     assert.ok(rep.json.trashedPath.startsWith(path.join(fs.realpathSync(library), '.trash', 'my-skill-')));
     assert.match(fs.readFileSync(path.join(rep.json.trashedPath, 'SKILL.md'), 'utf8'), /description: v1/);
     assert.match(fs.readFileSync(destSkillMd, 'utf8'), /description: v2/);
+  });
+
+  it('leaves out .git (folder or file, at any depth) and does not count it', () => {
+    const src = createSkillDir(srcRoot, 'cloned', '---\nname: cloned\n---\n', {
+      '.git/objects/pack/big': 'x'.repeat(5000),
+      '.gitignore': 'node_modules\n',
+      'vendor/sub/.git': 'gitdir: ../../.git/modules/sub\n',
+      'vendor/sub/a.txt': 'a\n',
+    });
+    fs.mkdirSync(path.join(src, '.git/refs/tags'), { recursive: true });
+    const imp = runCliJson(['import', src], { library });
+    assert.equal(imp.status, 0, JSON.stringify(imp.json.errors));
+    assert.equal(imp.json.fileCount, 3);
+    assert.ok(imp.json.totalBytes < 100);
+    const lib = path.join(library, 'skills/cloned');
+    assert.equal(fs.existsSync(path.join(lib, '.git')), false);
+    assert.equal(fs.existsSync(path.join(lib, 'vendor/sub/.git')), false);
+    assert.ok(fs.existsSync(path.join(lib, '.gitignore')));
+
+    // A library filled by an older version still has it: mirrors and counts ignore it, and a mirror
+    // that already contains a copy of it is ours to rebuild, not "edited by the user".
+    const ws = path.join(root, 'ws');
+    fs.mkdirSync(ws);
+    fs.cpSync(path.join(src, '.git'), path.join(lib, '.git'), { recursive: true });
+    assert.equal(runCliJson(['enable', 'cloned', '--workspace', ws], { library }).status, 0);
+    const mirror = path.join(ws, '.agents/skills/cloned');
+    assert.equal(fs.existsSync(path.join(mirror, '.git')), false);
+    assert.equal(runCliJson(['list', '--workspace', ws], { library }).json.skills[0].fileCount, 3);
+
+    fs.cpSync(path.join(src, '.git'), path.join(mirror, '.git'), { recursive: true });
+    const markerPath = path.join(mirror, '.orca-skill-managed.json');
+    const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    const big = path.join(mirror, '.git/objects/pack/big');
+    marker.files['.git/objects/pack/big'] = {
+      size: 5000,
+      mtimeMs: fs.statSync(big).mtimeMs,
+      sha256: crypto.createHash('sha256').update(fs.readFileSync(big)).digest('hex'),
+      hardlink: false,
+    };
+    fs.writeFileSync(markerPath, JSON.stringify(marker));
+    assert.deepEqual(runCliJson(['list', '--workspace', ws], { library }).json.staleMirrors, ['cloned']);
+    assert.equal(runCliJson(['resync', '--stale', '--workspace', ws], { library }).status, 0);
+    assert.equal(fs.existsSync(path.join(mirror, '.git')), false);
+
+    // A repository the user started inside the mirror is their work.
+    fs.mkdirSync(path.join(mirror, '.git'));
+    fs.writeFileSync(path.join(mirror, '.git/HEAD'), 'ref: x\n');
+    const link = runCliJson(['list', '--workspace', ws], { library }).json.skills[0].links['.agents/skills'];
+    assert.equal(link.userModified, true);
   });
 
   it('rejects missing source, missing SKILL.md, and invalid skill names', () => {

@@ -56,8 +56,6 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
   for (const name of desiredNames) {
     const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, name));
     const gTargets = globalTargetsFor(metaData, name);
-    // Inspect all global targets for this skill before rebuilding any mirror so nlink stays intact
-    // while each copy is judged.
     const inspectedGlobal = gTargets.map((gTarget) => ({
       gTarget,
       info: inspectGlobalLink(homeDir, libraryRoot, gTarget, name),
@@ -272,8 +270,23 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
           const inRecord = Object.prototype.hasOwnProperty.call(nextEnabled, skillName);
           let removedAnyLink = false;
 
-          for (const target of TARGETS) {
-            const info = inspectLink(wsPath, libraryRoot, target, skillName);
+          // A project copy the user edited needs their decision first (disable --modified). Until
+          // then the whole skill stays as it is here: clearing only the record used to orphan
+          // the edited folder.
+          const infos = TARGETS.map((target) => ({ target, info: inspectLink(wsPath, libraryRoot, target, skillName) }));
+          const edited = infos.filter(({ info }) => info.userModified);
+          for (const { info } of edited) {
+            errors.push(
+              makeError(
+                'LINK_CONFLICT',
+                `Left user-modified project mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
+                { name: skillName, path: info.path }
+              )
+            );
+          }
+          if (edited.length > 0) continue;
+
+          for (const { target, info } of infos) {
             if (info.status === 'missing') continue;
 
             if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
@@ -292,14 +305,6 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
                   })
                 );
               }
-            } else if (info.userModified) {
-              errors.push(
-                makeError(
-                  'LINK_CONFLICT',
-                  `Left user-modified project mirror untouched at ${info.path} (${info.detail || 'mirror modified by user'})`,
-                  { name: skillName, path: info.path }
-                )
-              );
             }
           }
 
@@ -347,6 +352,8 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
 export function serializeLinkInfo(info, action) {
   const obj = { status: info.status, mode: info.mode || 'symlink', path: info.path };
   if (info.hardlinked !== undefined) obj.hardlinked = info.hardlinked;
+  // Lets the panel offer "trash" / "keep" instead of parsing `detail`.
+  if (info.userModified) obj.userModified = true;
   if (action !== undefined) obj.action = action;
   if (info.target !== undefined) obj.target = info.target;
   if (info.detail !== undefined) obj.detail = info.detail;

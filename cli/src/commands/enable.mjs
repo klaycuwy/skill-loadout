@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { EXIT_CODES, SKILL_FILENAME, SKILL_NAME_RE, TARGETS } from '../constants.mjs';
+import { ALL_AGENT_IDS, EXIT_CODES, SKILL_FILENAME, SKILL_NAME_RE, TARGETS } from '../constants.mjs';
 import {
   canonicalPath,
   dirsForAgents,
   isValidSkillName,
   makeError,
+  normalizeAgents,
   parseAgentsFlag,
 } from '../fs-utils.mjs';
 import {
@@ -17,12 +18,13 @@ import {
 import { cloneEnabledMap, normalizeEnabledMap, readRecord, writeRecord } from '../record.mjs';
 import { registerWorkspace } from '../registry.mjs';
 import { buildAndInstallMirror } from '../mirror.mjs';
+import { mirrorModifiedError, settleModifiedMirror } from '../modified.mjs';
 import { findTargetDirAlias, inspectLink, removeManagedEntry } from '../links.mjs';
 import { serializeLinkInfo } from '../global-sync.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
 import { chooseExitCode } from './list.mjs';
 
-export function cmdEnable({ workspace, library, names, agents: requestedAgentsInput }) {
+export function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, modified }) {
   if (names.length === 0) {
     return {
       exitCode: EXIT_CODES.USAGE,
@@ -60,13 +62,16 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
     requestedAgents = [...ALL_AGENT_IDS];
   }
 
-  const desiredDirs = new Set(dirsForAgents(requestedAgents));
-  // If a requested folder is an alias of another target folder, the entry has to be created in
-  // the primary folder (the alias then shows it too); see findTargetDirAlias.
-  for (const dir of [...desiredDirs]) {
-    const primaryDir = findTargetDirAlias(workspace, dir);
-    if (primaryDir !== null) desiredDirs.add(primaryDir);
-  }
+  const desiredDirsFor = (agents) => {
+    const dirs = new Set(dirsForAgents(agents));
+    // If a requested folder is an alias of another target folder, the entry has to be created in
+    // the primary folder (the alias then shows it too); see findTargetDirAlias.
+    for (const dir of [...dirs]) {
+      const primaryDir = findTargetDirAlias(workspace, dir);
+      if (primaryDir !== null) dirs.add(primaryDir);
+    }
+    return dirs;
+  };
 
   const rec = readRecord(workspace);
   if (!rec.ok) {
@@ -150,10 +155,29 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
     const links = {};
     let skillHadError = false;
 
-    // Pre-inspect existing targets before mutating any mirror so rebuilding/removing one target
-    // cannot drop a shared hard-link's nlink to 1 before another target in this workspace is judged.
-    // Targets that were initially missing are re-inspected in-loop in case an alias folder becomes live.
+    // Pre-inspect existing targets before mutating any of them. Targets that were initially missing are re-inspected in-loop in case an alias folder becomes live.
     const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
+
+    // A folder the new agent set no longer needs may hold a copy the user edited. Without a
+    // decision about it, only add: agents that were on stay on, so the record never claims "off"
+    // for a folder that still has files in it.
+    let agents = requestedAgents;
+    let desiredDirs = desiredDirsFor(agents);
+    const undecided = new Set();
+    if (!modified) {
+      for (const target of TARGETS) {
+        const info = preInspected.get(target.dir);
+        if (info.userModified && !desiredDirs.has(target.dir)) {
+          undecided.add(target.dir);
+          skillHadError = true;
+          errors.push(mirrorModifiedError(name, info.path));
+        }
+      }
+      if (undecided.size > 0) {
+        agents = normalizeAgents([...prevAgents, ...requestedAgents]);
+        desiredDirs = desiredDirsFor(agents);
+      }
+    }
 
     for (const target of TARGETS) {
       const targetDirAbs = path.join(workspace, target.dir);
@@ -163,6 +187,11 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
       // Aliased folder: everything happens in its primary folder (findTargetDirAlias).
       if (info.alias) {
         links[target.dir] = serializeLinkInfo(info, 'shared');
+        continue;
+      }
+
+      if (undecided.has(target.dir)) {
+        links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
         continue;
       }
 
@@ -262,15 +291,12 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
         }
 
         if (info.userModified) {
-          skillHadError = true;
-          errors.push(
-            makeError(
-              'LINK_CONFLICT',
-              `Left user-modified mirror untouched at ${info.path} (${info.detail || info.status})`,
-              { name, path: info.path }
-            )
-          );
-          links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
+          const settled = settleInWorkspace({ workspace, library, name, target, info, modified });
+          links[target.dir] = settled.link;
+          if (settled.error) {
+            skillHadError = true;
+            errors.push(settled.error);
+          }
           continue;
         }
 
@@ -279,9 +305,9 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
       }
     }
 
-    enabledMap[name] = [...requestedAgents];
+    enabledMap[name] = [...agents];
     mutatedRecord = true;
-    results.push({ name, ok: !skillHadError, enabled: true, agents: [...requestedAgents], links });
+    results.push({ name, ok: !skillHadError, enabled: true, agents: [...agents], links });
   }
 
   let savedRecord = {
@@ -327,7 +353,23 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
   };
 }
 
-export function cmdDisable({ workspace, library, names }) {
+/** Apply --modified to one edited project copy; returns the link entry and an error, if any. */
+function settleInWorkspace({ workspace, library, name, target, info, modified }) {
+  try {
+    const { action } = settleModifiedMirror(library, name, info.path, modified, { workspace, target: target.dir });
+    return { link: serializeLinkInfo(inspectLink(workspace, library, target, name), action) };
+  } catch (err) {
+    return {
+      link: serializeLinkInfo(info, 'error'),
+      error: makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${info.path}: ${err.message}`, {
+        name,
+        path: info.path,
+      }),
+    };
+  }
+}
+
+export function cmdDisable({ workspace, library, names, modified }) {
   if (names.length === 0) {
     return {
       exitCode: EXIT_CODES.USAGE,
@@ -389,9 +431,25 @@ export function cmdDisable({ workspace, library, names }) {
     const links = {};
     let skillHadError = false;
 
-    // Pre-inspect all target folders before removing any mirror so removing one target cannot drop
-    // a shared hard-link's nlink to 1 before another target in this workspace is judged.
+    // Pre-inspect all target folders before removing anything.
     const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
+
+    // All or nothing: with an edited copy and no decision about it, switching off the other
+    // folders and clearing the record used to leave a half-disabled skill that looked "off".
+    const edited = TARGETS.filter((t) => preInspected.get(t.dir).userModified);
+    if (edited.length > 0 && !modified) {
+      for (const target of TARGETS) {
+        const info = preInspected.get(target.dir);
+        const action = info.userModified ? 'skipped_conflict' : info.alias ? 'shared' : info.status === 'missing' ? 'absent' : 'unchanged';
+        links[target.dir] = serializeLinkInfo(info, action);
+      }
+      for (const target of edited) errors.push(mirrorModifiedError(name, preInspected.get(target.dir).path));
+      results.push({ name, ok: false, wasEnabled, enabled: wasEnabled, agents: prevAgents, links });
+      continue;
+    }
+    // An entry of ours that could not be removed is still in use: keep the skill recorded so the
+    // panel shows it as on and the user can retry.
+    let ownEntryLeft = false;
 
     for (const target of TARGETS) {
       const info = preInspected.get(target.dir);
@@ -420,6 +478,7 @@ export function cmdDisable({ workspace, library, names }) {
           );
         } catch (err) {
           skillHadError = true;
+          ownEntryLeft = true;
           errors.push(
             makeError('IO_ERROR', `Failed to remove managed entry ${info.path}: ${err.message}`, {
               name,
@@ -431,7 +490,18 @@ export function cmdDisable({ workspace, library, names }) {
         continue;
       }
 
-      // Real file/dir, user-modified mirror, or foreign symlink: NEVER touch, report it
+      if (info.userModified) {
+        const settled = settleInWorkspace({ workspace, library, name, target, info, modified });
+        links[target.dir] = settled.link;
+        if (settled.error) {
+          skillHadError = true;
+          ownEntryLeft = true;
+          errors.push(settled.error);
+        }
+        continue;
+      }
+
+      // Real file/dir or foreign symlink: NEVER touch, report it
       skillHadError = true;
       errors.push(
         makeError(
@@ -443,6 +513,10 @@ export function cmdDisable({ workspace, library, names }) {
       links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
     }
 
+    if (ownEntryLeft && wasEnabled) {
+      results.push({ name, ok: false, wasEnabled, enabled: true, agents: prevAgents, links });
+      continue;
+    }
     delete enabledMap[name];
     results.push({ name, ok: !skillHadError, wasEnabled, enabled: false, agents: [], links });
   }

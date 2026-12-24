@@ -20,11 +20,19 @@ import {
 } from '../links.mjs';
 import { syncGlobalSkills } from '../global-sync.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
+import { settleModifiedMirror } from '../modified.mjs';
+import { cmdDisable } from './enable.mjs';
 import { findStaleMirrorSkills, resyncSkillMirrors } from './resync.mjs';
 
 // ---------------------------------------------------------------------------
 // Doctor command
 // ---------------------------------------------------------------------------
+
+/** What to run about an edited copy, appended to its issue so the CLI output is actionable. */
+function modifiedHint(name, isGlobal) {
+  const cmd = isGlobal ? `global resolve ${name}` : `disable ${name}`;
+  return `; decide with "orca-skill ${cmd} --modified trash|keep"`;
+}
 
 function scanDoctorIssues(workspace, library, record) {
   const libSkills = readLibrarySkills(library);
@@ -92,7 +100,8 @@ function scanDoctorIssues(workspace, library, record) {
               ...modeFields,
               path: info.path,
               detail: info.detail,
-              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
+              ...(info.userModified ? { userModified: true } : {}),
+              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, false) : ''}`,
               fixable: false,
             });
           }
@@ -119,7 +128,8 @@ function scanDoctorIssues(workspace, library, record) {
               ...modeFields,
               path: info.path,
               detail: info.detail,
-              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
+              ...(info.userModified ? { userModified: true } : {}),
+              message: `Conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, false) : ''}`,
               fixable: false,
             });
           }
@@ -136,7 +146,8 @@ function scanDoctorIssues(workspace, library, record) {
             ...modeFields,
             path: info.path,
             detail: info.detail || 'mirror modified by user',
-            message: `Unneeded mirror for "${name}" at ${info.path} was modified by user; left untouched`,
+            userModified: true,
+            message: `Unneeded mirror for "${name}" at ${info.path} was modified by user; left untouched${modifiedHint(name, false)}`,
             fixable: false,
           });
         } else if (info.owned && info.status === 'broken') {
@@ -198,7 +209,8 @@ function scanDoctorIssues(workspace, library, record) {
           ...modeFields,
           path: check.path,
           detail: check.detail || 'mirror modified by user',
-          message: `Unrecorded mirror at ${check.path} was modified by user; left untouched`,
+          userModified: true,
+          message: `Unrecorded mirror at ${check.path} was modified by user; left untouched${modifiedHint(d.name, false)}`,
           fixable: false,
         });
       } else if (check.broken) {
@@ -284,7 +296,8 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           ...modeFields,
           path: info.path,
           detail: info.detail,
-          message: `Global conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})`,
+          ...(info.userModified ? { userModified: true } : {}),
+          message: `Global conflict for "${name}" at ${info.path} (${info.detail || 'conflict'})${info.userModified ? modifiedHint(name, true) : ''}`,
           fixable: false,
         });
       }
@@ -327,7 +340,8 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           ...modeFields,
           path: check.path,
           detail: check.detail || 'mirror modified by user',
-          message: `Global mirror at ${check.path} is no longer global and was modified by user; left untouched`,
+          userModified: true,
+          message: `Global mirror at ${check.path} is no longer global and was modified by user; left untouched${modifiedHint(d.name, true)}`,
           fixable: false,
         });
       } else if (check.broken) {
@@ -362,7 +376,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
   return issues;
 }
 
-export function cmdDoctor({ workspace, library, home, fix }) {
+export function cmdDoctor({ workspace, library, home, fix, modified }) {
   let rec = readRecord(workspace);
   if (!rec.ok) {
     return {
@@ -407,9 +421,41 @@ export function cmdDoctor({ workspace, library, home, fix }) {
   let globalSyncResult = null;
 
   if (fix) {
-    // First refresh stale mirrors across ALL registered workspaces and global targets in two phases
-    // (inspect all before rebuilding any) so rebuilding one workspace never drops nlink to 1 and
-    // causes another workspace's mirror to look user-modified.
+    // `--fix --modified` first settles every edited copy, exactly like `disable --modified` (this
+    // workspace) and `global resolve --modified` (global folders) would, one skill at a time. A
+    // plain --fix leaves edited copies alone and only reports them.
+    if (modified) {
+      const editedNames = [
+        ...new Set(scanDoctorIssues(workspace, library, rec.record).filter((i) => i.userModified).map((i) => i.name)),
+      ];
+      const action = modified === 'trash' ? 'trashed_modified' : 'kept_modified';
+      if (editedNames.length > 0) {
+        const { payload } = cmdDisable({ workspace, library, names: editedNames, modified });
+        runtimeErrors.push(...payload.errors.filter((e) => e.code !== 'LINK_CONFLICT'));
+        for (const res of payload.results) {
+          for (const [dir, link] of Object.entries(res.links)) {
+            if (link.action === 'trashed' || link.action === 'kept') {
+              fixed.push({ action, name: res.name, target: dir, mode: link.mode, path: link.path });
+            }
+          }
+        }
+        const after = readRecord(workspace);
+        if (after.ok) rec = after;
+      }
+      for (const issue of scanGlobalDoctorIssues(library, home, metaRes.data)) {
+        if (!issue.userModified) continue;
+        try {
+          settleModifiedMirror(library, issue.name, issue.path, modified, { target: issue.target });
+          fixed.push({ action, scope: 'global', name: issue.name, target: issue.target, mode: issue.mode, path: issue.path });
+        } catch (err) {
+          runtimeErrors.push(
+            makeError('IO_ERROR', `Failed to ${modified} the edited copy at ${issue.path}: ${err.message}`, { name: issue.name, path: issue.path })
+          );
+        }
+      }
+    }
+
+    // Then refresh stale mirrors across ALL registered workspaces and global targets
     const libSkills = readLibrarySkills(library);
     const reg = readWorkspaceRegistry(library);
     const regWorkspaces = reg.ok ? reg.workspaces : [];

@@ -13,9 +13,10 @@ import {
   TRASH_META_DIRNAME,
   TRASH_META_VERSION,
 } from './constants.mjs';
-import { isValidSkillName, makeError, pathsEqual, writeFileAtomic } from './fs-utils.mjs';
+import { isGitMetadataEntry, isValidSkillName, makeError, pathsEqual, writeFileAtomic } from './fs-utils.mjs';
 import { parseSkillFrontmatter } from './frontmatter.mjs';
 import { createNameMap } from './record.mjs';
+import { MODIFIED_TRASH_REASON, hasSkillFile } from './modified.mjs';
 
 // ---------------------------------------------------------------------------
 // Library inspection
@@ -90,6 +91,7 @@ export function writeTrashMetaBestEffort(libraryRoot, id, info) {
       name: info.name,
       trashedAt: info.trashedAt || new Date().toISOString(),
       reason: info.reason || 'remove',
+      ...(info.from ? { from: info.from } : {}),
       ...(info.meta && typeof info.meta === 'object' && !Array.isArray(info.meta) ? { meta: info.meta } : {}),
     };
     writeFileAtomic(getTrashMetaPath(libraryRoot, id), JSON.stringify(record, null, 2) + '\n');
@@ -117,15 +119,17 @@ export function removeTrashMetaBestEffort(libraryRoot, id) {
   }
 }
 
-export function isValidTrashSkillDir(entryDir) {
+export function isValidTrashSkillDir(libraryRoot, id) {
+  const entryDir = path.join(getTrashRoot(libraryRoot), id);
   try {
     const lst = fs.lstatSync(entryDir);
     if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
-    const mdStat = fs.statSync(path.join(entryDir, SKILL_FILENAME));
-    return mdStat.isFile();
   } catch {
     return false;
   }
+  // An edited copy can lack SKILL.md because that file is what the user deleted. The rest must
+  // still be visible in the trash, not silently lost there.
+  return hasSkillFile(entryDir) || readTrashMeta(libraryRoot, id)?.reason === MODIFIED_TRASH_REASON;
 }
 
 export function countTrashEntries(libraryRoot) {
@@ -159,7 +163,7 @@ export function readTrashEntries(libraryRoot) {
     const id = entry.name;
     if (!isValidTrashId(id)) continue;
     const entryDir = path.join(trashRoot, id);
-    if (!isValidTrashSkillDir(entryDir)) continue;
+    if (!isValidTrashSkillDir(libraryRoot, id)) continue;
 
     const sidecar = readTrashMeta(libraryRoot, id);
     const fallback = parseTrashIdFallback(id);
@@ -192,6 +196,9 @@ export function readTrashEntries(libraryRoot) {
       description: fm.description || '',
       trashedAt,
       reason,
+      // Where an edited copy came from, and whether it can become a library skill again.
+      ...(typeof sidecar?.from?.path === 'string' ? { from: sidecar.from.path } : {}),
+      ...(hasSkillFile(entryDir) ? {} : { restorable: false }),
       tags,
       fileCount: countRegularFiles(entryDir),
       existsInLibrary: isValidSkillName(name) ? hasValidSkillInLibrary(libraryRoot, name) : false,
@@ -446,7 +453,7 @@ export function countRegularFiles(dirPath) {
     }
     // The dirent already knows its type: no stat per file (slow on Windows).
     for (const d of dirents) {
-      if (d.isSymbolicLink()) continue;
+      if (d.isSymbolicLink() || isGitMetadataEntry(d.name)) continue;
       if (d.isDirectory()) {
         walk(path.join(curDir, d.name));
       } else if (d.isFile()) {

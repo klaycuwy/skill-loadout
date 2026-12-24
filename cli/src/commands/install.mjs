@@ -6,6 +6,7 @@ import { EXIT_CODES, META_VERSION, SKILL_FILENAME } from '../constants.mjs';
 import {
   canonicalPath,
   cmpAscii,
+  isGitMetadataEntry,
   isValidSkillName,
   makeError,
   rmDirBestEffort,
@@ -31,14 +32,15 @@ export const DOWNLOAD_TTL_MS = 60 * 60 * 1000;
 const GIT_TIMEOUT_MS = 120 * 1000;
 const INSTALL_SCAN_MAX_DEPTH = 8;
 const INSTALL_MAX_CANDIDATES = 200;
-const INSTALL_SKIP_DIRS = new Set(['.git', 'node_modules']);
+const INSTALL_SKIP_DIRS = new Set(['node_modules']);
 const GITHUB_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
 const GIT_REF_RE = /^[A-Za-z0-9._\/-]+$/;
 const TOKEN_RE = /^[a-f0-9]{24}$/;
 
 /**
  * Accepts https://github.com/<owner>/<repo>[.git][/tree|blob/<ref>[/<path>]] (scheme optional).
- * The first segment after tree/blob is taken as the ref, so a branch name with "/" is not supported.
+ * The first segment after tree/blob is taken as the ref. A link does not say where a branch name with
+ * "/" ends, so such links are settled with the remote's own refs, see resolveSlashRef.
  * A blob link to a file names the folder that holds it.
  */
 export function parseGithubUrl(raw) {
@@ -145,6 +147,41 @@ function downloadGithubSource(source, checkoutDir) {
   return commit;
 }
 
+/**
+ * `tree/feature/x/skills/a` may mean branch "feature" or "feature/x" or ... Ask the repository which
+ * of the possible names exist and take the longest. Null when none does.
+ */
+function resolveSlashRef(source) {
+  const segments = source.path.split('/').filter(Boolean);
+  const candidates = segments
+    .map((_, i) => ({ ref: [source.ref, ...segments.slice(0, i + 1)].join('/'), path: segments.slice(i + 1).join('/') }))
+    .filter(({ ref }) => GIT_REF_RE.test(ref));
+  if (candidates.length === 0) return null;
+  const patterns = candidates.flatMap(({ ref }) => [`refs/heads/${ref}`, `refs/tags/${ref}`]);
+  const out = runGitCommand(
+    ['-c', 'credential.helper=', 'ls-remote', '--', githubRemoteUrl(source.owner, source.repo), ...patterns],
+    undefined
+  );
+  const existing = new Set(out.split(/\r?\n/).map((line) => line.split('\t')[1]));
+  const match = candidates.reverse().find(({ ref }) => existing.has(`refs/heads/${ref}`) || existing.has(`refs/tags/${ref}`));
+  return match ? { ...source, ...match } : null;
+}
+
+const REF_NOT_FOUND_RE = /Remote branch .* not found|couldn't find remote ref|not our ref/i;
+
+/** Download, retrying once with a branch name that contains "/". Returns { source, commit }. */
+function downloadResolved(source, checkoutDir) {
+  try {
+    return { source, commit: downloadGithubSource(source, checkoutDir) };
+  } catch (err) {
+    if (!source.path || !REF_NOT_FOUND_RE.test((err && err.stderr) || '')) throw err;
+    const resolved = resolveSlashRef(source);
+    if (!resolved) throw err;
+    rmDirBestEffort(checkoutDir);
+    return { source: resolved, commit: downloadGithubSource(resolved, checkoutDir) };
+  }
+}
+
 function pruneDownloads(libraryRoot, now = Date.now()) {
   const root = path.join(libraryRoot, DOWNLOADS_DIRNAME);
   let entries;
@@ -165,7 +202,12 @@ function pruneDownloads(libraryRoot, now = Date.now()) {
   }
 }
 
-/** Folders under `scopeDir` that hold a SKILL.md; a skill folder is not searched further. */
+/**
+ * Folders under `scopeDir` that hold a SKILL.md. A skill folder is not searched further, except
+ * `scopeDir` itself: many repositories have a SKILL.md at the root *and* a skills/ folder, and
+ * stopping at the root hid all the others. Each one is a candidate of its own; installing the root
+ * skill still copies its whole folder, nested skills included, as its text may refer to them.
+ */
 function findSkillFolders(scopeDir) {
   const found = [];
   let truncated = false;
@@ -182,7 +224,7 @@ function findSkillFolders(scopeDir) {
     }
     if (st && st.isFile()) {
       found.push(dir);
-      return;
+      if (dir !== scopeDir) return;
     }
     if (depth >= INSTALL_SCAN_MAX_DEPTH) return;
     let dirents;
@@ -193,7 +235,7 @@ function findSkillFolders(scopeDir) {
     }
     dirents.sort((a, b) => cmpAscii(a.name, b.name));
     for (const d of dirents) {
-      if (d.isDirectory() && !INSTALL_SKIP_DIRS.has(d.name)) walk(path.join(dir, d.name), depth + 1);
+      if (d.isDirectory() && !isGitMetadataEntry(d.name) && !INSTALL_SKIP_DIRS.has(d.name)) walk(path.join(dir, d.name), depth + 1);
     }
   }
   walk(scopeDir, 0);
@@ -257,7 +299,7 @@ function installPayload(base, extra) {
 
 export function cmdInstallScan({ workspace, library, url }) {
   const base = { workspace, library, phase: 'scan' };
-  const source = parseGithubUrl(url);
+  let source = parseGithubUrl(url);
   if (!source) {
     return {
       exitCode: EXIT_CODES.USAGE,
@@ -280,7 +322,7 @@ export function cmdInstallScan({ workspace, library, url }) {
 
   let commit;
   try {
-    commit = downloadGithubSource(source, checkoutDir);
+    ({ source, commit } = downloadResolved(source, checkoutDir));
   } catch (err) {
     rmDirBestEffort(downloadDir);
     const stderr = err && typeof err.stderr === 'string' ? err.stderr : '';
@@ -289,12 +331,19 @@ export function cmdInstallScan({ workspace, library, url }) {
     // GitHub answers a missing and a private repository alike: it asks for credentials.
     else if (/could not read Username|Authentication failed|Repository not found|terminal prompts disabled/i.test(stderr)) {
       code = 'REPO_NOT_FOUND';
-    } else if (/Remote branch .* not found|couldn't find remote ref|not our ref/i.test(stderr)) code = 'REF_NOT_FOUND';
+    } else if (REF_NOT_FOUND_RE.test(stderr)) code = 'REF_NOT_FOUND';
     return {
       exitCode: EXIT_CODES.FAILURE,
       payload: installPayload(base, {
         source: { ...source, commit: null },
-        errors: [makeError(code, `Could not download ${source.url}: ${gitFailureMessage(err)}`)],
+        errors: [
+          makeError(
+            code,
+            code === 'REF_NOT_FOUND' && source.path
+              ? `No branch or tag of ${source.owner}/${source.repo} matches the start of "${source.ref}/${source.path}"`
+              : `Could not download ${source.url}: ${gitFailureMessage(err)}`
+          ),
+        ],
       }),
     };
   }
