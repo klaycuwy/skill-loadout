@@ -1,6 +1,7 @@
 import {
   type AgentId,
   type CheckUpdateResult,
+  type CliError,
   type DoctorResult,
   type Discovery,
   type LocalResult,
@@ -15,6 +16,7 @@ import {
   type PluginInfo,
   type RemoveResult,
   type ResyncResult,
+  type SkillError,
   type SkillSearchEntry,
   type SkillSearchResult,
   type SkillsResponse,
@@ -106,6 +108,26 @@ function failure<T = OrcaSkillResult>(err: unknown): SkillsResponse<T> {
       message: err instanceof Error ? err.message : String(err)
     }
   }
+}
+
+/**
+ * A failure whose server-side outcome is unknown: the request timed out, the connection dropped,
+ * or the bridge failed. CLI errors are UPPER_SNAKE codes and say exactly what happened; panel and
+ * transport errors are lower_snake. For these the panel reloads, so it shows what the server did.
+ */
+function isUncertainFailure(error: SkillError | undefined): boolean {
+  return error !== undefined && !/^[A-Z][A-Z0-9_]*$/.test(error.code)
+}
+
+/**
+ * Whether a failed library change only reported LINK_CONFLICTs. Older server CLIs fail `remove`
+ * and `tags` with the conflicts of *unrelated* skills after the change was already made; the
+ * conflicted skill's card shows its own conflict note, so the panel shows no error for these.
+ */
+function onlyLinkConflicts(response: SkillsResponse<unknown>): boolean {
+  const errors = (response.result as { errors?: CliError[] } | undefined)?.errors
+  if (Array.isArray(errors) && errors.length > 0) return errors.every((e) => e.code === 'LINK_CONFLICT')
+  return response.error?.code === 'LINK_CONFLICT'
 }
 
 export const LIST_CACHE_STORAGE_KEY = 'skill-sync.listCache'
@@ -1171,10 +1193,19 @@ export class PanelController {
     if (response.target !== undefined) {
       this.patchState({ target: response.target })
     }
-    if (response.ok) {
+    const conflictsOnly = !response.ok && onlyLinkConflicts(response)
+    if (response.ok || conflictsOnly) {
+      // An older server CLI reports ok:false when an unrelated skill has a global conflict, but
+      // the tags are already written: treat it as saved, or the change looks like it did nothing.
       this.patchState({ editingTags: null })
       await this.fetchList()
       if (this.signal.aborted || this.disposed) return
+    } else if (isUncertainFailure(response.error)) {
+      // Timed out or disconnected: the tags may or may not be saved, so show the server's state.
+      await this.fetchList()
+      if (this.signal.aborted || this.disposed) return
+      // fetchList clears `error`, so set it afterwards.
+      if (response.error) this.patchState({ error: response.error })
     } else if (response.error) {
       this.patchState({ error: response.error })
     }
@@ -1216,6 +1247,12 @@ export class PanelController {
     }
     if (response.ok && response.result) {
       this.patchState({ pendingDelete: { name, preview: response.result } })
+    } else if (response.error?.code === 'SKILL_NOT_FOUND') {
+      // Already gone (deleted in another window, or an earlier delete the panel missed): reload so
+      // the stale card disappears, then say why. fetchList clears `error`, so set it afterwards.
+      await this.fetchList()
+      if (this.signal.aborted || this.disposed) return
+      this.patchState({ error: response.error })
     } else if (response.error) {
       this.patchState({ error: response.error })
     }
@@ -1256,13 +1293,23 @@ export class PanelController {
     if (response.target !== undefined) {
       this.patchState({ target: response.target })
     }
-    if (response.ok) {
+    // `trashedTo` is the fact: once set, the skill is in .trash/ whatever `ok` says (older server
+    // CLIs answer ok:false when an unrelated skill has a global conflict). A missing skill or an
+    // unknown outcome (timeout, disconnect) also reloads, so the list matches the server.
+    const deleted = response.ok || Boolean(response.result?.trashedTo)
+    const gone = response.error?.code === 'SKILL_NOT_FOUND'
+    if (deleted || gone || isUncertainFailure(response.error)) {
       this.patchState({ pendingDelete: null })
       await this.fetchList()
       if (this.signal.aborted || this.disposed) return
       if (this.state.trash !== null) {
         const recovered = await this.fetchTrashList()
         if (recovered || this.signal.aborted || this.disposed) return
+      }
+      // Report what is left only after reloading, because fetchList clears `error`. Conflicts of
+      // other skills are not this delete's problem; their cards already show them.
+      if (!response.ok && response.error && !(deleted && onlyLinkConflicts(response))) {
+        this.patchState({ error: response.error })
       }
     } else {
       this.patchState({

@@ -9,7 +9,7 @@ import {
   sentinel,
   type FakeOrcaOptions
 } from './fakeOrca'
-import { createActivate, type WorkerDeps } from './worker'
+import { createActivate, isUsableFailedResult, type WorkerDeps } from './worker'
 import { pathFromWorkspaceId } from './target'
 import { resetTerminalSweepForTests } from './remote'
 
@@ -920,4 +920,12 @@ test('skills.search handles bad JSON, unexpected shape, HTTP errors, and unreach
     assert.equal(res.error?.code, tc.expectedCode, tc.name)
     assert.equal(fake.calls.length, 0, tc.name)
   }
+})
+
+// Regression (2026-12-24): a failed remove with no registered workspace used to lose its whole
+// result, so the panel never learned the skill was already in .trash/.
+test('a failed remove that already trashed the skill keeps its result', () => {
+  const base = { ok: false, command: 'remove', workspace: '/w', library: '/lib', name: 'a', dryRun: false, workspaces: [], errors: [] }
+  assert.equal(isUsableFailedResult({ subcommand: 'remove', name: 'a' }, { ...base, trashedTo: '/lib/.trash/a-1' }), true)
+  assert.equal(isUsableFailedResult({ subcommand: 'remove', name: 'a' }, { ...base, trashedTo: null }), false)
 })

@@ -456,3 +456,73 @@ describe('orca-skill remove command', () => {
     assert.equal(bad.json.errors[0].code, 'INVALID_NAME');
   });
 });
+
+// Regression (2026-12-24): a full `global sync` after remove/tags/restore used to report a
+// LINK_CONFLICT of an *unrelated* skill (one that rewrote its own ~/.agents/skills mirror) as
+// this command's failure. `remove` then answered ok:false/exit 2 although the skill was already
+// in .trash/, and the panel kept the deleted card and showed SKILL_NOT_FOUND on the next click.
+describe('unrelated global conflicts do not fail remove / tags / trash restore', () => {
+  let root;
+  let library;
+  let home;
+  let ws;
+  const conflictFile = () => path.join(home, '.agents/skills/beta/SKILL.md');
+
+  beforeEach(() => {
+    root = makeTempRoot('orca-unrelated-');
+    library = path.join(root, 'library');
+    home = path.join(root, 'home');
+    ws = path.join(root, 'ws');
+    for (const d of [library, home, ws]) fs.mkdirSync(d, { recursive: true });
+    for (const s of ['alpha', 'beta']) {
+      createLibrarySkill(library, s, `---\nname: ${s}\ndescription: test\n---\nx\n`);
+      assert.equal(runCliJson(['tags', s, 'g'], { library, home }).status, 0);
+    }
+    assert.equal(runCliJson(['global', 'set', 'g', 'on'], { library, home }).status, 0);
+    // Simulate beta updating itself: its global mirror file is replaced (new inode, new content).
+    fs.rmSync(conflictFile());
+    fs.writeFileSync(conflictFile(), '---\nname: beta\ndescription: self-updated\n---\ny\n', 'utf8');
+  });
+
+  afterEach(() => {
+    cleanupDir(root);
+  });
+
+  it('remove succeeds and keeps the unrelated conflict listed but untouched', () => {
+    const rem = runCliJson(['remove', 'alpha', '--workspace', ws], { library, home });
+    assert.equal(rem.status, 0);
+    assert.equal(rem.json.ok, true);
+    assert.ok(rem.json.trashedTo);
+    assert.deepEqual(rem.json.errors, []);
+    assert.deepEqual(rem.json.globalSync.conflicts.map((c) => c.name), ['beta']);
+    assert.equal(fs.existsSync(path.join(library, 'skills/alpha')), false);
+    assert.match(fs.readFileSync(conflictFile(), 'utf8'), /self-updated/);
+  });
+
+  it('removing the conflicted skill itself is still REMOVE_BLOCKED and changes nothing', () => {
+    const rem = runCliJson(['remove', 'beta', '--workspace', ws], { library, home });
+    assert.equal(rem.status, 4);
+    assert.equal(rem.json.trashedTo, null);
+    assert.equal(rem.json.errors[0].code, 'REMOVE_BLOCKED');
+    assert.equal(fs.existsSync(path.join(library, 'skills/beta/SKILL.md')), true);
+    assert.match(fs.readFileSync(conflictFile(), 'utf8'), /self-updated/);
+  });
+
+  it('tags on another skill succeed', () => {
+    const res = runCliJson(['tags', 'alpha', 'g', 'extra'], { library, home });
+    assert.equal(res.status, 0);
+    assert.equal(res.json.ok, true);
+    assert.deepEqual(res.json.tags, ['g', 'extra']);
+    assert.deepEqual(res.json.globalSync.conflicts.map((c) => c.name), ['beta']);
+  });
+
+  it('trash restore of another global skill succeeds', () => {
+    const rem = runCliJson(['remove', 'alpha', '--workspace', ws], { library, home });
+    const id = path.basename(rem.json.trashedTo);
+    const res = runCliJson(['trash', 'restore', id], { library, home });
+    assert.equal(res.status, 0);
+    assert.equal(res.json.ok, true);
+    assert.deepEqual(res.json.errors, []);
+    assert.equal(fs.existsSync(path.join(home, '.agents/skills/alpha/SKILL.md')), true);
+  });
+});

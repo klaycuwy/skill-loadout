@@ -21,6 +21,20 @@ import {
 import { updateGitExclude } from './git-exclude.mjs';
 
 /**
+ * Keep only the sync errors that belong to the command that triggered a full global sync.
+ *
+ * A full sync re-checks every global skill. A LINK_CONFLICT about some *other* skill (for example
+ * one that rewrote its own ~/.agents/skills mirror while updating itself) is state that already
+ * existed before this command ran. Counting it as this command's failure made `remove` report
+ * ok:false after the skill was already in .trash/, so the panel kept showing the deleted card.
+ * Those conflicts stay listed in `globalSync.conflicts`; only real errors (IO_ERROR etc.) and
+ * conflicts about `name` itself still fail the command.
+ */
+export function dropUnrelatedConflicts(errors, name) {
+  return errors.filter((e) => e.code !== 'LINK_CONFLICT' || e.name === name);
+}
+
+/**
  * Synchronize global skills in the 3 global user-level directories and clean up
  * project-level enablement of now-global skills in registered workspaces.
  */

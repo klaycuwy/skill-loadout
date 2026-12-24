@@ -28,7 +28,7 @@ import {
   writeTrashMetaBestEffort,
 } from '../library.mjs';
 import { safeRemoveDirectory } from '../mirror.mjs';
-import { syncGlobalSkills } from '../global-sync.mjs';
+import { dropUnrelatedConflicts, syncGlobalSkills } from '../global-sync.mjs';
 import { chooseExitCode } from './list.mjs';
 
 // ---------------------------------------------------------------------------
@@ -464,7 +464,8 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
     }
   } else if (globalTargetsFor(latestMetaData, targetName).length) {
     const syncRes = syncGlobalSkills(library, home, latestMetaData);
-    errors.push(...syncRes.errors);
+    // The skill is already restored: ignore conflicts of other, unrelated global skills.
+    errors.push(...dropUnrelatedConflicts(syncRes.errors, targetName));
   }
 
   const exitCode = chooseExitCode(errors);

@@ -28,7 +28,7 @@ import {
 import { cloneEnabledMap, readRecord, writeRecord } from '../record.mjs';
 import { readWorkspaceRegistry } from '../registry.mjs';
 import { inspectGlobalLink, inspectLink, removeManagedEntry } from '../links.mjs';
-import { syncGlobalSkills } from '../global-sync.mjs';
+import { dropUnrelatedConflicts, syncGlobalSkills } from '../global-sync.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
 import { chooseExitCode } from './list.mjs';
 
@@ -443,7 +443,9 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
 
   // Automatically run global sync afterwards
   const syncRes = syncGlobalSkills(library, home, latestMetaData);
-  const exitCode = chooseExitCode(syncRes.errors);
+  // The skill is already in .trash/: conflicts of unrelated skills must not turn that into a failure.
+  const errors = dropUnrelatedConflicts(syncRes.errors, name);
+  const exitCode = chooseExitCode(errors);
   return {
     exitCode,
     payload: {
@@ -463,7 +465,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun }) {
         conflicts: syncRes.conflicts,
         workspacesCleaned: syncRes.workspacesCleaned,
       },
-      errors: syncRes.errors,
+      errors,
     },
   };
 }

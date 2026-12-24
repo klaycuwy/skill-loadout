@@ -9,7 +9,7 @@ import {
   validateAndNormalizeTags,
   writeLibraryMeta,
 } from '../library.mjs';
-import { syncGlobalSkills } from '../global-sync.mjs';
+import { dropUnrelatedConflicts, syncGlobalSkills } from '../global-sync.mjs';
 import { chooseExitCode } from './list.mjs';
 
 // ---------------------------------------------------------------------------
@@ -145,7 +145,10 @@ export function cmdTags({ workspace, library, home, args }) {
   }
 
   const syncRes = syncGlobalSkills(library, home, nextData);
-  const exitCode = chooseExitCode(syncRes.errors);
+  // The tags are already written: only conflicts about this skill (e.g. it just became global and
+  // something else sits at its global path) belong to this command.
+  const errors = dropUnrelatedConflicts(syncRes.errors, name);
+  const exitCode = chooseExitCode(errors);
   return {
     exitCode,
     payload: {
@@ -162,7 +165,7 @@ export function cmdTags({ workspace, library, home, args }) {
         conflicts: syncRes.conflicts,
         workspacesCleaned: syncRes.workspacesCleaned,
       },
-      errors: syncRes.errors,
+      errors,
     },
   };
 }

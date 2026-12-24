@@ -635,6 +635,13 @@ export function formatSkillError(error: SkillError): FormattedError {
         message: L('全局分类里的 Skill 已自动安装到所有项目和所有 Agent，不能在单个项目里单独开关。', 'Skills in a global category are installed in every project for every agent and cannot be switched per project.'),
         showDetails: false
       }
+    // The panel only shows this after reloading the list, so the stale card is already gone.
+    case 'SKILL_NOT_FOUND':
+      return {
+        title: L('该 Skill 已不在技能库中', 'This skill is no longer in the library'),
+        message: L('它可能已在别处被删除，列表已刷新。', 'It may have been deleted elsewhere. The list has been refreshed.'),
+        showDetails: false
+      }
     case 'TRASH_NOT_FOUND':
       return {
         title: L('回收站中已找不到该记录', 'No longer in the recycle bin'),

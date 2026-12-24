@@ -131,6 +131,10 @@ export function isUsableFailedResult(command: SkillCommand, result: unknown): bo
   if (!result || typeof result !== 'object') return false
   const fields = resultArrayFields(command)
   const record = result as Record<string, unknown>
+  // A remove that already moved the skill to .trash/ is a fact the panel must see (it refreshes the
+  // list on it), even when no workspace was registered and `workspaces` is empty. Older CLIs report
+  // such a remove as failed when an unrelated skill has a global LINK_CONFLICT.
+  if (command.subcommand === 'remove' && typeof record.trashedTo === 'string' && record.trashedTo !== '') return true
   if (!fields.every((field) => Array.isArray(record[field]))) return false
   // Every field empty means the command stopped before touching any item.
   return fields.length === 0 || fields.some((field) => (record[field] as unknown[]).length > 0)

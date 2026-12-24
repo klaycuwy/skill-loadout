@@ -1556,6 +1556,159 @@ test('delete flow runs dry-run preview, cancels or confirms, and refreshes', asy
   controller.dispose()
 })
 
+// Regression (2026-12-24): an older server CLI answers a finished remove with ok:false when an
+// unrelated skill has a global LINK_CONFLICT. The panel used to skip the reload, so the deleted
+// card stayed and the next click failed with SKILL_NOT_FOUND.
+function removeResult(overrides: Record<string, unknown>) {
+  return {
+    ok: false,
+    command: 'remove',
+    workspace: '/srv/w',
+    library: LIB,
+    name: 'alpha',
+    dryRun: false,
+    workspaces: [],
+    trashedTo: `${LIB}/.trash/alpha-1`,
+    errors: [],
+    ...overrides
+  }
+}
+
+function deleteHarness(removeReply: (dryRun: boolean) => unknown) {
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: remoteTarget, result: makeList() }
+      },
+      'skills.remove': (input) => removeReply(Boolean((input as { dryRun?: boolean } | undefined)?.dryRun))
+    }
+  })
+  return { bridge, lists: () => listCalls }
+}
+
+const dryRunOk = {
+  ok: true,
+  target: remoteTarget,
+  result: removeResult({ ok: true, dryRun: true, trashedTo: null })
+}
+
+test('delete reloads and stays quiet when an old CLI reports only unrelated conflicts', async () => {
+  const conflict = { code: 'LINK_CONFLICT', message: 'Left user-modified global mirror untouched', name: 'beta' }
+  const h = deleteHarness((dryRun) =>
+    dryRun
+      ? dryRunOk
+      : { ok: false, target: remoteTarget, result: removeResult({ errors: [conflict] }), error: { code: 'LINK_CONFLICT', message: conflict.message } }
+  )
+  const controller = new PanelController(h.bridge)
+  controller.start()
+  await flushMicrotasks()
+  await controller.startDelete('alpha')
+  await controller.confirmDelete('alpha')
+  assert.equal(h.lists(), 2)
+  assert.equal(controller.getState().error, null)
+  assert.equal(controller.getState().pendingDelete, null)
+  assert.equal(controller.getState().pendingAction, null)
+  controller.dispose()
+})
+
+test('delete reloads first, then shows a real error left after the skill was trashed', async () => {
+  const h = deleteHarness((dryRun) =>
+    dryRun
+      ? dryRunOk
+      : {
+          ok: false,
+          target: remoteTarget,
+          // The worker drops `result` for old builds with empty workspaces; the error alone must not block the reload.
+          result: removeResult({ errors: [{ code: 'IO_ERROR', message: 'meta.json write failed' }] }),
+          error: { code: 'IO_ERROR', message: 'meta.json write failed' }
+        }
+  )
+  const controller = new PanelController(h.bridge)
+  controller.start()
+  await flushMicrotasks()
+  await controller.startDelete('alpha')
+  await controller.confirmDelete('alpha')
+  assert.equal(h.lists(), 2)
+  assert.equal(controller.getState().error?.code, 'IO_ERROR')
+  controller.dispose()
+})
+
+test('delete reloads after a timeout, since the server may have finished it', async () => {
+  const h = deleteHarness((dryRun) =>
+    dryRun ? dryRunOk : { ok: false, target: remoteTarget, error: { code: 'orca_cli_timeout', message: 'timed out' } }
+  )
+  const controller = new PanelController(h.bridge)
+  controller.start()
+  await flushMicrotasks()
+  await controller.startDelete('alpha')
+  await controller.confirmDelete('alpha')
+  assert.equal(h.lists(), 2)
+  assert.equal(controller.getState().error?.code, 'orca_cli_timeout')
+  controller.dispose()
+})
+
+test('a definite delete failure does not reload', async () => {
+  const h = deleteHarness((dryRun) =>
+    dryRun
+      ? dryRunOk
+      : { ok: false, target: remoteTarget, error: { code: 'REMOVE_BLOCKED', message: 'mirror modified by user' } }
+  )
+  const controller = new PanelController(h.bridge)
+  controller.start()
+  await flushMicrotasks()
+  await controller.startDelete('alpha')
+  await controller.confirmDelete('alpha')
+  assert.equal(h.lists(), 1)
+  assert.equal(controller.getState().error?.code, 'REMOVE_BLOCKED')
+  controller.dispose()
+})
+
+test('SKILL_NOT_FOUND on the delete preview reloads the list and explains it', async () => {
+  const h = deleteHarness(() => ({
+    ok: false,
+    target: remoteTarget,
+    error: { code: 'SKILL_NOT_FOUND', message: 'Skill "alpha" not found in library' }
+  }))
+  const controller = new PanelController(h.bridge)
+  controller.start()
+  await flushMicrotasks()
+  await controller.startDelete('alpha')
+  assert.equal(h.lists(), 2)
+  assert.equal(controller.getState().error?.code, 'SKILL_NOT_FOUND')
+  assert.equal(controller.getState().pendingAction, null)
+  assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('该 Skill 已不在技能库中'))
+  controller.dispose()
+})
+
+test('saving tags treats an old CLI conflict-only failure as saved and reloads', async () => {
+  let listCalls = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => {
+        listCalls += 1
+        return { ok: true, target: remoteTarget, result: makeList() }
+      },
+      'skills.setTags': () => ({
+        ok: false,
+        target: remoteTarget,
+        error: { code: 'LINK_CONFLICT', message: 'Left user-modified global mirror untouched' }
+      })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  controller.openTagEditor('alpha')
+  controller.updateTagInput('x')
+  await controller.saveTags('alpha')
+  assert.equal(listCalls, 2)
+  assert.equal(controller.getState().error, null)
+  assert.equal(controller.getState().editingTags, null)
+  controller.dispose()
+})
+
 test('two-step update flow: check throttle, behind badge button, up-to-date check icon, update commits, dirty error, reloading', async () => {
   let checkCalls = 0
   let behindCount = 2

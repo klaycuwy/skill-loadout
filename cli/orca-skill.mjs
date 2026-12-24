@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
-export const CLI_VERSION = '1.2.0';
+export const CLI_VERSION = '1.2.1';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 2;
 export const SKILL_FILENAME = 'SKILL.md';
@@ -2641,6 +2641,20 @@ function removeManagedEntry(entryPath, { isMirror, legacySymlink }) {
     }
     unlinkSyncSafe(entryPath);
   }
+}
+
+/**
+ * Keep only the sync errors that belong to the command that triggered a full global sync.
+ *
+ * A full sync re-checks every global skill. A LINK_CONFLICT about some *other* skill (for example
+ * one that rewrote its own ~/.agents/skills mirror while updating itself) is state that already
+ * existed before this command ran. Counting it as this command's failure made `remove` report
+ * ok:false after the skill was already in .trash/, so the panel kept showing the deleted card.
+ * Those conflicts stay listed in `globalSync.conflicts`; only real errors (IO_ERROR etc.) and
+ * conflicts about `name` itself still fail the command.
+ */
+function dropUnrelatedConflicts(errors, name) {
+  return errors.filter((e) => e.code !== 'LINK_CONFLICT' || e.name === name);
 }
 
 /**
@@ -6084,7 +6098,10 @@ function cmdTags({ workspace, library, home, args }) {
   }
 
   const syncRes = syncGlobalSkills(library, home, nextData);
-  const exitCode = chooseExitCode(syncRes.errors);
+  // The tags are already written: only conflicts about this skill (e.g. it just became global and
+  // something else sits at its global path) belong to this command.
+  const errors = dropUnrelatedConflicts(syncRes.errors, name);
+  const exitCode = chooseExitCode(errors);
   return {
     exitCode,
     payload: {
@@ -6101,7 +6118,7 @@ function cmdTags({ workspace, library, home, args }) {
         conflicts: syncRes.conflicts,
         workspacesCleaned: syncRes.workspacesCleaned,
       },
-      errors: syncRes.errors,
+      errors,
     },
   };
 }
@@ -6517,7 +6534,9 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
 
   // Automatically run global sync afterwards
   const syncRes = syncGlobalSkills(library, home, latestMetaData);
-  const exitCode = chooseExitCode(syncRes.errors);
+  // The skill is already in .trash/: conflicts of unrelated skills must not turn that into a failure.
+  const errors = dropUnrelatedConflicts(syncRes.errors, name);
+  const exitCode = chooseExitCode(errors);
   return {
     exitCode,
     payload: {
@@ -6537,7 +6556,7 @@ function cmdRemove({ workspace, library, home, name, dryRun }) {
         conflicts: syncRes.conflicts,
         workspacesCleaned: syncRes.workspacesCleaned,
       },
-      errors: syncRes.errors,
+      errors,
     },
   };
 }
@@ -6975,7 +6994,8 @@ function cmdTrash({ workspace, library, home, args, replace }) {
     }
   } else if (globalTargetsFor(latestMetaData, targetName).length) {
     const syncRes = syncGlobalSkills(library, home, latestMetaData);
-    errors.push(...syncRes.errors);
+    // The skill is already restored: ignore conflicts of other, unrelated global skills.
+    errors.push(...dropUnrelatedConflicts(syncRes.errors, targetName));
   }
 
   const exitCode = chooseExitCode(errors);
