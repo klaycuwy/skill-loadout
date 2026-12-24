@@ -96,8 +96,18 @@ function githubRemoteUrl(owner, repo) {
   return `${base}/${owner}/${repo}.git`;
 }
 
+/**
+ * Files must arrive as the repository stores them. Git for Windows turns LF into CRLF on checkout
+ * by default, and a shell script with CRLF does not run. `autocrlf` alone is not enough: with
+ * `* text=auto` in .gitattributes, `eol` decides. A repository that asks for `eol=crlf` still gets
+ * it, because attributes win over both settings.
+ */
+const GIT_KEEP_LINE_ENDINGS = ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf'];
+
 function runGitCommand(args, cwd) {
-  return execFileSync('git', args, {
+  // For every command, not only `clone`: `-c` before `clone` is not remembered by the new
+  // repository, and the files are written by a separate `checkout`.
+  return execFileSync('git', [...GIT_KEEP_LINE_ENDINGS, ...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],

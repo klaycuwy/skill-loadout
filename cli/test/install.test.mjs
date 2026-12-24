@@ -2,6 +2,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { parseGithubUrl } from '../orca-skill.mjs';
 import { makeTempRoot, cleanupDir, createSkillDir, runCliJson, runGit } from './helpers.mjs';
 
@@ -66,7 +67,8 @@ describe('orca-skill install command', () => {
       fs.writeFileSync(full, content);
     }
     runGit(work, ['init', '-q', '-b', 'main']);
-    runGit(work, ['add', '-A']);
+    // Store the bytes as given, whatever this machine's git would do to line endings.
+    runGit(work, ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', 'add', '-A']);
     runGit(work, ['commit', '-q', '-m', 'init']);
     const bare = path.join(base, 'acme', `${repo}.git`);
     fs.mkdirSync(path.dirname(bare), { recursive: true });
@@ -80,13 +82,7 @@ describe('orca-skill install command', () => {
     root = makeTempRoot('orca-install-');
     library = path.join(root, 'library');
     base = path.join(root, 'github');
-    // Git for Windows rewrites line endings on checkout by default; these tests compare exact bytes.
-    env = {
-      ORCA_SKILL_GITHUB_BASE: `file://${base}`,
-      GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: 'core.autocrlf',
-      GIT_CONFIG_VALUE_0: 'false',
-    };
+    env = { ORCA_SKILL_GITHUB_BASE: `file://${base}` };
   });
 
   afterEach(() => {
@@ -157,6 +153,44 @@ describe('orca-skill install command', () => {
     const again = runCliJson(['install', '--from', scan.json.token, '--', 'alpha'], { library, env });
     assert.equal(again.json.errors[0].code, 'DOWNLOAD_EXPIRED');
   });
+
+  // Git for Windows writes CRLF by default, which breaks shell scripts. The settings below are the
+  // worst case, given as the user's own configuration, on every system.
+  for (const [kind, attributes, eol] of [
+    ['no .gitattributes', null, '\n'],
+    ['text=auto', '* text=auto\n', '\n'],
+    ['an explicit eol=crlf', '*.sh text eol=crlf\n', '\r\n'],
+  ]) {
+    it(`installs files as the repository stores them, whatever git is set to: ${kind}`, () => {
+      const commit = makeRepo('eol', {
+        ...(attributes ? { '.gitattributes': attributes } : {}),
+        'skills/a/SKILL.md': skillMd('a', 'x'),
+        'skills/a/run.sh': '#!/bin/sh\necho hi\n',
+        // Stored with CRLF on purpose: must not be "repaired" either.
+        ...(attributes ? {} : { 'skills/a/dos.bat': 'echo hi\r\n' }),
+      });
+      const config = path.join(root, 'user.gitconfig');
+      fs.writeFileSync(config, '[core]\n\tautocrlf = true\n\teol = crlf\n');
+      const userEnv = { ...env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_COUNT: '0' };
+
+      // Without this the test could pass just because git ignored the settings.
+      const plain = path.join(root, 'plain');
+      execFileSync('git', ['clone', '-q', path.join(base, 'acme/eol.git'), plain], { env: { ...process.env, ...userEnv } });
+      assert.equal(fs.readFileSync(path.join(plain, 'skills/a/run.sh'), 'utf8'), '#!/bin/sh\r\necho hi\r\n');
+
+      // The three ways to download: default branch, a folder of a branch, a commit.
+      for (const suffix of ['', '/tree/main/skills', `/tree/${commit}`]) {
+        const scan = runCliJson(['install', `https://github.com/acme/eol${suffix}`], { library, env: userEnv });
+        assert.equal(scan.status, 0, JSON.stringify(scan.json.errors));
+        const inst = runCliJson(['install', '--from', scan.json.token, '--replace', '--', 'a'], { library, env: userEnv });
+        assert.equal(inst.status, 0, JSON.stringify(inst.json.errors));
+        const read = (name) => fs.readFileSync(path.join(library, 'skills/a', name), 'utf8');
+        assert.equal(read('run.sh'), `#!/bin/sh${eol}echo hi${eol}`, suffix);
+        assert.equal(read('SKILL.md'), skillMd('a', 'x'), suffix);
+        if (!attributes) assert.equal(read('dos.bat'), 'echo hi\r\n', suffix);
+      }
+    });
+  }
 
   it('lists the skills below a root skill and never installs .git', () => {
     const files = {
