@@ -143,3 +143,8 @@ export function iconFolder(size = 12): string {
 export function iconEye(size = 15): string {
   return svg(size, '<path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>')
 }
+
+/** Horizontal, so the count badge in the button's top right corner covers no dot. */
+export function iconMore(size = 15): string {
+  return svg(size, '<circle cx="5" cy="13" r="1"/><circle cx="12" cy="13" r="1"/><circle cx="19" cy="13" r="1"/>')
+}

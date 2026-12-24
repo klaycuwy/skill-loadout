@@ -10,6 +10,7 @@ import {
   AGENT_IDS,
   type AgentId,
   type DoctorResult,
+  type LinkInfo,
   type ListResult,
   type TargetInfo,
   type ToggleResult
@@ -336,7 +337,11 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assert.ok(html.includes('<span class="target-label">Workspace：</span>'))
   assert.ok(!html.includes('Skill 同步'))
   assert.ok(html.includes('data-action="refresh" title="刷新" aria-label="刷新"'))
-  assert.ok(html.includes('data-action="doctor" title="体检" aria-label="体检"'))
+  // Health check lives in the ⋯ menu, with its name spelled out
+  assert.ok(!html.includes('data-action="doctor"'))
+  controller.toggleMoreMenu()
+  assert.match(renderPanelHtml(controller.getState(), TEST_ASSETS), /data-action="doctor"[^>]*>.*?<span>体检<\/span>/s)
+  controller.closeMoreMenu()
   assert.ok(html.includes('orca skill'))
   assert.ok(html.includes('服务器 my-server'))
   assert.ok(html.includes('Alpha 助手'))
@@ -373,7 +378,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assert.ok(html.includes('title="已是最新"'))
   assert.ok(!html.includes('data-action="run-update"'))
   assert.ok(html.includes('data-action="check-update" title="检查更新"'))
-  assert.ok(html.includes('开关后，当前对话即可生效。'))
+  assert.ok(html.includes('新对话一定生效，已打开的通常要重开。'))
   assert.ok(html.includes('CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话。'))
   assert.ok(html.indexOf('class="update-row"') < html.indexOf('class="footer-hint"'))
 
@@ -2427,9 +2432,9 @@ test('header trash button shows badge count and drawer supports restore, overwri
   controller.start()
   await flushMicrotasks()
 
-  // Header trash button displays badge count 2 from list.trashCount before opening drawer
+  // The ⋯ button displays badge count 2 from list.trashCount before the drawer or menu is opened
   let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
-  assert.ok(html.includes('data-action="toggle-trash"'))
+  assert.ok(html.includes('data-action="toggle-more" title="更多 · 回收站（2 个已删除）"'))
   assert.ok(html.includes('<span class="icon-btn-badge" aria-hidden="true">2</span>'))
   assert.ok(!html.includes('class="trash-box"'))
 
@@ -2881,7 +2886,7 @@ test('stack sends only detected IDs and show all persists across panel opens', a
 
 test('eye appears only when detection can hide some agents', () => {
   const list = makeList()
-  const eye = () => renderPanelHtml({ ...createInitialState(), list }, TEST_ASSETS).includes('data-action="show-all-agents"')
+  const eye = () => renderPanelHtml({ ...createInitialState(), list, moreMenuOpen: true }, TEST_ASSETS).includes('data-action="show-all-agents"')
   assert.equal(eye(), false)
   list.installedAgents = []
   assert.equal(eye(), false)
@@ -3545,4 +3550,301 @@ test('search install: not-found message explains truncated scans and stale index
     assert.ok(!CJK.test(formatSearchSkillNotFound('x', 'o/r', true)))
     assert.ok(!CJK.test(formatSearchSkillNotFound('x', 'o/r')))
   })
+})
+
+// --- Copies the user edited (review finding 2) ---
+
+const EDITED: Partial<Record<string, Partial<LinkInfo>>> = {
+  '.agents/skills': { status: 'conflict', userModified: true, detail: 'mirror modified by user' }
+}
+
+function editedToggleResponse(agents: AgentId[]) {
+  const base = makeSetAgentsResponse('alpha', agents)
+  base.result.results[0]!.links = makeProjectLinks('/srv/w', 'alpha', agents, {
+    '.agents/skills': { status: 'conflict', userModified: true, action: 'skipped_conflict' }
+  })
+  return {
+    ...base,
+    ok: false,
+    error: { code: 'MIRROR_MODIFIED', message: 'edited' },
+    result: { ...base.result, ok: false, errors: [{ code: 'MIRROR_MODIFIED', message: 'edited', name: 'alpha' }] }
+  }
+}
+
+test('turning off a skill whose copy was edited asks first, and sends the chosen outcome', async () => {
+  const sent: Record<string, unknown>[] = []
+  const all: AgentId[] = ['claude', 'antigravity', 'codebuddy', 'codex']
+  let settled = false
+  const list = (): ListResult => {
+    const value = makeList()
+    value.skills[0] = settled
+      ? makeSkillFixture('/srv/w', LIB, 'alpha', { agents: [] })
+      : makeSkillFixture('/srv/w', LIB, 'alpha', { agents: all, links: makeProjectLinks('/srv/w', 'alpha', all, EDITED) })
+    return value
+  }
+  const panel = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: list() }),
+      'skills.setAgents': (input) => {
+        sent.push(input as Record<string, unknown>)
+        if (!(input as { modified?: string }).modified) return editedToggleResponse(all)
+        settled = true
+        const done = makeSetAgentsResponse('alpha', [])
+        done.result.results[0]!.links['.agents/skills']!.action = 'trashed'
+        return done
+      }
+    }
+  }))
+  panel.start()
+  await flushMicrotasks()
+  await panel.toggleAllSkillAgents('alpha')
+  let html = renderPanelHtml(panel.getState(), TEST_ASSETS)
+  assertCleanHtml(html)
+  assert.match(html, /data-role="modified-choice"/)
+  assert.ok(html.includes('移到回收站并停用'))
+  assert.ok(html.includes('保留为项目私有'))
+  assert.equal(panel.getState().error, null, 'the card asks; no error box')
+  assert.equal(panel.getState().list?.skills[0]?.agents?.length, 4, 'still shown as on: nothing was removed')
+  assert.equal(sent.length, 1)
+  assert.equal('modified' in sent[0]!, false)
+
+  // Cancelling sends nothing
+  panel.cancelModified()
+  assert.ok(!renderPanelHtml(panel.getState(), TEST_ASSETS).includes('modified-choice'))
+  assert.equal(sent.length, 1)
+
+  await panel.toggleAllSkillAgents('alpha')
+  await panel.settleModified('trash')
+  assert.deepEqual(sent[2], { name: 'alpha', agents: [], modified: 'trash', workspaceId: remoteTarget.workspaceId })
+  html = renderPanelHtml(panel.getState(), TEST_ASSETS)
+  assert.ok(!html.includes('modified-choice'))
+  assert.ok(html.includes('.agents/skills 里改过的副本已移到回收站'))
+  assert.equal(panel.getState().pendingAction, null)
+  panel.dispose()
+})
+
+test('an edited copy left behind by an off skill is never shown as a clean "off"', () => {
+  const list = makeList()
+  list.skills[1] = makeSkillFixture('/srv/w', LIB, 'beta', { agents: [], links: makeProjectLinks('/srv/w', 'beta', [], EDITED) })
+  const html = renderPanelHtml({ ...createInitialState(), list }, TEST_ASSETS)
+  assert.ok(html.includes('Codex/Antigravity 里还留着你改过的副本'))
+  assert.match(html, /data-action="ask-modified" data-scope="agents" data-skill="beta"/)
+  // A folder kept as the project's own is not ours any more, but it is still there and still said so
+  list.skills[1] = makeSkillFixture('/srv/w', LIB, 'beta', {
+    agents: [],
+    links: makeProjectLinks('/srv/w', 'beta', [], { '.agents/skills': { status: 'conflict', detail: 'existing directory' } })
+  })
+  assert.ok(renderPanelHtml({ ...createInitialState(), list }, TEST_ASSETS).includes('Codex/Antigravity 有同名文件冲突（已保留原样）'))
+})
+
+test('edited global copies show on the card, also after the category stopped being global', async () => {
+  const sent: unknown[] = []
+  const list = makeList()
+  list.skills[1] = makeSkillFixture('/srv/w', LIB, 'beta', {
+    agents: [],
+    globalLinks: makeGlobalLinks('beta', false, { '~/.agents/skills': { status: 'conflict', userModified: true } })
+  })
+  const panel = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: list }),
+      'skills.resolveGlobal': (input) => {
+        sent.push(input)
+        return { ok: true, target: remoteTarget, result: { ok: true, settled: [], errors: [] } }
+      }
+    }
+  }))
+  panel.start()
+  await flushMicrotasks()
+  const html = renderPanelHtml(panel.getState(), TEST_ASSETS)
+  assert.ok(html.includes('~/.agents/skills 的副本被你改过，不再随库更新'))
+  assert.ok(!html.includes('~/.claude/skills 缺少全局链接'), 'a skill that is not global misses no global link')
+  panel.askAboutModified('beta', 'global')
+  assert.ok(renderPanelHtml(panel.getState(), TEST_ASSETS).includes('data-role="modified-choice"'))
+  await panel.settleModified('keep')
+  assert.deepEqual(sent, [{ name: 'beta', modified: 'keep', workspaceId: remoteTarget.workspaceId }])
+  assert.equal(panel.getState().pendingModified, null)
+  assert.equal(panel.getState().pendingAction, null)
+  panel.dispose()
+})
+
+test('a skill in a global category still shows an edited copy left in this workspace', () => {
+  const list = makeList()
+  list.skills[1] = makeSkillFixture('/srv/w', LIB, 'beta', { global: true, links: makeProjectLinks('/srv/w', 'beta', [], EDITED) })
+  const state = { ...createInitialState(), list, collapsedSections: { global: false, enabled: false, disabled: false } }
+  assert.match(renderPanelHtml(state, TEST_ASSETS), /data-action="ask-modified" data-scope="agents" data-skill="beta"/)
+})
+
+test('deleting a skill with edited copies in other workspaces lists them and sends the choice', async () => {
+  const sent: Record<string, unknown>[] = []
+  const blocked = {
+    ok: false, command: 'remove', workspace: '/srv/w', library: LIB, name: 'alpha', dryRun: true, trashedTo: null,
+    workspaces: [{ path: '/srv/other', present: true, action: 'error' }],
+    modified: [
+      { scope: 'workspace', workspace: '/srv/other', target: '.agents/skills', path: '/srv/other/.agents/skills/alpha' },
+      { scope: 'global', workspace: null, target: '~/.agents/skills', path: '/home/u/.agents/skills/alpha' }
+    ],
+    errors: [{ code: 'REMOVE_BLOCKED', message: 'blocked' }]
+  }
+  const panel = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+      'skills.remove': (input) => {
+        sent.push(input as Record<string, unknown>)
+        return (input as { modified?: string }).modified
+          ? { ok: true, target: remoteTarget, result: { ...blocked, ok: true, dryRun: false, trashedTo: '/t', errors: [] } }
+          : { ok: false, target: remoteTarget, result: blocked, error: { code: 'REMOVE_BLOCKED', message: 'blocked' } }
+      }
+    }
+  }))
+  panel.start()
+  await flushMicrotasks()
+  await panel.startDelete('alpha')
+  const html = renderPanelHtml(panel.getState(), TEST_ASSETS)
+  assert.equal(panel.getState().error, null)
+  assert.ok(html.includes('other（.agents/skills）'))
+  assert.ok(html.includes('全局（~/.agents/skills）'))
+  assert.match(html, /data-action="confirm-delete" data-choice="trash" data-skill="alpha"/)
+  assert.match(html, /data-action="confirm-delete" data-choice="keep" data-skill="alpha"/)
+  assert.ok(!/data-action="confirm-delete" data-skill/.test(html), 'no delete without a choice')
+  await panel.confirmDelete('alpha', 'keep')
+  assert.equal(sent[1]!.modified, 'keep')
+  assert.equal(panel.getState().pendingDelete, null)
+  panel.dispose()
+})
+
+test('a leftover of a removed skill and the health check offer the same two choices', async () => {
+  const sent: [string, Record<string, unknown>][] = []
+  const links = makeProjectLinks('/srv/w', 'old', ['codex'], EDITED)
+  const issue = { type: 'conflict', name: 'old', target: '.agents/skills', message: 'm', fixable: false, userModified: true }
+  const panel = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true, target: remoteTarget,
+        result: makeList({ missingFromLibrary: [{ name: 'old', enabled: true, agents: ['codex'], links }] })
+      }),
+      'skills.disable': (input) => {
+        sent.push(['disable', input as Record<string, unknown>])
+        const response = editedToggleResponse(['codex'])
+        response.result.results[0]!.name = 'old'
+        return response
+      },
+      'skills.doctor': (input) => {
+        sent.push(['doctor', input as Record<string, unknown>])
+        return { ok: true, target: remoteTarget, result: { ok: true, healthy: false, issues: [issue], fixed: [], errors: [] } }
+      }
+    }
+  }))
+  panel.start()
+  await flushMicrotasks()
+  await panel.disableMissing('old')
+  let html = renderPanelHtml(panel.getState(), TEST_ASSETS)
+  assert.match(html, /data-missing="old".*data-role="modified-choice"/s)
+  await panel.settleModified('trash')
+  assert.equal(sent[1]![1].modified, 'trash')
+  await panel.runDoctor(false)
+  html = renderPanelHtml(panel.getState(), TEST_ASSETS)
+  assert.ok(html.includes('副本被你改过（要你来选）：old'))
+  assert.match(html, /data-action="doctor-modified" data-choice="keep"/)
+  assert.ok(!html.includes('data-action="doctor-fix"'), 'the wrench cannot fix it')
+  await panel.runDoctor(true, 'keep')
+  assert.equal(sent.at(-1)![1].modified, 'keep')
+  panel.dispose()
+})
+
+test('edited-copy texts and new errors exist in English too', () => {
+  setLang('en')
+  try {
+    const list = makeList()
+    list.skills[1] = makeSkillFixture('/srv/w', LIB, 'beta', { agents: [], links: makeProjectLinks('/srv/w', 'beta', [], EDITED) })
+    list.trashCount = 3
+    const html = renderPanelHtml(
+      { ...createInitialState(), list, moreMenuOpen: true, pendingModified: { scope: 'agents', name: 'beta', agents: [] } },
+      TEST_ASSETS
+    )
+    assert.ok(html.includes('Move to recycle bin and turn off'))
+    assert.ok(html.includes('Keep as the project’s own'))
+    assert.ok(html.includes('New conversations always pick up changes; open ones usually need to be reopened.'))
+    // Fixture texts are Chinese; the panel's own words must not be
+    for (const code of ['MIRROR_MODIFIED', 'LOCK_TIMEOUT', 'TRASH_NO_SKILL_MD', 'REF_NOT_FOUND']) {
+      const text = formatSkillError({ code, message: 'm' })
+      assert.ok(!/[\u4e00-\u9fff]/.test(text.title + text.message), code)
+      assert.ok(!text.title.includes(code), `${code} has its own wording`)
+    }
+  } finally {
+    setLang('zh')
+  }
+})
+
+test('the recycle bin shows where an edited copy came from and offers no restore without SKILL.md', () => {
+  const item = { id: 'a-1', name: 'alpha', trashedAt: '2026-12-24T00:00:00Z', reason: 'modified-mirror', existsInLibrary: true, from: '/srv/w/.agents/skills/alpha' }
+  const state = { ...createInitialState(), list: makeList(), trash: { items: [item, { ...item, id: 'a-2', restorable: false }], error: null, confirm: null } }
+  const html = renderPanelHtml(state, TEST_ASSETS)
+  assert.ok(html.includes('改过的副本'))
+  assert.ok(html.includes('/srv/w/.agents/skills/alpha'))
+  assert.match(html, /data-action="trash-restore" data-id="a-1"/)
+  assert.ok(!/data-action="trash-restore" data-id="a-2"/.test(html))
+  assert.match(html, /data-action="trash-delete" data-id="a-2"/)
+})
+
+// --- Suggestions a, b, c ---
+
+test('the light theme warning colour is readable on white and on its own tint', () => {
+  const light = PANEL_STYLES.slice(0, PANEL_STYLES.indexOf('html.dark'))
+  const hex = /--ss-warning: (#[0-9a-f]{6});/.exec(light)![1]!
+  const tint = /--ss-warning-bg: rgba\((\d+), (\d+), (\d+), ([\d.]+)\)/.exec(light)!.slice(1).map(Number)
+  const rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+  const over = [0, 1, 2].map((i) => tint[i]! * tint[3]! + 255 * (1 - tint[3]!))
+  const luminance = (c: number[]) => {
+    const [r, g, b] = c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)) as [number, number, number]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const contrast = (a: number[], b: number[]) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]
+    return (hi + 0.05) / (lo + 0.05)
+  }
+  assert.ok(contrast(rgb, [255, 255, 255]) >= 4.5)
+  assert.ok(contrast(rgb, over) >= 4.5, 'small warning text sits on the tinted background')
+  assert.ok(contrast([255, 255, 255], rgb) >= 4.5, 'text of the filled warning button')
+})
+
+test('the library filter matches name, display name and description, and says when nothing does', () => {
+  const list = makeList()
+  const names = (filterText: string, extra = {}) =>
+    getVisibleSkills({ ...createInitialState(), list, filterText, ...extra }).map((s) => s.name).sort()
+  assert.deepEqual(names(''), ['alpha', 'beta', 'gamma'])
+  assert.deepEqual(names('BET'), ['beta'])
+  assert.deepEqual(names('助手'), ['alpha'])
+  assert.deepEqual(names('失效链接'), ['gamma'])
+  assert.deepEqual(names('  技能 关闭 '), ['beta'], 'every word must match')
+  assert.deepEqual(names('mine', { skillSummaries: { beta: 'Mine' } }), ['beta'], 'the summary shown on the card')
+
+  const html = renderPanelHtml({ ...createInitialState(), list, filterText: '<zzz>' }, TEST_ASSETS)
+  assert.ok(html.includes('没有匹配「&lt;zzz&gt;」的 skill'))
+  assert.ok(html.includes('data-action="clear-filter"'))
+  assert.ok(!html.includes('没有匹配') || html.indexOf('data-action="filter-input"') < html.indexOf('没有匹配'))
+  const inCategory = renderPanelHtml({ ...createInitialState(), list, filterText: 'zzz', selectedTag: 'x' }, TEST_ASSETS)
+  assert.ok(inCategory.includes('在全部分类里找'))
+})
+
+test('a filter opens folded sections, without changing the remembered folding', () => {
+  const list = makeList()
+  list.skills[1] = makeSkillFixture('/srv/w', LIB, 'beta', { global: true })
+  const panel = new PanelController(createMockBridge({ requests: {} }), { list })
+  assert.ok(!renderPanelHtml(panel.getState(), TEST_ASSETS).includes('data-skill="beta"'), 'global starts folded')
+  panel.updateFilter('beta')
+  assert.ok(renderPanelHtml(panel.getState(), TEST_ASSETS).includes('data-skill="beta"'))
+  panel.updateFilter('')
+  assert.equal(panel.getState().collapsedSections.global, true)
+  assert.ok(!renderPanelHtml(panel.getState(), TEST_ASSETS).includes('data-skill="beta"'))
+  panel.dispose()
+})
+
+test('rare actions are named in the ⋯ menu; install and refresh stay in the header', () => {
+  const list = makeList({ trashCount: 4, installedAgents: ['codex'] })
+  const closed = renderPanelHtml({ ...createInitialState(), list }, TEST_ASSETS)
+  for (const action of ['toggle-trash', 'doctor', 'show-all-agents']) assert.ok(!closed.includes(`data-action="${action}"`), action)
+  for (const action of ['open-install', 'refresh', 'toggle-more']) assert.ok(closed.includes(`data-action="${action}"`), action)
+  assert.ok(closed.includes('<span class="icon-btn-badge" aria-hidden="true">4</span>'), 'count visible without opening the menu')
+  const open = renderPanelHtml({ ...createInitialState(), list, moreMenuOpen: true }, TEST_ASSETS)
+  for (const label of ['回收站', '体检', '显示所有智能体']) assert.ok(open.includes(`<span>${label}</span>`), label)
 })

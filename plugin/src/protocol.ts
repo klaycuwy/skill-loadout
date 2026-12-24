@@ -30,6 +30,12 @@ export type SkillError = {
 
 export type CliError = { code: string; message: string; name?: string; path?: string }
 
+/**
+ * What to do with a copy the user edited: move it to the recycle bin (restorable), or leave it in
+ * place as the project's own folder that this tool no longer manages.
+ */
+export type ModifiedChoice = 'trash' | 'keep'
+
 export type LinkInfo = {
   status: 'linked' | 'missing' | 'conflict' | 'broken'
   mode?: 'symlink' | 'mirror'
@@ -37,7 +43,9 @@ export type LinkInfo = {
   path: string
   // 'shared': the target folder is the same physical folder as another target (e.g. .agents/skills
   // is a symlink to .claude/skills); the CLI manages the entry only through that other folder.
-  action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error' | 'shared'
+  action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error' | 'shared' | 'trashed' | 'kept'
+  /** The managed copy here was edited by the user; it is never overwritten or removed without a choice. */
+  userModified?: boolean
   target?: string
   detail?: string
 }
@@ -157,6 +165,8 @@ export type DoctorResult = OrcaSkillResult & {
     path?: string
     message: string
     fixable: boolean
+    /** `doctor --fix` leaves it alone until it is given a ModifiedChoice. */
+    userModified?: boolean
   }[]
   fixed: { action: string; name: string; target?: string; path?: string }[]
 }
@@ -180,11 +190,26 @@ export type RemoveWorkspaceEntry = {
   errors?: CliError[]
 }
 
+/** One edited copy that stands in the way of a delete, in any registered workspace or a global folder. */
+export type ModifiedCopy = {
+  scope: 'workspace' | 'global'
+  workspace: string | null
+  target: string
+  path: string
+}
+
+export type GlobalResolveResult = OrcaSkillResult & {
+  command: 'global'
+  action: 'resolve'
+  settled: { action: 'trashed' | 'kept'; path: string; trashId?: string }[]
+}
+
 export type RemoveResult = OrcaSkillResult & {
   name: string
   dryRun: boolean
   workspaces: RemoveWorkspaceEntry[]
   trashedTo: string | null
+  modified?: ModifiedCopy[]
 }
 
 export type TrashItem = {
@@ -197,6 +222,10 @@ export type TrashItem = {
   tags?: string[]
   fileCount?: number
   existsInLibrary: boolean
+  /** Folder it was moved from, for copies taken out of a project or a global folder. */
+  from?: string
+  /** false when it has no SKILL.md, so it can only be deleted from the panel. */
+  restorable?: boolean
 }
 
 export type TrashListResult = OrcaSkillResult & {
@@ -332,9 +361,9 @@ declare module 'orca' {
     'skills.list': { input: undefined; output: SkillsResponse<ListResult> }
     /** `workspaceId`: the workspace the panel's list shows; a different focused one is refused. */
     'skills.enable': { input: { names: string[]; workspaceId?: string }; output: SkillsResponse<ToggleResult> }
-    'skills.disable': { input: { names: string[]; workspaceId?: string }; output: SkillsResponse<ToggleResult> }
+    'skills.disable': { input: { names: string[]; modified?: ModifiedChoice; workspaceId?: string }; output: SkillsResponse<ToggleResult> }
     'skills.setAgents': {
-      input: { name: string; agents: AgentId[]; workspaceId?: string }
+      input: { name: string; agents: AgentId[]; modified?: ModifiedChoice; workspaceId?: string }
       output: SkillsResponse<ToggleResult>
     }
     'skills.setGlobalCategory': {
@@ -342,13 +371,18 @@ declare module 'orca' {
       input: { category: string; global: boolean; workspaceId?: string }
       output: SkillsResponse<GlobalResult>
     }
-    'skills.doctor': { input: { fix?: boolean; workspaceId?: string } | undefined; output: SkillsResponse<DoctorResult> }
+    /** Decides about edited copies in the global folders (~/.agents/skills …). */
+    'skills.resolveGlobal': {
+      input: { name: string; modified: ModifiedChoice; workspaceId?: string }
+      output: SkillsResponse<GlobalResolveResult>
+    }
+    'skills.doctor': { input: { fix?: boolean; modified?: ModifiedChoice; workspaceId?: string } | undefined; output: SkillsResponse<DoctorResult> }
     'skills.resync': {
       input: { stale?: boolean; names?: string[]; workspaceId?: string } | undefined
       output: SkillsResponse<ResyncResult>
     }
     'skills.setTags': { input: { name: string; tags: string[]; workspaceId?: string }; output: SkillsResponse<TagsResult> }
-    'skills.remove': { input: { name: string; dryRun?: boolean; workspaceId?: string }; output: SkillsResponse<RemoveResult> }
+    'skills.remove': { input: { name: string; dryRun?: boolean; modified?: ModifiedChoice; workspaceId?: string }; output: SkillsResponse<RemoveResult> }
     'skills.trashList': { input: { workspaceId?: string } | undefined; output: SkillsResponse<TrashListResult> }
     'skills.trashRestore': {
       input: { id: string; replace?: boolean; workspaceId?: string }

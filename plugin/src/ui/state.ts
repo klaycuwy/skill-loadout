@@ -6,6 +6,7 @@ import {
   type DoctorResult,
   type InstallCandidate,
   type InstallScanResult,
+  type LinkInfo,
   type ListResult,
   type PluginInfo,
   type RemoveResult,
@@ -52,6 +53,7 @@ export type PendingAction =
   | { kind: 'skillAgent'; skill: string; agent: AgentId | 'all' }
   | { kind: 'local' }
   | { kind: 'globalCategory'; category: string }
+  | { kind: 'resolveModified'; skill: string }
   | { kind: 'disableMissing'; skill: string }
   | { kind: 'saveTags'; skill: string }
   | { kind: 'renameCategory'; category: string }
@@ -64,6 +66,15 @@ export type PendingAction =
   | { kind: 'trashRestore'; id: string }
   | { kind: 'trashDelete'; id: string }
   | { kind: 'trashEmpty' }
+
+/**
+ * The change that is waiting for the user to say what happens to copies they edited. The panel
+ * never picks for them: it repeats the same change with their choice, or drops it.
+ */
+export type PendingModified =
+  | { scope: 'agents'; name: string; agents: AgentId[] }
+  | { scope: 'missing'; name: string }
+  | { scope: 'global'; name: string }
 
 export type TrashConfirmAction =
   | { kind: 'restoreReplace'; id: string; name: string }
@@ -147,6 +158,11 @@ export type PanelState = {
   coupledHint: { shown: boolean; skill: string | null }
   editingTags: { name: string; input: string; summary: string; error: string | null } | null
   pendingDelete: { name: string; preview: RemoveResult } | null
+  pendingModified: PendingModified | null
+  /** Text of the box above the categories; matches name, display name and description. */
+  filterText: string
+  /** The ⋯ menu in the header (recycle bin, health check, show all agents). */
+  moreMenuOpen: boolean
   localSkills: import('../protocol').LocalSkill[]
   localOpen: boolean
   localDismissed: boolean
@@ -205,6 +221,9 @@ export function createInitialState(): PanelState {
     coupledHint: { shown: false, skill: null },
     editingTags: null,
     pendingDelete: null,
+    pendingModified: null,
+    filterText: '',
+    moreMenuOpen: false,
     localSkills: [],
     localOpen: false,
     localDismissed: false,
@@ -362,12 +381,31 @@ export function getCategorySkillCount(list: ListResult | null, category: string)
   return list.skills.filter((s) => s.tags?.includes(category)).length
 }
 
+/** Whether every word of the filter box appears in one of `texts` (case-insensitive). */
+export function matchesFilter(filterText: string, texts: readonly (string | undefined)[]): boolean {
+  const words = filterText.toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return true
+  const haystack = texts.filter(Boolean).join('\n').toLowerCase()
+  return words.every((word) => haystack.includes(word))
+}
+
+export function isFiltering(state: PanelState): boolean {
+  return state.filterText.trim() !== ''
+}
+
+/** Whether any of these folders holds a copy the user edited. */
+export function hasModifiedCopy(links: Record<string, LinkInfo> | undefined): boolean {
+  return Object.values(links ?? {}).some((link) => link.userModified === true)
+}
+
 /** The skills of the selected category, split into the three list sections, each in library order. */
 export function getSkillSections(state: PanelState): Record<SectionId, SkillItem[]> {
   const sections: Record<SectionId, SkillItem[]> = { global: [], enabled: [], disabled: [] }
   if (!state.list) return sections
   for (const skill of state.list.skills) {
     if (state.selectedTag !== null && !skill.tags?.includes(state.selectedTag)) continue
+    // The one-line summary the user wrote is what the card shows, so it is searched as well.
+    if (!matchesFilter(state.filterText, [skill.name, skill.displayName, skill.description, state.skillSummaries[skill.name]])) continue
     if (skill.global === true || skill.globalTargets?.length) {
       sections.global.push(skill)
       continue
@@ -395,8 +433,13 @@ export function parseCollapsedSections(stored: unknown): Record<SectionId, boole
   return result
 }
 
+/** Folding is remembered only in the plain full list; in a category or a filter it starts unfolded. */
+export function usesSavedSections(state: PanelState): boolean {
+  return state.selectedTag === null && !isFiltering(state)
+}
+
 export function isSectionCollapsed(state: PanelState, id: SectionId): boolean {
-  return state.selectedTag === null
+  return usesSavedSections(state)
     ? state.collapsedSections[id]
     : state.categoryCollapsedSections[id]
 }
@@ -476,6 +519,7 @@ export function openTagEditorState(
   return {
     ...state,
     pendingDelete: null,
+    pendingModified: null,
     editingTags: { name, input: tags.join(', '), summary, error: null }
   }
 }
@@ -512,6 +556,11 @@ export function validateTagEditorState(
   return { state, tags: parsed.tags }
 }
 
+/** Conflicts and edited copies are explained on the skill's own card, not in the error box on top. */
+function shownOnCard(error: SkillError | undefined): boolean {
+  return error?.code === 'LINK_CONFLICT' || error?.code === 'MIRROR_MODIFIED'
+}
+
 export function applySetAgentsSuccess(
   state: PanelState,
   name: string,
@@ -522,7 +571,7 @@ export function applySetAgentsSuccess(
 ): PanelState {
   const currentList = state.list
   if (!currentList) {
-    return error && error.code !== 'LINK_CONFLICT' ? { ...state, error } : state
+    return error && !shownOnCard(error) ? { ...state, error } : state
   }
 
   let nextList = currentList
@@ -553,13 +602,16 @@ export function applySetAgentsSuccess(
         ? { ...state.coupledHint, skill: null }
         : state.coupledHint
 
-  const nextError = error && error.code !== 'LINK_CONFLICT' ? error : state.error
+  const nextError = error && !shownOnCard(error) ? error : state.error
 
   return {
     ...state,
     list: nextList,
     skillNotices: nextNotices,
     coupledHint: nextCoupledHint,
+    // Nothing was removed yet: ask on the card, then send the same change again with the answer.
+    pendingModified:
+      error?.code === 'MIRROR_MODIFIED' ? { scope: 'agents', name, agents: nextAgents } : null,
     error: nextError
   }
 }
@@ -572,7 +624,7 @@ export function applyDisableMissingSuccess(
 ): PanelState {
   const currentList = state.list
   if (!currentList) {
-    return error && error.code !== 'LINK_CONFLICT' ? { ...state, error } : state
+    return error && !shownOnCard(error) ? { ...state, error } : state
   }
   const updated = result.results.find((r) => r.name === name)
   const nextList: ListResult = {
@@ -587,7 +639,8 @@ export function applyDisableMissingSuccess(
   return {
     ...state,
     list: nextList,
-    error: error && error.code !== 'LINK_CONFLICT' ? error : state.error
+    pendingModified: error?.code === 'MIRROR_MODIFIED' ? { scope: 'missing', name } : null,
+    error: error && !shownOnCard(error) ? error : state.error
   }
 }
 

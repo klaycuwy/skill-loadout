@@ -5,6 +5,7 @@ import {
   type DoctorResult,
   type LinkInfo,
   type ListResult,
+  type ModifiedCopy,
   type RemoveResult,
   type SkillError,
   type TargetInfo,
@@ -26,7 +27,11 @@ export const DEFAULT_AGENTS: readonly AgentDef[] = [
 export const COUPLED_CODEX_ANTIGRAVITY_HINT = (): string =>
   L('Codex 和 Antigravity 共用一个目录，所以会一起开关。', 'Codex and Antigravity share one folder, so they turn on and off together.')
 
-export const FOOTER_HINT = (): string => L('开关后，当前对话即可生效。', 'Changes apply to the current conversation.')
+export const FOOTER_HINT = (): string => 
+  L(
+    '新对话一定生效，已打开的通常要重开。',
+    'New conversations always pick up changes; open ones usually need to be reopened.'
+  )
 export const CODEBUDDY_CURRENT_SESSION_HINT = (): string =>
   L(
     'CodeBuddy 例外：新开启的 skill 需在当前对话里点名使用，或开新对话。',
@@ -40,6 +45,15 @@ export const SEARCH_EMPTY_TEXT = (): string => L('skills.sh 上没有找到', 'N
 export const SEARCH_ERROR_TEXT = (): string =>
   L('skills.sh 暂时连不上，可以直接粘贴 GitHub 链接', 'skills.sh is not answering; paste a GitHub link instead')
 export const SEARCH_GITHUB_ONLY_TIP = (): string => L('只支持 GitHub 来源', 'GitHub sources only')
+export const MORE_TOOLTIP = (): string => L('更多', 'More')
+export const FILTER_PLACEHOLDER = (): string => L('在库里查找', 'Filter the library')
+
+export function formatFilterEmpty(text: string, category: string | null): string {
+  return category === null
+    ? L(`没有匹配${q(text)}的 skill`, `No skill matches ${q(text)}`)
+    : L(`分类${q(category)}里没有匹配${q(text)}的 skill`, `No skill in ${q(category)} matches ${q(text)}`)
+}
+
 export const TRASH_TOOLTIP = (): string => L('回收站', 'Recycle bin')
 
 export function formatTrashButtonTooltip(count: number): string {
@@ -300,6 +314,8 @@ export function computeNextAgents(
 export type StatusSummary = {
   tone: 'neutral' | 'success' | 'warning' | 'danger'
   text: string
+  /** An edited copy is left in a folder that should be empty: the card offers the two choices. */
+  resolvable?: boolean
 }
 
 export function summarizeSkillStatus(
@@ -315,7 +331,13 @@ export function summarizeSkillStatus(
     info: links[dir]
   }))
 
-  const conflicts = entries.filter((e) => e.info?.status === 'conflict').map((e) => e.label)
+  // A copy the user edited is not a stranger's file: say so, instead of "name conflict".
+  const edited = entries.filter((e) => e.info?.userModified)
+  const editedInUse = edited.filter((e) => expected.has(e.dir)).map((e) => e.label)
+  const editedLeft = edited.filter((e) => !expected.has(e.dir)).map((e) => e.label)
+  const conflicts = entries
+    .filter((e) => e.info?.status === 'conflict' && !e.info.userModified)
+    .map((e) => e.label)
   const broken = entries.filter((e) => e.info?.status === 'broken').map((e) => e.label)
   const missing = entries
     .filter((e) => expected.has(e.dir) && (!e.info || e.info.status === 'missing'))
@@ -325,6 +347,12 @@ export function summarizeSkillStatus(
     .map((e) => e.label)
 
   const parts: string[] = []
+  if (editedLeft.length > 0) {
+    parts.push(L(`${joinNames(editedLeft)} 里还留着你改过的副本`, `${joinNames(editedLeft)}: your edited copy is still there`))
+  }
+  if (editedInUse.length > 0) {
+    parts.push(L(`${joinNames(editedInUse)} 的副本被你改过，不再随库更新`, `${joinNames(editedInUse)}: you edited this copy, so it no longer follows the library`))
+  }
   if (conflicts.length > 0) {
     parts.push(L(`${joinNames(conflicts)} 有同名文件冲突（已保留原样）`, `${joinNames(conflicts)}: name conflict (left as is)`))
   }
@@ -340,8 +368,12 @@ export function summarizeSkillStatus(
 
   if (parts.length === 0) return null
   return {
-    tone: conflicts.length > 0 || broken.length > 0 || leftover.length > 0 ? 'warning' : 'neutral',
-    text: joinClauses(parts)
+    tone:
+      conflicts.length > 0 || broken.length > 0 || leftover.length > 0 || edited.length > 0
+        ? 'warning'
+        : 'neutral',
+    text: joinClauses(parts),
+    ...(editedLeft.length > 0 ? { resolvable: true } : {})
   }
 }
 
@@ -350,9 +382,13 @@ export function summarizeGlobalLinks(
 ): StatusSummary | null {
   if (!globalLinks) return null
   const parts: string[] = []
+  let resolvable = false
   for (const [dir, info] of Object.entries(globalLinks)) {
     if (info.status === 'linked') continue
-    if (info.status === 'conflict') {
+    if (info.userModified) {
+      parts.push(L(`${dir} 的副本被你改过，不再随库更新`, `${dir}: you edited this copy, so it no longer follows the library`))
+      resolvable = true
+    } else if (info.status === 'conflict') {
       parts.push(L(`${dir} 里已有同名 skill，未覆盖`, `${dir} already has a skill with this name; not replaced`))
     } else if (info.status === 'broken') {
       parts.push(L(`${dir} 链接已失效`, `${dir}: link broken`))
@@ -361,7 +397,7 @@ export function summarizeGlobalLinks(
     }
   }
   if (parts.length === 0) return null
-  return { tone: 'warning', text: joinClauses(parts) }
+  return { tone: 'warning', text: joinClauses(parts), ...(resolvable ? { resolvable } : {}) }
 }
 
 export function summarizeMissingEntry(
@@ -371,9 +407,15 @@ export function summarizeMissingEntry(
   const dirs = targets.length > 0 ? targets.map((t) => t.dir) : Object.keys(links)
   const broken = dirs.filter((d) => links[d]?.status === 'broken').map((d) => targetLabel(d, targets))
   const linked = dirs.filter((d) => links[d]?.status === 'linked').map((d) => targetLabel(d, targets))
-  const conflicts = dirs.filter((d) => links[d]?.status === 'conflict').map((d) => targetLabel(d, targets))
+  const conflicts = dirs
+    .filter((d) => links[d]?.status === 'conflict' && !links[d]?.userModified)
+    .map((d) => targetLabel(d, targets))
+  const edited = dirs.filter((d) => links[d]?.userModified).map((d) => targetLabel(d, targets))
 
   const parts: string[] = []
+  if (edited.length > 0) {
+    parts.push(L(`${joinNames(edited)} 里还留着你改过的副本`, `${joinNames(edited)}: your edited copy is still there`))
+  }
   if (broken.length > 0) parts.push(L(`${joinNames(broken)} 存在失效链接`, `${joinNames(broken)}: broken link`))
   if (linked.length > 0) parts.push(L(`${joinNames(linked)} 仍有链接`, `${joinNames(linked)}: still linked`))
   if (conflicts.length > 0) {
@@ -387,8 +429,20 @@ export function formatToggleConflict(
   targets: TargetDef[],
   errors: ToggleResult['errors']
 ): string | null {
+  // What the user just chose for a copy they edited: confirm it instead of calling it a conflict.
+  const dirsWith = (action: LinkInfo['action']): string[] =>
+    Object.entries(entry.links)
+      .filter(([, info]) => info.action === action)
+      .map(([dir]) => dir)
+  const settled = [
+    ...dirsWith('trashed').map((dir) => L(`${dir} 里改过的副本已移到回收站`, `Your edited copy in ${dir} is in the recycle bin`)),
+    ...dirsWith('kept').map((dir) => L(`${dir} 里的文件夹已归项目所有，插件不再管理`, `The folder in ${dir} now belongs to the project; Skill Loadout no longer manages it`))
+  ]
+  if (settled.length > 0) return joinClauses(settled)
+
+  // Edited copies are left out: the card's status line and the choice below it cover them.
   const conflictDirs = Object.entries(entry.links)
-    .filter(([, info]) => info.status === 'conflict' || info.action === 'conflict' || info.action === 'skipped_conflict')
+    .filter(([, info]) => !info.userModified && (info.status === 'conflict' || info.action === 'conflict' || info.action === 'skipped_conflict'))
     .map(([dir]) => L(`${targetLabel(dir, targets)}（${dir}）`, `${targetLabel(dir, targets)} (${dir})`))
 
   if (conflictDirs.length > 0) {
@@ -398,7 +452,7 @@ export function formatToggleConflict(
     )
   }
 
-  const relatedErrors = errors.filter((e) => !e.name || e.name === entry.name)
+  const relatedErrors = errors.filter((e) => e.code !== 'MIRROR_MODIFIED' && (!e.name || e.name === entry.name))
   if (relatedErrors.length > 0) {
     return joinClauses(relatedErrors.map((e) => e.message))
   }
@@ -417,7 +471,9 @@ export function formatDoctorIssue(
   issue: DoctorResult['issues'][number],
   targets: TargetDef[]
 ): string {
-  const label = ISSUE_TYPE_LABELS[issue.type]
+  const label: [string, string] | undefined = issue.userModified
+    ? ['副本被你改过（要你来选）', 'You edited this copy (your choice is needed)']
+    : ISSUE_TYPE_LABELS[issue.type]
   const kind = label ? L(label[0], label[1]) : issue.type
   const where = issue.target ? ` [${targetLabel(issue.target, targets)}]` : ''
   return L(`${kind}：${issue.name}${where}`, `${kind}: ${issue.name}${where}`)
@@ -481,7 +537,7 @@ export function formatSkillError(error: SkillError): FormattedError {
     case 'REF_NOT_FOUND':
       return {
         title: L('找不到这个分支或版本', 'Branch or version not found'),
-        message: L('链接里的分支、标签或提交在仓库中不存在。提交号需要完整的 40 位。', 'The branch, tag or commit in the link does not exist. A commit id needs all 40 characters.'),
+        message: L('链接里的分支、标签或提交在仓库中不存在（名字里带斜杠的分支也查过了）。提交号需要完整的 40 位。', 'The branch, tag or commit in the link does not exist (branch names with slashes were checked too). A commit id needs all 40 characters.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -606,6 +662,27 @@ export function formatSkillError(error: SkillError): FormattedError {
       return {
         title: L(`输出被截断 (${error.code})`, `Output cut off (${error.code})`),
         message: L(`终端返回内容过长被截断，请点「刷新」重试。${error.message}`, `The terminal output was too long and got cut off. Click Refresh to try again. ${error.message}`),
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    case 'MIRROR_MODIFIED':
+      return {
+        title: L('副本被你改过，没有动它', 'You edited this copy, so it was left alone'),
+        message: L('请在对应的 skill 上选择：移到回收站并停用，或保留为项目私有。', 'Choose on the skill itself: move it to the recycle bin and turn it off, or keep it as the project’s own.'),
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    case 'LOCK_TIMEOUT':
+      return {
+        title: L('技能库正被另一个操作占用', 'The library is busy with another change'),
+        message: L('另一个窗口或命令正在修改技能库，这次什么都没改。稍等几秒再试一次。', 'Another window or command is changing the library. Nothing was changed; try again in a few seconds.'),
+        showDetails: true,
+        detailsText: error.output || error.message
+      }
+    case 'TRASH_NO_SKILL_MD':
+      return {
+        title: L('不能还原到技能库', 'Cannot be restored to the library'),
+        message: L('这份副本里没有 SKILL.md。文件还在回收站文件夹里，需要的话请手动取回。', 'This copy has no SKILL.md. Its files are still in the recycle bin folder; copy them out by hand if you need them.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -851,6 +928,39 @@ export function parseTagInput(raw: string): { tags: string[]; error: string | nu
 function folderNameOf(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean)
   return parts[parts.length - 1] || path
+}
+
+/** Where the edited copies are, for the delete question: "project-a（.agents/skills）". */
+export function formatModifiedCopies(copies: readonly ModifiedCopy[]): string[] {
+  return copies.map((copy) => {
+    const where = copy.scope === 'global' || !copy.workspace ? L('全局', 'Global') : folderNameOf(copy.workspace)
+    return L(`${where}（${copy.target}）`, `${where} (${copy.target})`)
+  })
+}
+
+/** Wording of the two outcomes for edited copies; what "trash" leads to depends on the change that asked. */
+export function modifiedChoiceTexts(kind: 'turn-off' | 'relink' | 'delete'): {
+  trash: string
+  keep: string
+  explain: string
+} {
+  const trash = {
+    'turn-off': L('移到回收站并停用', 'Move to recycle bin and turn off'),
+    relink: L('移到回收站，换回库里的版本', 'Move to recycle bin, use the library version'),
+    delete: L('副本移到回收站，删除 skill', 'Move copies to recycle bin, delete skill')
+  }[kind]
+  const keep =
+    kind === 'delete'
+      ? L('副本保留为项目私有，删除 skill', 'Keep copies in the project, delete skill')
+      : L('保留为项目私有', 'Keep as the project’s own')
+  return {
+    trash,
+    keep,
+    explain: L(
+      '回收站里的副本以后可以还原。保留的话，文件夹原样留下，智能体仍会读到它，但插件不再管理。',
+      'Copies in the recycle bin can be restored later. If you keep it, the folder stays and agents still read it, but Skill Loadout no longer manages it.'
+    )
+  }
 }
 
 export function formatRemoveConfirm(name: string, result: RemoveResult): string {

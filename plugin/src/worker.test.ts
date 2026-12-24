@@ -929,3 +929,33 @@ test('a failed remove that already trashed the skill keeps its result', () => {
   assert.equal(isUsableFailedResult({ subcommand: 'remove', name: 'a' }, { ...base, trashedTo: '/lib/.trash/a-1' }), true)
   assert.equal(isUsableFailedResult({ subcommand: 'remove', name: 'a' }, { ...base, trashedTo: null }), false)
 })
+
+test('the choice about edited copies reaches the CLI, and anything else is refused', async () => {
+  const { fake, worker } = await start(answers(LIST))
+  await worker.request('skills.setAgents', { name: 'alpha', agents: ['claude'], modified: 'trash' })
+  await worker.request('skills.setAgents', { name: 'alpha', agents: [], modified: 'keep' })
+  await worker.request('skills.disable', { names: ['alpha'], modified: 'trash' })
+  await worker.request('skills.remove', { name: 'alpha', modified: 'keep' })
+  await worker.request('skills.doctor', { fix: true, modified: 'trash' })
+  await worker.request('skills.resolveGlobal', { name: 'alpha', modified: 'keep' })
+  assert.match(fake.commands[0]!, / enable --modified trash --agents 'claude' .* -- 'alpha'/)
+  assert.match(fake.commands[1]!, / disable --modified keep .* -- 'alpha'/)
+  assert.match(fake.commands[2]!, / disable --modified trash /)
+  assert.match(fake.commands[3]!, / remove --modified keep .* -- 'alpha'/)
+  assert.match(fake.commands[4]!, / doctor --fix --modified trash /)
+  assert.match(fake.commands[5]!, / global resolve --modified keep .* -- 'alpha'/)
+  const bad = await worker.request('skills.remove', { name: 'alpha', modified: 'trash; rm -rf ~' as never })
+  assert.equal(bad.error?.code, 'invalid_input')
+  const none = await worker.request('skills.resolveGlobal', { name: 'alpha' } as never)
+  assert.equal(none.error?.code, 'invalid_input')
+  assert.equal(fake.commands.length, 6)
+})
+
+test('a remove blocked only by an edited global copy still tells the panel which copy', () => {
+  const blocked = {
+    ok: false, command: 'remove', workspace: '/w', library: '/lib', name: 'a', dryRun: true, workspaces: [], trashedTo: null, errors: [],
+    modified: [{ scope: 'global', workspace: null, target: '~/.agents/skills', path: '/h/.agents/skills/a' }]
+  }
+  assert.equal(isUsableFailedResult({ subcommand: 'remove', name: 'a' }, blocked), true)
+  assert.equal(isUsableFailedResult({ subcommand: 'remove', name: 'a' }, { ...blocked, modified: [] }), false)
+})

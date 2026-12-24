@@ -1,6 +1,8 @@
 export const PANEL_STYLES = /* css */ `
 :root {
-  --ss-warning: #d97706;
+  /* Used as small text, also on its own tint: at least 4.5:1 there (checked in panel.test.ts). */
+  --ss-warning: #a14606;
+  --ss-on-warning: #fff;
   --ss-warning-bg: rgba(217, 119, 6, 0.11);
   --ss-warning-border: rgba(217, 119, 6, 0.34);
   --ss-success: #16a34a;
@@ -64,6 +66,7 @@ export const PANEL_STYLES = /* css */ `
 
 html.dark {
   --ss-warning: #f59e0b;
+  --ss-on-warning: #111;
   --ss-warning-bg: rgba(245, 158, 11, 0.12);
   --ss-warning-border: rgba(245, 158, 11, 0.32);
   --ss-success: #34d399;
@@ -582,6 +585,85 @@ button:focus-visible, input:focus-visible {
 .cat-chip--active .cat-globe-btn--global {
   opacity: 1;
   color: var(--orca-foreground);
+}
+
+/* Header ⋯ menu */
+.more-host {
+  position: relative;
+  display: inline-flex;
+}
+
+.more-menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  right: 0;
+  width: max-content;
+  min-width: 148px;
+  max-width: calc(100vw - 20px);
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--orca-popover, var(--orca-card));
+  border: 1px solid var(--orca-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+}
+
+.menu-end {
+  display: inline-flex;
+  margin-left: auto;
+  color: var(--orca-muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Library filter above the categories */
+.filter-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--orca-input, var(--orca-border));
+  border-radius: var(--ss-radius-sm);
+  color: var(--orca-muted-foreground);
+}
+
+.filter-box:focus-within {
+  border-color: var(--orca-ring, var(--orca-primary));
+}
+
+.filter-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--orca-foreground);
+  font-size: 12px;
+}
+
+.filter-input:focus-visible {
+  outline: none;
+}
+
+.filter-input::placeholder {
+  color: var(--orca-muted-foreground);
+}
+
+.filter-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--orca-muted-foreground);
+}
+
+.filter-empty p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Category Context Menu */
@@ -1303,7 +1385,7 @@ button:focus-visible, input:focus-visible {
 .dialog-btn--warning {
   background: var(--ss-warning);
   border-color: var(--ss-warning);
-  color: #111;
+  color: var(--ss-on-warning);
 }
 
 .dialog-btn--danger {
@@ -1698,7 +1780,8 @@ button:focus-visible, input:focus-visible {
 }
 
 .skill-card:hover .card-actions,
-.skill-card:focus-within .card-actions,
+/* Only keyboard focus: a mouse click restores focus too, and must not leave the buttons showing. */
+.skill-card:has(:focus-visible) .card-actions,
 .skill-card--open .card-actions {
   max-width: 56px;
   margin-left: 6px;
@@ -1873,6 +1956,18 @@ button:focus-visible, input:focus-visible {
   border-radius: var(--ss-radius-sm);
 }
 
+.status-action {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  line-height: 16px;
+}
+
 .status-line--warning .icon,
 .status-line--danger .icon {
   margin-top: 2px;
@@ -1992,6 +2087,7 @@ button:focus-visible, input:focus-visible {
 
 .missing-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -2001,7 +2097,12 @@ button:focus-visible, input:focus-visible {
   border: 1px solid var(--orca-border);
 }
 
+.missing-card > .callout {
+  flex-basis: 100%;
+}
+
 .missing-info {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 2px;

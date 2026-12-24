@@ -8,21 +8,11 @@
 
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
-import http from 'node:http'
-import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { ORCA_THEME_CSS, startPanelServer } from './panelServer.mjs'
 
 const execFileAsync = promisify(execFile)
-
-registerHooks({
-  resolve(specifier, context, next) {
-    if (/^\.\.?\//.test(specifier) && !path.extname(specifier)) {
-      return next(`${specifier}.ts`, context)
-    }
-    return next(specifier, context)
-  }
-})
 
 const {
   makeGlobalLinks,
@@ -133,6 +123,21 @@ function buildFixtureList() {
   )
 }
 
+/** For the scenarios about copies the user edited: one still in use, one left behind by an off skill. */
+function withEditedCopies(list) {
+  const edited = { '.agents/skills': { status: 'conflict', userModified: true, detail: 'mirror modified by user' } }
+  return {
+    ...list,
+    trashCount: 3,
+    installedAgents: ['claude', 'codex', 'codebuddy'], // puts "show all agents" in the ⋯ menu
+    skills: list.skills.map((skill) =>
+      skill.name === 'code-review' || skill.name === 'draft-helper'
+        ? { ...skill, links: makeProjectLinks(TARGET.path, skill.name, skill.agents, edited) }
+        : skill
+    )
+  }
+}
+
 const SCENARIOS = [
   {
     name: 'preview-normal',
@@ -238,6 +243,50 @@ const SCENARIOS = [
       if (firstCard) firstCard.classList.add('skill-card--open');
     `
   },
+  // Copies the user edited: the choice on the card, the leftover warning, the ⋯ menu and the delete
+  // question, in both themes and at every supported width.
+  ...['dark', 'light'].flatMap((theme) =>
+    [250, 320, 480].flatMap((width) => [
+      {
+        name: `preview-edited-${theme}-${width}`,
+        theme,
+        width,
+        height: 1000,
+        behind: 0,
+        edited: true,
+        afterLoadScript: `
+          document.querySelector('[data-action="toggle-all-agents"][data-skill="code-review"]')?.click();
+          await new Promise((r) => setTimeout(r, 60));
+          const box = document.querySelector('input[data-action="filter-input"]');
+          box.value = 'r'; box.dispatchEvent(new Event('input', { bubbles: true }));
+          document.querySelector('[data-action="toggle-more"]')?.click();
+        `
+      },
+      {
+        name: `preview-delete-edited-${theme}-${width}`,
+        theme,
+        width,
+        height: 1000,
+        behind: 0,
+        edited: true,
+        afterLoadScript: `
+          document.querySelector('[data-action="start-delete"][data-skill="code-review"]')?.click();
+          await new Promise((r) => setTimeout(r, 60));
+        `
+      }
+    ])
+  ),
+  {
+    name: 'preview-filter-empty',
+    theme: 'light',
+    width: 320,
+    height: 520,
+    behind: 0,
+    afterLoadScript: `
+      const box = document.querySelector('input[data-action="filter-input"]');
+      box.value = 'zzz'; box.dispatchEvent(new Event('input', { bubbles: true }));
+    `
+  },
   {
     name: 'preview-compact-light',
     theme: 'light',
@@ -251,79 +300,8 @@ const SCENARIOS = [
   }
 ]
 
-// Token values copied from Orca 1.4.308's own stylesheet (neutral, shadcn-style), so previews match the app.
-const ORCA_THEME_CSS = `
-html.dark {
-  color-scheme: dark;
-  --orca-background: #0a0a0a;
-  --orca-foreground: #f0f0f0;
-  --orca-card: #171717;
-  --orca-card-foreground: #f0f0f0;
-  --orca-popover: #171717;
-  --orca-popover-foreground: #f0f0f0;
-  --orca-primary: #e5e5e5;
-  --orca-primary-foreground: #171717;
-  --orca-secondary: #262626;
-  --orca-secondary-foreground: #f0f0f0;
-  --orca-muted: #262626;
-  --orca-muted-foreground: #acacac;
-  --orca-accent: #404040;
-  --orca-accent-foreground: #f0f0f0;
-  --orca-destructive: #ef4444;
-  --orca-destructive-foreground: #ffffff;
-  --orca-border: #ffffff12;
-  --orca-input: #ffffff1f;
-  --orca-ring: #737373;
-  --orca-radius: 8px;
-  --orca-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --orca-font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;
-}
-html.light {
-  color-scheme: light;
-  --orca-background: #ffffff;
-  --orca-foreground: #0a0a0a;
-  --orca-card: #ffffff;
-  --orca-card-foreground: #0a0a0a;
-  --orca-popover: #ffffff;
-  --orca-popover-foreground: #0a0a0a;
-  --orca-primary: #171717;
-  --orca-primary-foreground: #fafafa;
-  --orca-secondary: #f5f5f5;
-  --orca-secondary-foreground: #171717;
-  --orca-muted: #f5f5f5;
-  --orca-muted-foreground: #696969;
-  --orca-accent: #f5f5f5;
-  --orca-accent-foreground: #171717;
-  --orca-destructive: #dc2626;
-  --orca-destructive-foreground: #ffffff;
-  --orca-border: #e5e5e5;
-  --orca-input: #e5e5e5;
-  --orca-ring: #a1a1a1;
-  --orca-radius: 8px;
-  --orca-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --orca-font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;
-}
-`
-
-function transpileTsForBrowser(filePath) {
-  const raw = fs.readFileSync(filePath, 'utf8')
-  const stripped = stripTypeScriptTypes(raw, { mode: 'strip' })
-  const dir = path.dirname(filePath)
-  return stripped.replace(
-    /((?:from|import)\s*['"])(\.\.?\/[^'"]+)(['"])/g,
-    (match, prefix, spec, suffix) => {
-      if (path.extname(spec)) return match
-      const candidate = path.resolve(dir, `${spec}.ts`)
-      if (fs.existsSync(candidate)) {
-        return `${prefix}${spec}.ts${suffix}`
-      }
-      return match
-    }
-  )
-}
-
 function buildScenarioHtml(scenario) {
-  const listFixture = buildFixtureList()
+  const listFixture = scenario.edited ? withEditedCopies(buildFixtureList()) : buildFixtureList()
   const checkUpdateFixture = {
     root: '/repo',
     branch: 'main',
@@ -382,7 +360,24 @@ function buildScenarioHtml(scenario) {
           async delete() {}
         },
         plugin: {
-          async request(name) {
+          async request(name, input) {
+            if (name === 'skills.setAgents') {
+              const skill = FIXTURE.list.skills.find((s) => s.name === input.name);
+              return { ok: false, target: FIXTURE.target, error: { code: 'MIRROR_MODIFIED', message: 'edited' }, result: {
+                ok: false, record: FIXTURE.list.record, errors: [{ code: 'MIRROR_MODIFIED', message: 'edited', name: input.name }],
+                results: [{ name: input.name, ok: false, enabled: true, agents: skill.agents, links: skill.links }]
+              } };
+            }
+            if (name === 'skills.remove') {
+              return { ok: false, target: FIXTURE.target, error: { code: 'REMOVE_BLOCKED', message: 'blocked' }, result: {
+                ok: false, name: input.name, dryRun: true, trashedTo: null, errors: [],
+                workspaces: [{ path: FIXTURE.target.path, present: true, action: 'error' }, { path: '/home/alice/projects/website', present: true, action: 'error' }],
+                modified: [
+                  { scope: 'workspace', workspace: FIXTURE.target.path, target: '.agents/skills', path: FIXTURE.target.path + '/.agents/skills/' + input.name },
+                  { scope: 'workspace', workspace: '/home/alice/projects/website', target: '.agents/skills', path: '/home/alice/projects/website/.agents/skills/' + input.name }
+                ]
+              } };
+            }
             if (name === 'skills.list') {
               return { ok: true, target: FIXTURE.target, result: FIXTURE.list };
             }
@@ -438,88 +433,40 @@ function buildScenarioHtml(scenario) {
 </html>`
 }
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.ts': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.webp': 'image/webp',
-  '.json': 'application/json; charset=utf-8'
-}
-
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url || '/', 'http://127.0.0.1')
-  const pathname = decodeURIComponent(url.pathname)
-
-  const scenarioMatch = /^\/preview\/([a-z0-9-]+)$/.exec(pathname)
-  if (scenarioMatch) {
-    const scenario = SCENARIOS.find((s) => s.name === scenarioMatch[1])
-    if (!scenario) {
-      res.writeHead(404)
-      res.end('Unknown scenario')
-      return
-    }
-    res.writeHead(200, { 'Content-Type': MIME['.html'] })
-    res.end(buildScenarioHtml(scenario))
-    return
-  }
-
-  const resolved = path.resolve(PLUGIN_DIR, `.${pathname}`)
-  if (!resolved.startsWith(PLUGIN_DIR) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
-    res.writeHead(404)
-    res.end('Not found')
-    return
-  }
-
-  const ext = path.extname(resolved)
-  if (ext === '.ts') {
-    try {
-      const code = transpileTsForBrowser(resolved)
-      res.writeHead(200, { 'Content-Type': MIME['.ts'] })
-      res.end(code)
-    } catch (err) {
-      console.error(`Failed to transpile ${resolved}:`, err)
-      res.writeHead(500)
-      res.end(String(err))
-    }
-    return
-  }
-
-  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' })
-  fs.createReadStream(resolved).pipe(res)
+const { server, baseUrl } = await startPanelServer(PLUGIN_DIR, (name) => {
+  const scenario = SCENARIOS.find((s) => s.name === name)
+  return scenario ? buildScenarioHtml(scenario) : null
 })
 
 fs.mkdirSync(OUT_DIR, { recursive: true })
 
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-const addr = server.address()
-const baseUrl = `http://127.0.0.1:${addr.port}`
-
 try {
-  for (const scenario of SCENARIOS) {
-    const outPath = path.join(OUT_DIR, `${scenario.name}.png`)
-    const pageUrl = `${baseUrl}/preview/${scenario.name}`
-    await execFileAsync(
-      CHROME_BIN,
-      [
-        '--headless=new',
-        '--no-sandbox',
-        '--disable-gpu',
-        '--disable-dev-shm-usage',
-        '--hide-scrollbars',
-        '--force-device-scale-factor=2',
-        `--window-size=${scenario.width ?? WIDTH},${scenario.height}`,
-        '--virtual-time-budget=2500',
-        `--screenshot=${outPath}`,
-        pageUrl
-      ],
-      { timeout: 30_000 }
-    )
-    console.log(`wrote ${outPath} (${scenario.width ?? WIDTH}x${scenario.height}, ${scenario.theme || THEME})`)
+  const queue = [...SCENARIOS]
+  const render = async () => {
+    for (let scenario = queue.shift(); scenario; scenario = queue.shift()) {
+      const outPath = path.join(OUT_DIR, `${scenario.name}.png`)
+      const pageUrl = `${baseUrl}/preview/${scenario.name}`
+      await execFileAsync(
+        CHROME_BIN,
+        [
+          '--headless=new',
+          '--no-sandbox',
+          '--disable-gpu',
+          '--disable-dev-shm-usage',
+          '--hide-scrollbars',
+          '--force-device-scale-factor=2',
+          `--window-size=${scenario.width ?? WIDTH},${scenario.height}`,
+          '--virtual-time-budget=2500',
+          `--screenshot=${outPath}`,
+          pageUrl
+        ],
+        { timeout: 30_000 }
+      )
+      console.log(`wrote ${outPath} (${scenario.width ?? WIDTH}x${scenario.height}, ${scenario.theme || THEME})`)
+    }
   }
+  // Each screenshot is its own Chrome, so a few can run side by side.
+  await Promise.all(Array.from({ length: 4 }, render))
 } finally {
   server.close()
 }

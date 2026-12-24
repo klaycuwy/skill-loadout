@@ -4,7 +4,7 @@
 import { gunzipSync } from 'node:zlib'
 import { SkillSyncError } from './errors'
 import { outputTail, runInWorkspace, type RemoteTarget, type RunOptions } from './remote'
-import { AGENT_IDS, type AgentId, type OrcaSkillResult } from './protocol'
+import { AGENT_IDS, type AgentId, type ModifiedChoice, type OrcaSkillResult } from './protocol'
 import { createNonce, hasControlCharacters, posixSingleQuote } from './shell'
 
 export const DEFAULT_SERVER_CLI = '~/.orca-skill-library/bin/orca-skill'
@@ -27,17 +27,18 @@ export type SkillCommand =
   | { subcommand: 'discover' }
   | { subcommand: import('./protocol').LocalAction; choices: string[] }
   | { subcommand: 'list' }
-  | { subcommand: 'enable'; names: readonly string[]; agents?: readonly AgentId[] }
-  | { subcommand: 'disable'; names: readonly string[] }
-  | { subcommand: 'doctor'; fix?: boolean }
+  | { subcommand: 'enable'; names: readonly string[]; agents?: readonly AgentId[]; modified?: ModifiedChoice }
+  | { subcommand: 'disable'; names: readonly string[]; modified?: ModifiedChoice }
+  | { subcommand: 'doctor'; fix?: boolean; modified?: ModifiedChoice }
   | { subcommand: 'resync'; stale?: boolean; names?: readonly string[] }
   | { subcommand: 'tags'; name: string; tags: readonly string[] }
-  | { subcommand: 'remove'; name: string; dryRun?: boolean }
+  | { subcommand: 'remove'; name: string; dryRun?: boolean; modified?: ModifiedChoice }
   | { subcommand: 'trash'; action: 'list' }
   | { subcommand: 'trash'; action: 'restore'; id: string; replace?: boolean }
   | { subcommand: 'trash'; action: 'delete'; id: string }
   | { subcommand: 'trash'; action: 'empty' }
   | { subcommand: 'global'; action: 'set'; category: string; global: boolean }
+  | { subcommand: 'global'; action: 'resolve'; name: string; modified: ModifiedChoice }
   | { subcommand: 'install'; url: string }
   | { subcommand: 'install'; from: string; names: readonly string[]; replace?: boolean }
 
@@ -97,6 +98,12 @@ export function validateAgentIds(agents: unknown): AgentId[] {
     seen.add(agent as AgentId)
   }
   return AGENT_IDS.filter((id) => seen.has(id))
+}
+
+/** The user's decision about copies they edited; undefined means "not asked yet", so the CLI changes nothing. */
+export function validateModifiedChoice(choice: unknown): ModifiedChoice | undefined {
+  if (choice === undefined || choice === 'trash' || choice === 'keep') return choice
+  throw new SkillSyncError('invalid_input', 'modified must be "trash" or "keep".')
 }
 
 const INSTALL_TOKEN_RE = /^[a-f0-9]{24}$/
@@ -194,6 +201,7 @@ export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions
   if (command.subcommand === 'doctor' && command.fix) args.push('--fix')
   if (command.subcommand === 'resync' && command.stale) args.push('--stale')
   if (command.subcommand === 'remove' && command.dryRun) args.push('--dry-run')
+  if ('modified' in command && command.modified) args.push('--modified', command.modified)
   if (command.subcommand === 'install' && 'from' in command) {
     args.push('--from', validateInstallToken(command.from))
     if (command.replace) args.push('--replace')
@@ -221,6 +229,8 @@ export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions
   } else if (command.subcommand === 'install') {
     if ('from' in command) args.push('--', ...validateSkillNames(command.names))
     else args.push('--', validateInstallUrl(command.url))
+  } else if (command.subcommand === 'global' && command.action === 'resolve') {
+    args.push('--', validateSkillName(command.name))
   } else if (command.subcommand === 'global') {
     args.push('--', validateCategory(command.category), command.global ? 'on' : 'off')
   } else if (command.subcommand === 'resync' && command.names && command.names.length > 0) {
@@ -239,6 +249,7 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
   if (command.subcommand === 'doctor' && command.fix) words.push('--fix')
   if (command.subcommand === 'resync' && command.stale) words.push('--stale')
   if (command.subcommand === 'remove' && command.dryRun) words.push('--dry-run')
+  if ('modified' in command && command.modified) words.push('--modified', command.modified)
   if (command.subcommand === 'install' && 'from' in command) {
     words.push('--from', quoteValue(validateInstallToken(command.from)))
     if (command.replace) words.push('--replace')
@@ -266,6 +277,8 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
   } else if (command.subcommand === 'install') {
     if ('from' in command) words.push('--', ...validateSkillNames(command.names).map(quoteValue))
     else words.push('--', quoteValue(validateInstallUrl(command.url)))
+  } else if (command.subcommand === 'global' && command.action === 'resolve') {
+    words.push('--', quoteValue(validateSkillName(command.name)))
   } else if (command.subcommand === 'global') {
     words.push(
       '--',

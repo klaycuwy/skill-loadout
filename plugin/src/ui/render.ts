@@ -8,6 +8,7 @@ import {
   iconCircleCheck,
   iconCircleDashed,
   iconMinus,
+  iconMore,
   iconCheck,
   iconClose,
   iconDownload,
@@ -29,7 +30,12 @@ import {
 import {
   CODEBUDDY_CURRENT_SESSION_HINT,
   COUPLED_CODEX_ANTIGRAVITY_HINT,
+  FILTER_PLACEHOLDER,
   FOOTER_HINT,
+  formatFilterEmpty,
+  formatModifiedCopies,
+  modifiedChoiceTexts,
+  MORE_TOOLTIP,
   formatInstallButton,
   formatInstallCount,
   formatInstallOverwrite,
@@ -79,6 +85,9 @@ import {
   activeCardAgents,
   detectedChoices,
   getSkillSections,
+  hasModifiedCopy,
+  isFiltering,
+  matchesFilter,
   getTrashBadgeCount,
   isCategoryGlobal,
   isGithubLinkInput,
@@ -115,6 +124,35 @@ function renderErrorCallout(error: SkillError): string {
   </section>`
 }
 
+/** The two outcomes for copies the user edited. There is no default: nothing happens without a click. */
+function renderChoiceButtons(
+  action: string,
+  skillName: string,
+  texts: { trash: string; keep: string },
+  isBusy: boolean
+): string {
+  const button = (choice: 'trash' | 'keep', tone: string) =>
+    `<button type="button" class="dialog-btn${tone}" data-action="${action}" data-choice="${choice}" data-skill="${escapeHtml(skillName)}"${isBusy ? ' disabled' : ''}>${escapeHtml(texts[choice])}</button>`
+  return button('trash', ' dialog-btn--warning') + button('keep', '')
+}
+
+/** Asks what to do with edited copies before a skill is turned off or a global copy is settled. */
+function renderModifiedChoice(
+  name: string,
+  kind: 'turn-off' | 'relink',
+  isBusy: boolean
+): string {
+  const texts = modifiedChoiceTexts(kind)
+  return `<section class="callout callout--warning" data-role="modified-choice" role="alert">
+    <div class="callout-title">${L('这里的副本被你改过，怎么处理？', 'You edited this copy. What should happen to it?')}</div>
+    <p class="callout-body">${escapeHtml(texts.explain)}</p>
+    <div class="callout-actions">
+      ${renderChoiceButtons('settle-modified', name, texts, isBusy)}
+      <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-modified" data-skill="${escapeHtml(name)}"${isBusy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
+    </div>
+  </section>`
+}
+
 function renderDoctorBanner(
   doctor: DoctorResult,
   targets: NonNullable<PanelState['list']>['targets'],
@@ -140,6 +178,12 @@ function renderDoctorBanner(
     doctor.fixed.length > 0
       ? `<p class="callout-body" style="color:var(--ss-success)">${L(`本次已修复 ${doctor.fixed.length} 项问题，以下问题仍需留意：`, `Fixed ${doctor.fixed.length}. These still need attention:`)}</p>`
       : ''
+  // Edited copies are never fixed on their own; the two buttons are the user's decision for all of them.
+  const texts = modifiedChoiceTexts('turn-off')
+  const choiceHtml = doctor.issues.some((i) => i.userModified)
+    ? `<p class="callout-body">${escapeHtml(texts.explain)}</p>
+      <div class="callout-actions">${renderChoiceButtons('doctor-modified', '', texts, isBusy)}</div>`
+    : ''
   const items = doctor.issues
     .map((issue) => `<li>${escapeHtml(formatDoctorIssue(issue, targets))}</li>`)
     .join('')
@@ -154,6 +198,7 @@ function renderDoctorBanner(
     </div>
     ${fixedNote}
     <ul class="doctor-issues">${items}</ul>
+    ${choiceHtml}
   </section>`
 }
 
@@ -418,6 +463,9 @@ function renderTrashBox(state: PanelState): string {
         if (item.reason === 'import-local') {
           badges.push(`<span class="install-badge">${L('本地原件', 'Local original')}</span>`)
         }
+        if (item.reason === 'modified-mirror') {
+          badges.push(`<span class="install-badge">${L('改过的副本', 'Edited copy')}</span>`)
+        }
         if (item.reason === 'replace') {
           badges.push(`<span class="install-badge">${L('覆盖备份', 'Replaced copy')}</span>`)
         }
@@ -437,6 +485,10 @@ function renderTrashBox(state: PanelState): string {
         if (typeof item.fileCount === 'number' && item.fileCount > 0) {
           metaParts.push(L(`${item.fileCount} 个文件`, `${item.fileCount} ${item.fileCount === 1 ? 'file' : 'files'}`))
         }
+        // Several projects can hold an edited copy of one skill: the folder tells them apart.
+        const fromHtml = item.from
+          ? `<div class="trash-desc" title="${escapeHtml(item.from)}">${L('来自', 'From')} ${escapeHtml(item.from)}</div>`
+          : ''
         const descHtml = item.description
           ? `<div class="trash-desc" title="${escapeHtml(item.description)}">${escapeHtml(truncateDescription(item.description, 72))}</div>`
           : ''
@@ -469,9 +521,10 @@ function renderTrashBox(state: PanelState): string {
               </div>
               <div class="trash-meta">${escapeHtml(metaParts.join(' · '))}${tagsHtml ? `<span class="trash-tags">${tagsHtml}</span>` : ''}</div>
               ${descHtml}
+              ${fromHtml}
             </div>
             <div class="trash-item-actions">
-              <button type="button" class="icon-btn icon-btn--sm" data-action="trash-restore" data-id="${escapeHtml(item.id)}" title="${item.existsInLibrary ? L('覆盖还原', 'Restore and replace') : L('还原到 Skill 库', 'Restore to the library')}" aria-label="${L('还原', 'Restore')}"${busy ? ' disabled' : ''}>${restoringThis ? iconSpinner(13) : iconRotateCcw(13)}</button>
+              ${item.restorable === false ? '' : `<button type="button" class="icon-btn icon-btn--sm" data-action="trash-restore" data-id="${escapeHtml(item.id)}" title="${item.existsInLibrary ? L('覆盖还原', 'Restore and replace') : L('还原到 Skill 库', 'Restore to the library')}" aria-label="${L('还原', 'Restore')}"${busy ? ' disabled' : ''}>${restoringThis ? iconSpinner(13) : iconRotateCcw(13)}</button>`}
               <button type="button" class="icon-btn icon-btn--sm icon-btn--danger" data-action="trash-delete" data-id="${escapeHtml(item.id)}" title="${L('永久删除', 'Delete permanently')}" aria-label="${L('永久删除', 'Delete permanently')}"${busy ? ' disabled' : ''}>${deletingThis ? iconSpinner(13) : iconTrash(13)}</button>
             </div>
           </div>
@@ -640,8 +693,27 @@ function renderSkillCard(
   const choices = selectableAgents(state)
   const activeAgents = activeCardAgents(skill, choices)
   const allAgentsOn = !isGlobal && choices.every((id) => activeAgents.includes(id))
-  const globalWarning = isGlobal || skill.globalTargets?.length ? summarizeGlobalLinks(skill.globalLinks) : null
-  const status = globalWarning ?? (isGlobal ? null : summarizeSkillStatus(activeAgents, skill.links, targets))
+  // An edited copy can stay behind in a global folder after its category stopped being global, and in
+  // this workspace after the category became global. Both must stay visible until the user decides.
+  const globalWarning =
+    isGlobal || skill.globalTargets?.length || hasModifiedCopy(skill.globalLinks)
+      ? summarizeGlobalLinks(
+          isGlobal || skill.globalTargets?.length
+            ? skill.globalLinks
+            : Object.fromEntries(Object.entries(skill.globalLinks ?? {}).filter(([, link]) => link.userModified))
+        )
+      : null
+  const workspaceStatus = isGlobal
+    ? hasModifiedCopy(skill.links)
+      ? summarizeSkillStatus([], Object.fromEntries(Object.entries(skill.links).filter(([, link]) => link.userModified)), targets)
+      : null
+    : globalWarning && !hasModifiedCopy(skill.links) && !hasModifiedCopy(skill.globalLinks)
+      ? null
+      : summarizeSkillStatus(activeAgents, skill.links, targets)
+  const statuses = [
+    { scope: 'global' as const, status: globalWarning },
+    { scope: 'agents' as const, status: workspaceStatus }
+  ]
   const visibleTags = (skill.tags ?? []).filter((tag) => tag !== state.selectedTag)
   const notice = state.skillNotices[skill.name]
   const showCoupledHint = !isGlobal && state.coupledHint.skill === skill.name
@@ -727,8 +799,21 @@ function renderSkillCard(
       ? `<div class="skill-row-3"><div class="skill-meta">${tagParts.join('')}</div></div>`
       : ''
 
-  const statusHtml = status
-    ? `<div class="skill-status"><span class="status-line status-line--${status.tone}">${status.tone === 'warning' || status.tone === 'danger' ? iconAlertTriangle(12) : ''}<span>${escapeHtml(status.text)}</span></span></div>`
+  const pendingModified = state.pendingModified?.name === skill.name ? state.pendingModified : null
+  const statusHtml = statuses
+    .map(({ scope, status }) => {
+      if (!status) return ''
+      const icon = status.tone === 'warning' || status.tone === 'danger' ? iconAlertTriangle(12) : ''
+      const resolve =
+        status.resolvable && pendingModified?.scope !== scope
+          ? `<button type="button" class="status-action" data-action="ask-modified" data-scope="${scope}" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${L('处理', 'Resolve')}</button>`
+          : ''
+      return `<div class="skill-status"><span class="status-line status-line--${status.tone}">${icon}<span>${escapeHtml(status.text)}</span>${resolve}</span></div>`
+    })
+    .join('')
+
+  const modifiedHtml = pendingModified
+    ? renderModifiedChoice(skill.name, pendingModified.scope === 'global' && isGlobal ? 'relink' : 'turn-off', isBusy)
     : ''
 
   let tagEditorHtml = ''
@@ -742,7 +827,7 @@ function renderSkillCard(
       ${errHtml}
       <div class="callout-actions">
         <button type="button" class="dialog-btn dialog-btn--primary" data-action="save-tags" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${L('保存', 'Save')}</button>
-        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-tags"${isBusy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
+        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-tags" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
       </div>
     </div>`
   }
@@ -750,12 +835,26 @@ function renderSkillCard(
   let deleteConfirmHtml = ''
   if (isConfirmingDelete && state.pendingDelete) {
     const confirmText = formatRemoveConfirm(skill.name, state.pendingDelete.preview)
-    deleteConfirmHtml = `<section class="callout callout--warning" data-role="delete-confirm">
+    const copies = state.pendingDelete.preview.modified ?? []
+    const texts = modifiedChoiceTexts('delete')
+    deleteConfirmHtml = copies.length > 0
+      ? `<section class="callout callout--warning" data-role="delete-confirm">
+      <div class="callout-title">${L('确认删除', 'Delete?')}</div>
+      <p class="callout-body">${escapeHtml(confirmText)}</p>
+      <p class="callout-body">${L('这些地方的副本被你改过：', 'You edited the copies in:')}</p>
+      <ul class="doctor-issues">${formatModifiedCopies(copies).map((text, i) => `<li title="${escapeHtml(copies[i]!.path)}">${escapeHtml(text)}</li>`).join('')}</ul>
+      <p class="callout-body">${escapeHtml(texts.explain)}</p>
+      <div class="callout-actions">
+        ${renderChoiceButtons('confirm-delete', skill.name, texts, isBusy)}
+        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-delete" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
+      </div>
+    </section>`
+      : `<section class="callout callout--warning" data-role="delete-confirm">
       <div class="callout-title">${L('确认删除', 'Delete?')}</div>
       <p class="callout-body">${escapeHtml(confirmText)}</p>
       <div class="callout-actions">
         <button type="button" class="dialog-btn dialog-btn--danger" data-action="confirm-delete" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${L('确认删除', 'Delete')}</button>
-        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-delete"${isBusy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
+        <button type="button" class="dialog-btn dialog-btn--ghost" data-action="cancel-delete" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${L('取消', 'Cancel')}</button>
       </div>
     </section>`
   }
@@ -769,7 +868,7 @@ function renderSkillCard(
     'skill-card',
     isGlobal ? 'skill-card--global' : '',
     isDescExpanded ? 'skill-card--expanded' : '',
-    isEditing || isConfirmingDelete || pickerTag !== null ? 'skill-card--open' : ''
+    isEditing || isConfirmingDelete || pendingModified || pickerTag !== null ? 'skill-card--open' : ''
   ]
     .filter(Boolean)
     .join(' ')
@@ -788,6 +887,7 @@ function renderSkillCard(
       ${statusHtml}
       ${renderSkillCategoryPicker(skill, state, isBusy)}
       ${tagEditorHtml}
+      ${modifiedHtml}
       ${deleteConfirmHtml}
       ${noticeHtml}
     </article>
@@ -797,8 +897,9 @@ function renderSkillCard(
 
 function renderMissingSection(state: PanelState, isBusy: boolean): string {
   const list = state.list
-  if (!list || list.missingFromLibrary.length === 0) return ''
-  const cards = list.missingFromLibrary
+  const entries = (list?.missingFromLibrary ?? []).filter((e) => matchesFilter(state.filterText, [e.name]))
+  if (!list || entries.length === 0) return ''
+  const cards = entries
     .map((entry) => {
       const summary = summarizeMissingEntry(entry.links, list.targets)
       const pendingThis =
@@ -809,6 +910,7 @@ function renderMissingSection(state: PanelState, isBusy: boolean): string {
           <span class="status-line status-line--warning">${escapeHtml(summary)}</span>
         </div>
         <button type="button" class="icon-btn icon-btn--danger" data-action="disable-missing" data-skill="${escapeHtml(entry.name)}" title="${L('停用并清理残留链接', 'Turn off and clean up leftover links')}" aria-label="${L('停用', 'Turn off')}"${isBusy ? ' disabled' : ''}>${pendingThis ? iconSpinner(13) : iconUnlink(14)}</button>
+        ${state.pendingModified?.scope === 'missing' && state.pendingModified.name === entry.name ? renderModifiedChoice(entry.name, 'turn-off', isBusy) : ''}
       </div>`
     })
     .join('')
@@ -888,7 +990,6 @@ function renderFooter(state: PanelState): string {
 
 export function renderPanelHtml(state: PanelState, assets: AgentAssets): string {
   const isBusy = isPanelBusy(state)
-  const showAllTip = L('显示所有智能体', 'Show all agents')
   const agents = getResolvedAgents(state.list)
   const sections = getSkillSections(state)
 
@@ -932,7 +1033,17 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
             ${open ? `<div class="skill-list">${skills.map((skill) => renderSkillCard(skill, state, agents, assets, isBusy)).join('')}</div>` : ''}
           </section>`
       }
-      bodyHtml = `${renderCategorySection(state, isBusy)}
+      // Skill matches only; leftovers of removed skills are filtered in their own section.
+      const nothingFound =
+        isFiltering(state) &&
+        sections.global.length + sections.enabled.length + sections.disabled.length === 0 &&
+        !state.list.missingFromLibrary.some((e) => matchesFilter(state.filterText, [e.name]))
+      const emptyFilterHtml = nothingFound
+        ? `<div class="filter-empty" role="status"><p>${escapeHtml(formatFilterEmpty(state.filterText.trim(), state.selectedTag))}</p>${state.selectedTag !== null ? `<button type="button" class="dialog-btn" data-action="select-tag" data-tag="">${L('在全部分类里找', 'Search all categories')}</button>` : ''}</div>`
+        : ''
+      bodyHtml = `${renderFilterBox(state)}
+        ${renderCategorySection(state, isBusy)}
+        ${emptyFilterHtml}
         ${renderGroup('global', SECTION_GLOBAL(), iconGlobe(12), sections.global.some((s) => !s.global)
           ? L('地球图标旁显示全局可用的智能体', 'Logos beside the globe show which agents have global access')
           : GLOBAL_INSTALLED_TEXT())}
@@ -943,7 +1054,8 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   }
 
   const trashCount = getTrashBadgeCount(state)
-  const trashTip = formatTrashButtonTooltip(trashCount)
+  // The badge is a bare number, so the tooltip says what it counts.
+  const moreTip = trashCount > 0 ? `${MORE_TOOLTIP()} · ${formatTrashButtonTooltip(trashCount)}` : MORE_TOOLTIP()
   const trashBadge =
     trashCount > 0
       ? `<span class="icon-btn-badge" aria-hidden="true">${trashCount > 99 ? '99+' : trashCount}</span>`
@@ -959,10 +1071,11 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
         <div class="header-actions">
           ${headerSpinner}
           <button type="button" class="icon-btn${state.install ? ' icon-btn--active' : ''}" data-action="open-install" title="${INSTALL_TOOLTIP()}" aria-label="${INSTALL_TOOLTIP()}"${isBusy ? ' disabled' : ''}>${iconPlus(15)}</button>
-          <button type="button" class="icon-btn icon-btn--badge-host${state.trash ? ' icon-btn--active' : ''}" data-action="toggle-trash" title="${escapeHtml(trashTip)}" aria-label="${escapeHtml(trashTip)}" aria-expanded="${state.trash ? 'true' : 'false'}"${isBusy ? ' disabled' : ''}>${iconTrash(14)}${trashBadge}</button>
-          ${detectedChoices(state).length < AGENT_IDS.length ? `<button type="button" class="icon-btn${state.showAllAgents ? ' icon-btn--active' : ''}" data-action="show-all-agents" title="${showAllTip}" aria-label="${showAllTip}" aria-pressed="${state.showAllAgents}">${iconEye()}</button>` : ''}
           <button type="button" class="icon-btn" data-action="refresh" title="${L('刷新', 'Refresh')}" aria-label="${L('刷新', 'Refresh')}"${isBusy ? ' disabled' : ''}>${iconRefresh(15)}</button>
-          <button type="button" class="icon-btn" data-action="doctor" title="${L('体检', 'Health check')}" aria-label="${L('体检', 'Health check')}"${isBusy ? ' disabled' : ''}>${iconStethoscope(15)}</button>
+          <div class="more-host">
+            <button type="button" class="icon-btn icon-btn--badge-host${state.moreMenuOpen ? ' icon-btn--active' : ''}" data-action="toggle-more" title="${moreTip}" aria-label="${moreTip}" aria-haspopup="menu" aria-expanded="${state.moreMenuOpen}">${iconMore(15)}${trashBadge}</button>
+            ${renderMoreMenu(state, trashCount, isBusy)}
+          </div>
         </div>
       </div>
       ${targetRow}
@@ -980,12 +1093,56 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
   </main>`
 }
 
+/** Filters the installed library; unlike the install box it never leaves the panel. Not disabled while busy. */
+function renderFilterBox(state: PanelState): string {
+  const clear = state.filterText
+    ? `<button type="button" class="icon-btn icon-btn--xs" data-action="clear-filter" title="${L('清除', 'Clear')}" aria-label="${L('清除', 'Clear')}">${iconClose(11)}</button>`
+    : ''
+  return `<div class="filter-box">${iconSearch(12)}
+    <input type="text" class="filter-input" data-action="filter-input" value="${escapeHtml(state.filterText)}" placeholder="${escapeHtml(FILTER_PLACEHOLDER())}" aria-label="${escapeHtml(FILTER_PLACEHOLDER())}" spellcheck="false" autocomplete="off" />${clear}
+  </div>`
+}
+
+/** Rarely used actions, with words. The recycle bin count also shows on the ⋯ button itself. */
+function renderMoreMenu(state: PanelState, trashCount: number, isBusy: boolean): string {
+  if (!state.moreMenuOpen) return ''
+  const disabled = isBusy ? ' disabled' : ''
+  const agentsItem =
+    detectedChoices(state).length < AGENT_IDS.length
+      ? `<button type="button" class="cat-menu-item" role="menuitemcheckbox" aria-checked="${state.showAllAgents}" data-action="show-all-agents">${iconEye(13)}<span>${L('显示所有智能体', 'Show all agents')}</span>${state.showAllAgents ? `<span class="menu-end">${iconCheck(12)}</span>` : ''}</button>`
+      : ''
+  return `<div class="more-menu" role="menu" aria-label="${MORE_TOOLTIP()}">
+    <button type="button" class="cat-menu-item" role="menuitem" data-action="toggle-trash"${disabled}>${iconTrash(13)}<span>${TRASH_TOOLTIP()}</span>${trashCount > 0 ? `<span class="menu-end">${trashCount}</span>` : ''}</button>
+    <button type="button" class="cat-menu-item" role="menuitem" data-action="doctor"${disabled}>${iconStethoscope(13)}<span>${L('体检', 'Health check')}</span></button>
+    ${agentsItem}
+  </div>`
+}
+
 export function injectPanelStyles(doc: Document = document): void {
   if (doc.getElementById('skill-sync-styles')) return
   const style = doc.createElement('style')
   style.id = 'skill-sync-styles'
   style.textContent = PANEL_STYLES
   doc.head.appendChild(style)
+}
+
+/** Where keyboard focus goes when the control that had it is gone after a repaint, best choice first. */
+const FOCUS_FALLBACK: Record<string, readonly string[]> = {
+  'toggle-trash': ['toggle-more'],
+  doctor: ['toggle-more'],
+  'show-all-agents': ['toggle-more'],
+  'close-trash': ['toggle-more'],
+  'dismiss-doctor': ['toggle-more'],
+  'close-install': ['open-install'],
+  'install-url': ['open-install'],
+  'save-tags': ['edit-tags'],
+  'cancel-tags': ['edit-tags'],
+  'tag-input': ['edit-tags'],
+  'summary-input': ['edit-tags'],
+  'cancel-delete': ['start-delete'],
+  'settle-modified': ['ask-modified', 'toggle-all-agents'],
+  'cancel-modified': ['ask-modified', 'toggle-all-agents', 'disable-missing'],
+  'clear-filter': ['filter-input']
 }
 
 export function mountPanelView(
@@ -995,6 +1152,7 @@ export function mountPanelView(
 ): () => void {
   injectPanelStyles(root.ownerDocument ?? document)
 
+  const doc = root.ownerDocument ?? document
   let lastEditingSkill: string | null = null
   let lastRenamingCategory: string | null = null
   let lastInstallOpen = false
@@ -1012,22 +1170,76 @@ export function mountPanelView(
     draggedCategory = null
   }
 
+  // --- Input methods (Chinese, Japanese …) ---
+  // While text is being composed its input must neither be read (it holds raw pinyin) nor replaced
+  // (that would cancel the composition), so repaints wait until the composition ends.
+  let composing = false
+  let paintDeferred = false
+
+  // --- Keyboard focus ---
+  // A repaint replaces every element, which drops focus to <body>. `lostFocus` remembers the control
+  // until an enabled copy of it is back (it is disabled while its own action runs).
+  let lostFocus: { key: string; selection: [number, number] | null } | null = null
+
+  const focusKeyOf = (el: HTMLElement): string => JSON.stringify(Object.entries(el.dataset).sort())
+
+  const rememberFocus = () => {
+    const active = doc.activeElement
+    if (!(active instanceof HTMLElement) || !root.contains(active) || !active.dataset.action) return
+    lostFocus = {
+      key: focusKeyOf(active),
+      selection:
+        active instanceof HTMLInputElement && active.type === 'text'
+          ? [active.selectionStart ?? active.value.length, active.selectionEnd ?? active.value.length]
+          : null
+    }
+  }
+
+  const restoreFocus = () => {
+    // Never pull focus out of a terminal or another Orca pane; the window focus event tries again.
+    if (!lostFocus || !doc.hasFocus()) return
+    const controls = [...root.querySelectorAll<HTMLElement>('[data-action]')]
+    let el = controls.find((c) => focusKeyOf(c) === lostFocus!.key)
+    if (!el) {
+      // The control is gone (a closed menu, an answered question): go back to what opened it.
+      const gone = Object.fromEntries(JSON.parse(lostFocus.key) as [string, string][])
+      const openers = FOCUS_FALLBACK[gone.action ?? ''] ?? []
+      el = openers
+        .map((action) => controls.find((c) => c.dataset.action === action && (!c.dataset.skill || c.dataset.skill === gone.skill)))
+        .find(Boolean)
+    }
+    if (!el) {
+      lostFocus = null
+      return
+    }
+    if ((el as HTMLButtonElement | HTMLInputElement).disabled) return
+    const { selection } = lostFocus
+    lostFocus = null
+    el.focus({ preventScroll: true })
+    if (selection && el instanceof HTMLInputElement) el.setSelectionRange(...selection)
+  }
+
+  /** The user moved on: do not bring focus back to where it was. */
+  const forgetFocus = () => {
+    lostFocus = null
+  }
+
+  let lastMoreMenuOpen = false
+
   const paint = (state: PanelState, meta?: { inputOnly?: boolean }) => {
     if (meta?.inputOnly) return
-    // A repaint replaces the link field; keep typing in it if it had focus.
-    const active = root.ownerDocument?.activeElement
-    const caret =
-      active instanceof HTMLInputElement && active.dataset.action === 'install-url'
-        ? active.selectionStart
-        : null
-    root.innerHTML = renderPanelHtml(state, assets)
-    if (caret !== null) {
-      const input = root.querySelector<HTMLInputElement>('input[data-action="install-url"]')
-      if (input && !input.disabled) {
-        input.focus()
-        input.setSelectionRange(caret, caret)
-      }
+    if (composing) {
+      paintDeferred = true
+      return
     }
+    paintDeferred = false
+    rememberFocus()
+    root.innerHTML = renderPanelHtml(state, assets)
+    restoreFocus()
+    if (state.moreMenuOpen && !lastMoreMenuOpen) {
+      root.querySelector<HTMLElement>('.more-menu .cat-menu-item:not(:disabled)')?.focus()
+    }
+    lastMoreMenuOpen = state.moreMenuOpen
     const currentEditingSkill = state.editingTags?.name ?? null
     if (currentEditingSkill && currentEditingSkill !== lastEditingSkill) {
       const input = root.querySelector<HTMLInputElement>('input[data-action="tag-input"]')
@@ -1064,6 +1276,7 @@ export function mountPanelView(
     if (openSkillMenu && !target?.closest('.skill-cat-picker')) {
       controller.closeSkillCategoryMenu()
     }
+    if (controller.getState().moreMenuOpen && !target?.closest('.more-host')) controller.closeMoreMenu()
     const btn = target?.closest<HTMLElement>('[data-action]')
     if (!btn) return
     if (btn instanceof HTMLButtonElement && btn.disabled) return
@@ -1179,9 +1392,34 @@ export function mountPanelView(
       }
       case 'confirm-delete': {
         const skill = btn.dataset.skill
-        if (skill) void controller.confirmDelete(skill)
+        const choice = btn.dataset.choice
+        if (skill) void controller.confirmDelete(skill, choice === 'trash' || choice === 'keep' ? choice : undefined)
         break
       }
+      case 'ask-modified': {
+        const skill = btn.dataset.skill
+        if (skill) controller.askAboutModified(skill, btn.dataset.scope === 'global' ? 'global' : 'agents')
+        break
+      }
+      case 'settle-modified': {
+        const choice = btn.dataset.choice
+        if (choice === 'trash' || choice === 'keep') void controller.settleModified(choice)
+        break
+      }
+      case 'cancel-modified':
+        controller.cancelModified()
+        break
+      case 'doctor-modified': {
+        const choice = btn.dataset.choice
+        if (choice === 'trash' || choice === 'keep') void controller.runDoctor(true, choice)
+        break
+      }
+      case 'toggle-more':
+        controller.toggleMoreMenu()
+        break
+      case 'clear-filter':
+        controller.updateFilter('')
+        break
       case 'cancel-delete':
         controller.cancelDelete()
         break
@@ -1243,6 +1481,7 @@ export function mountPanelView(
         controller.dismissInstallNotice()
         break
       case 'toggle-trash':
+        controller.closeMoreMenu()
         if (controller.getState().trash) controller.closeTrash()
         else void controller.openTrash()
         break
@@ -1290,24 +1529,60 @@ export function mountPanelView(
     }
   }
 
+  /** Hands the finished text of one of the panel's inputs to the controller. */
+  const readInput = (target: EventTarget | null) => {
+    if (!(target instanceof HTMLInputElement)) return
+    if (target.dataset.action === 'tag-input') controller.updateTagInput(target.value)
+    else if (target.dataset.action === 'summary-input') controller.updateSummaryInput(target.value)
+    else if (target.dataset.action === 'install-url') controller.updateInstallUrl(target.value)
+    else if (target.dataset.action === 'rename-category-input') controller.updateCategoryRenameInput(target.value)
+    else if (target.dataset.action === 'filter-input') controller.updateFilter(target.value)
+  }
+
   const onInput = (event: Event) => {
-    const target = event.target as HTMLElement | null
-    if (target instanceof HTMLInputElement && target.dataset.action === 'tag-input') {
-      controller.updateTagInput(target.value)
-    } else if (target instanceof HTMLInputElement && target.dataset.action === 'summary-input') {
-      controller.updateSummaryInput(target.value)
-    } else if (target instanceof HTMLInputElement && target.dataset.action === 'install-url') {
-      controller.updateInstallUrl(target.value)
-    } else if (
-      target instanceof HTMLInputElement &&
-      target.dataset.action === 'rename-category-input'
-    ) {
-      controller.updateCategoryRenameInput(target.value)
-    }
+    if (composing || (event as InputEvent).isComposing) return
+    readInput(event.target)
+  }
+
+  const onCompositionStart = () => {
+    composing = true
+  }
+
+  const onCompositionEnd = (event: Event) => {
+    if (!composing) return
+    composing = false
+    // Chrome sends the last `input` before this event, so the committed text is read here.
+    readInput(event.target)
+    if (paintDeferred) paint(controller.getState())
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
     const target = event.target as HTMLElement | null
+    // Enter and Escape belong to the input method while it is composing. Safari reports the key that
+    // ends a composition after compositionend, recognisable only by keyCode 229.
+    if (composing || event.isComposing || event.keyCode === 229) return
+    if (controller.getState().moreMenuOpen) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        controller.closeMoreMenu()
+        return
+      }
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && target?.closest('.more-host')) {
+        event.preventDefault()
+        const items = [...root.querySelectorAll<HTMLElement>('.more-menu .cat-menu-item:not(:disabled)')]
+        const step = event.key === 'ArrowDown' ? 1 : -1
+        const at = items.indexOf(target)
+        items[at === -1 ? (step === 1 ? 0 : items.length - 1) : (at + step + items.length) % items.length]?.focus()
+        return
+      }
+    }
+    if (target instanceof HTMLInputElement && target.dataset.action === 'filter-input') {
+      if (event.key === 'Escape' && target.value) {
+        event.preventDefault()
+        controller.updateFilter('')
+      }
+      return
+    }
     if (event.key === 'Escape' && controller.getState().categoryMenu) {
       event.preventDefault()
       controller.closeCategoryMenu()
@@ -1420,9 +1695,9 @@ export function mountPanelView(
     clearDragState()
   }
 
-  const doc = root.ownerDocument ?? document
   const onDocClick = (event: Event) => {
-    if (!controller.getState().categoryMenu && !controller.getState().skillCategoryMenu) return
+    const { categoryMenu, skillCategoryMenu, moreMenuOpen } = controller.getState()
+    if (!categoryMenu && !skillCategoryMenu && !moreMenuOpen) return
     // A click inside the panel re-renders it (innerHTML), so by the time this document
     // listener runs the target may already be detached. The dispatch-time path still
     // tells whether the click started inside the panel.
@@ -1432,6 +1707,7 @@ export function mountPanelView(
     if (!target || !root.contains(target)) {
       controller.closeCategoryMenu()
       controller.closeSkillCategoryMenu()
+      controller.closeMoreMenu()
     }
   }
 
@@ -1457,7 +1733,12 @@ export function mountPanelView(
 
   root.addEventListener('click', onClick)
   root.addEventListener('input', onInput)
+  root.addEventListener('compositionstart', onCompositionStart)
+  root.addEventListener('compositionend', onCompositionEnd)
   root.addEventListener('keydown', onKeyDown)
+  doc.addEventListener('focusin', forgetFocus)
+  doc.addEventListener('pointerdown', forgetFocus)
+  win?.addEventListener('focus', restoreFocus)
   root.addEventListener('contextmenu', onContextMenu)
   root.addEventListener('dragstart', onDragStart)
   root.addEventListener('dragover', onDragOver)
@@ -1474,7 +1755,12 @@ export function mountPanelView(
     unsub()
     root.removeEventListener('click', onClick)
     root.removeEventListener('input', onInput)
+    root.removeEventListener('compositionstart', onCompositionStart)
+    root.removeEventListener('compositionend', onCompositionEnd)
     root.removeEventListener('keydown', onKeyDown)
+    doc.removeEventListener('focusin', forgetFocus)
+    doc.removeEventListener('pointerdown', forgetFocus)
+    win?.removeEventListener('focus', restoreFocus)
     root.removeEventListener('contextmenu', onContextMenu)
     root.removeEventListener('dragstart', onDragStart)
     root.removeEventListener('dragover', onDragOver)

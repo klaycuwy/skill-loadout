@@ -7,10 +7,12 @@ import {
   type LocalResult,
   type LocalAction,
   type LocalChoice,
+  type GlobalResolveResult,
   type GlobalResult,
   type InstallResult,
   type InstallScanResult,
   type ListResult,
+  type ModifiedChoice,
   type OrcaSkillResult,
   type PluginActionResponse,
   type PluginInfo,
@@ -39,6 +41,7 @@ import {
 } from './messages'
 import { L } from './i18n'
 import {
+  ALL_EXPANDED_SECTIONS,
   applyDisableMissingSuccess,
   applySetAgentsSuccess,
   CATEGORY_ORDER_STORAGE_KEY,
@@ -47,6 +50,7 @@ import {
   createInitialState,
   defaultInstallSelection,
   getInstallOverwrites,
+  getSkillActiveAgents,
   getOrderedTagCounts,
   hasSearchableQuery,
   activeCardAgents,
@@ -71,6 +75,7 @@ import {
   toggleInstallSelection,
   UPDATE_CHECK_STORAGE_KEY,
   updateCategoryRenameInputState,
+  usesSavedSections,
   updateSummaryInputState,
   updateTagInputState,
   validateCategoryRenameState,
@@ -350,7 +355,7 @@ export class PanelController {
 
   /** Folds or unfolds a list section. Remembered in the "全部" view; transient inside a category. */
   toggleSection(id: SectionId): void {
-    if (this.state.selectedTag !== null) {
+    if (!usesSavedSections(this.state)) {
       const categoryCollapsedSections = {
         ...this.state.categoryCollapsedSections,
         [id]: !this.state.categoryCollapsedSections[id]
@@ -427,6 +432,8 @@ export class PanelController {
       renamingCategory: null,
       expandedSkills: [],
       pendingDelete: null,
+      pendingModified: null,
+      moreMenuOpen: false,
       pendingGlobalConfirm: null,
       trash: null,
       trashNotice: null
@@ -734,7 +741,7 @@ export class PanelController {
   /** Expands the inline category picker under one skill's category badge. */
   openSkillCategoryMenu(skill: string, tag: string): void {
     if (isPanelBusy(this.state)) return
-    this.patchState({ skillCategoryMenu: { skill, tag }, categoryMenu: null, editingTags: null, pendingDelete: null })
+    this.patchState({ skillCategoryMenu: { skill, tag }, categoryMenu: null, editingTags: null, pendingDelete: null, pendingModified: null })
   }
 
   closeSkillCategoryMenu(): void {
@@ -954,8 +961,77 @@ export class PanelController {
 
   toggleShowAllAgents(): void {
     const showAllAgents = !this.state.showAllAgents
-    this.patchState({ showAllAgents })
+    this.patchState({ showAllAgents, moreMenuOpen: false })
     void this.bridge.storage?.set('showAllAgents', showAllAgents).catch(() => undefined)
+  }
+
+  toggleMoreMenu(): void {
+    this.patchState({ moreMenuOpen: !this.state.moreMenuOpen })
+  }
+
+  closeMoreMenu(): void {
+    if (this.state.moreMenuOpen) this.patchState({ moreMenuOpen: false })
+  }
+
+  updateFilter(value: string): void {
+    if (value === this.state.filterText) return
+    const next = { ...this.state, filterText: value }
+    // A new filter starts with every section open, so no match hides in a folded one.
+    if (usesSavedSections(this.state) && !usesSavedSections(next)) {
+      next.categoryCollapsedSections = { ...ALL_EXPANDED_SECTIONS }
+    }
+    this.setState(next)
+  }
+
+  /** Opens the two choices for copies the user edited, from the warning on a card. */
+  askAboutModified(name: string, scope: 'agents' | 'global'): void {
+    if (isPanelBusy(this.state)) return
+    const skill = this.state.list?.skills.find((s) => s.name === name)
+    if (!skill) return
+    this.patchState({
+      pendingModified:
+        scope === 'global' ? { scope, name } : { scope, name, agents: getSkillActiveAgents(skill) },
+      pendingDelete: null,
+      editingTags: null
+    })
+  }
+
+  cancelModified(): void {
+    if (this.state.pendingModified !== null) this.patchState({ pendingModified: null })
+  }
+
+  /** Repeats the change that was waiting, now with the user's decision about the edited copies. */
+  async settleModified(choice: ModifiedChoice): Promise<void> {
+    const pending = this.state.pendingModified
+    if (!pending || isPanelBusy(this.state)) return
+    if (pending.scope === 'agents') await this.setSkillAgents(pending.name, pending.agents, false, 'all', choice)
+    else if (pending.scope === 'missing') await this.disableMissing(pending.name, choice)
+    else await this.resolveGlobalCopies(pending.name, choice)
+  }
+
+  private async resolveGlobalCopies(name: string, modified: ModifiedChoice): Promise<void> {
+    this.patchState({ pendingAction: { kind: 'resolveModified', skill: name }, error: null })
+    let response: SkillsResponse<GlobalResolveResult>
+    try {
+      response = (await this.bridge.plugin.request(
+        'skills.resolveGlobal',
+        { name, modified, ...this.workspaceGuard() },
+        { signal: this.signal, timeoutMs: 60_000 }
+      )) as SkillsResponse<GlobalResolveResult>
+    } catch (err) {
+      response = failure<GlobalResolveResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(response)) return
+    // The folders may have changed even when part of it failed, so always show the real state.
+    this.patchState({ pendingModified: null })
+    await this.fetchList()
+    if (this.signal.aborted || this.disposed) return
+    this.patchState({
+      pendingAction: null,
+      ...(!response.ok && response.error ? { error: response.error } : {})
+    })
+    this.drainQueuedRefresh()
   }
 
   async toggleSkillAgent(skillName: string, agent: AgentId): Promise<void> {
@@ -982,7 +1058,8 @@ export class PanelController {
     name: string,
     nextAgents: AgentId[],
     coupled: boolean,
-    clickedAgent: AgentId | 'all'
+    clickedAgent: AgentId | 'all',
+    modified?: ModifiedChoice
   ): Promise<void> {
     if (isPanelBusy(this.state)) return
     const before = this.state.list?.skills.find((s) => s.name === name)
@@ -997,7 +1074,7 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.setAgents',
-        { name, agents: nextAgents, ...this.workspaceGuard() },
+        { name, agents: nextAgents, ...(modified ? { modified } : {}), ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<ToggleResult>
     } catch (err) {
@@ -1029,12 +1106,21 @@ export class PanelController {
       }
     }
 
+    if (modified && response.result) {
+      // The recycle bin count changed too, and only a fresh list knows it.
+      this.setState(nextState)
+      await this.fetchList()
+      if (this.signal.aborted || this.disposed) return
+      this.patchState({ pendingAction: null, ...(nextState.error ? { error: nextState.error } : {}) })
+      this.drainQueuedRefresh()
+      return
+    }
     this.setState({ ...nextState, pendingAction: null })
     if (response.result) this.rememberList(this.listWorkspaceId, nextState.list)
     this.drainQueuedRefresh()
   }
 
-  async disableMissing(name: string): Promise<void> {
+  async disableMissing(name: string, modified?: ModifiedChoice): Promise<void> {
     if (isPanelBusy(this.state)) return
     this.patchState({
       pendingAction: { kind: 'disableMissing', skill: name },
@@ -1045,7 +1131,7 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.disable',
-        { names: [name], ...this.workspaceGuard() },
+        { names: [name], ...(modified ? { modified } : {}), ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<ToggleResult>
     } catch (err) {
@@ -1061,14 +1147,23 @@ export class PanelController {
       nextState = { ...nextState, error: response.error }
     }
 
+    if (modified && response.result) {
+      this.setState(nextState)
+      await this.fetchList()
+      if (this.signal.aborted || this.disposed) return
+      this.patchState({ pendingAction: null, ...(nextState.error ? { error: nextState.error } : {}) })
+      this.drainQueuedRefresh()
+      return
+    }
     this.setState({ ...nextState, pendingAction: null })
     this.drainQueuedRefresh()
   }
 
-  async runDoctor(fix: boolean): Promise<void> {
+  async runDoctor(fix: boolean, modified?: ModifiedChoice): Promise<void> {
     if (isPanelBusy(this.state)) return
     this.patchState({
       pendingAction: { kind: 'doctor', fix },
+      moreMenuOpen: false,
       error: null
     })
 
@@ -1076,7 +1171,7 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.doctor',
-        { ...(fix ? { fix: true } : {}), ...this.workspaceGuard() },
+        { ...(fix ? { fix: true } : {}), ...(modified ? { modified } : {}), ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<DoctorResult>
     } catch (err) {
@@ -1223,6 +1318,7 @@ export class PanelController {
       renamingCategory: null,
       expandedSkills: [],
       pendingDelete: null,
+      pendingModified: null,
       error: null
     })
 
@@ -1245,7 +1341,8 @@ export class PanelController {
     if (response.target !== undefined) {
       this.patchState({ target: response.target })
     }
-    if (response.ok && response.result) {
+    // Edited copies block a plain delete; `preview.modified` makes the card ask what to do with them.
+    if (response.result && (response.ok || response.result.modified?.length)) {
       this.patchState({ pendingDelete: { name, preview: response.result } })
     } else if (response.error?.code === 'SKILL_NOT_FOUND') {
       // Already gone (deleted in another window, or an earlier delete the panel missed): reload so
@@ -1267,7 +1364,7 @@ export class PanelController {
     }
   }
 
-  async confirmDelete(name: string): Promise<void> {
+  async confirmDelete(name: string, modified?: ModifiedChoice): Promise<void> {
     if (isPanelBusy(this.state)) return
     this.patchState({
       pendingAction: { kind: 'deleteConfirm', skill: name },
@@ -1278,7 +1375,7 @@ export class PanelController {
     try {
       response = (await this.bridge.plugin.request(
         'skills.remove',
-        { name, ...this.workspaceGuard() },
+        { name, ...(modified ? { modified } : {}), ...this.workspaceGuard() },
         { signal: this.signal, timeoutMs: 60_000 }
       )) as SkillsResponse<RemoveResult>
     } catch (err) {
@@ -1298,7 +1395,8 @@ export class PanelController {
     // unknown outcome (timeout, disconnect) also reloads, so the list matches the server.
     const deleted = response.ok || Boolean(response.result?.trashedTo)
     const gone = response.error?.code === 'SKILL_NOT_FOUND'
-    if (deleted || gone || isUncertainFailure(response.error)) {
+    // With a choice about edited copies, some may already be settled even if the delete failed.
+    if (deleted || gone || modified !== undefined || isUncertainFailure(response.error)) {
       this.patchState({ pendingDelete: null })
       await this.fetchList()
       if (this.signal.aborted || this.disposed) return
@@ -1311,6 +1409,9 @@ export class PanelController {
       if (!response.ok && response.error && !(deleted && onlyLinkConflicts(response))) {
         this.patchState({ error: response.error })
       }
+    } else if (!modified && response.result?.modified?.length) {
+      // A copy was edited after the preview: ask now instead of only reporting "blocked".
+      this.patchState({ pendingDelete: { name, preview: response.result } })
     } else {
       this.patchState({
         pendingDelete: null,
@@ -1886,6 +1987,7 @@ export class PanelController {
       install: null,
       pendingDelete: null,
       categoryMenu: null,
+      moreMenuOpen: false,
       trashNotice: null,
       trash: { items: this.state.trash?.items ?? null, error: null, confirm: null },
       pendingAction: { kind: 'trashList' }

@@ -12,6 +12,7 @@ import {
 import type {
   CheckUpdateResult,
   Discovery,
+  GlobalResolveResult,
   LocalResult,
   PluginActionResponse,
   ResyncResult,
@@ -36,6 +37,7 @@ import {
   validateCategory,
   validateInstallToken,
   validateInstallUrl,
+  validateModifiedChoice,
   validateSkillName,
   validateSkillNames,
   validateTags,
@@ -108,6 +110,7 @@ function resultArrayFields(command: SkillCommand): readonly string[] {
     case 'remove':
       return ['workspaces']
     case 'global':
+      if (command.action === 'resolve') return ['settled']
       return ['linked', 'removed', 'conflicts', 'workspacesCleaned']
     case 'install':
       return 'url' in command ? ['candidates'] : ['installed', 'failed']
@@ -135,6 +138,11 @@ export function isUsableFailedResult(command: SkillCommand, result: unknown): bo
   // list on it), even when no workspace was registered and `workspaces` is empty. Older CLIs report
   // such a remove as failed when an unrelated skill has a global LINK_CONFLICT.
   if (command.subcommand === 'remove' && typeof record.trashedTo === 'string' && record.trashedTo !== '') return true
+  // A remove blocked only by edited copies in the global folders lists no workspace; the panel needs
+  // `modified` to offer the choice, so that alone makes the result usable.
+  if (command.subcommand === 'remove' && Array.isArray(record.modified) && record.modified.length > 0) {
+    return Array.isArray(record.workspaces)
+  }
   if (!fields.every((field) => Array.isArray(record[field]))) return false
   // Every field empty means the command stopped before touching any item.
   return fields.length === 0 || fields.some((field) => (record[field] as unknown[]).length > 0)
@@ -397,7 +405,8 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         handle(
           () => ({
             subcommand,
-            names: validateSkillNames((input as { names?: unknown } | null)?.names)
+            names: validateSkillNames((input as { names?: unknown } | null)?.names),
+            modified: validateModifiedChoice((input as { modified?: unknown } | null)?.modified)
           }),
           signal,
           (input as { workspaceId?: unknown } | null)?.workspaceId
@@ -406,13 +415,14 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
     }
     orca.panels.handle('skills.setAgents', (input, { signal }) =>
       handle(() => {
-        const raw = (input ?? {}) as { name?: unknown; agents?: unknown }
+        const raw = (input ?? {}) as { name?: unknown; agents?: unknown; modified?: unknown }
+        const modified = validateModifiedChoice(raw.modified)
         const name = validateSkillName(raw.name)
         const agents = validateAgentIds(raw.agents)
         if (agents.length === 0) {
-          return { subcommand: 'disable', names: [name] }
+          return { subcommand: 'disable', names: [name], modified }
         }
-        return { subcommand: 'enable', names: [name], agents }
+        return { subcommand: 'enable', names: [name], agents, modified }
       }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
     )
     // Library-level changes pass the panel's workspace id too, so a run is refused when focus
@@ -428,9 +438,21 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         return { subcommand: 'global', action: 'set', category, global: raw.global }
       }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
     )
+    orca.panels.handle('skills.resolveGlobal', (input, { signal }) =>
+      handle(() => {
+        const raw = (input ?? {}) as { name?: unknown; modified?: unknown }
+        const modified = validateModifiedChoice(raw.modified)
+        if (!modified) throw new SkillSyncError('invalid_input', 'modified must be "trash" or "keep".')
+        return { subcommand: 'global', action: 'resolve', name: validateSkillName(raw.name), modified }
+      }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId) as Promise<SkillsResponse<GlobalResolveResult>>
+    )
     orca.panels.handle('skills.doctor', (input, { signal }) =>
       handle(
-        () => ({ subcommand: 'doctor', fix: (input as { fix?: unknown } | null)?.fix === true }),
+        () => ({
+          subcommand: 'doctor',
+          fix: (input as { fix?: unknown } | null)?.fix === true,
+          modified: validateModifiedChoice((input as { modified?: unknown } | null)?.modified)
+        }),
         signal,
         (input as { workspaceId?: unknown } | null)?.workspaceId
       )
@@ -458,11 +480,12 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
     )
     orca.panels.handle('skills.remove', (input, { signal }) =>
       handle(() => {
-        const raw = (input ?? {}) as { name?: unknown; dryRun?: unknown }
+        const raw = (input ?? {}) as { name?: unknown; dryRun?: unknown; modified?: unknown }
         return {
           subcommand: 'remove',
           name: validateSkillName(raw.name),
-          dryRun: raw.dryRun === true
+          dryRun: raw.dryRun === true,
+          modified: validateModifiedChoice(raw.modified)
         }
       }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId)
     )

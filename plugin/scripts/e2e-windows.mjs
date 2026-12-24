@@ -16,6 +16,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import { registerHooks } from 'node:module'
 import os from 'node:os'
@@ -171,12 +172,13 @@ function assertMirrorDir(mirrorDir, expectedSkillName) {
   return marker
 }
 
-function assertHardlinked(mirrorFile, libFile, label) {
+/** The mirror must be its own file: a hard link would let an edit in one place change the library. */
+function assertIndependentCopy(mirrorFile, libFile, label) {
   const m = fs.statSync(mirrorFile, { bigint: true })
   const l = fs.statSync(libFile, { bigint: true })
-  assert.equal(m.dev, l.dev, `${label}: dev mismatch (${m.dev} vs ${l.dev})`)
-  assert.equal(m.ino, l.ino, `${label}: ino mismatch (${m.ino} vs ${l.ino})`)
   assert.ok(m.ino !== 0n, `${label}: expected non-zero inode`)
+  assert.ok(m.dev !== l.dev || m.ino !== l.ino, `${label}: shares its file with the library`)
+  assert.ok(fs.readFileSync(mirrorFile).equals(fs.readFileSync(libFile)), `${label}: content differs`)
 }
 
 function toggleDriveCase(winPath) {
@@ -205,7 +207,7 @@ const results = []
 async function runScenario(id, name, fn) {
   const modes = new Set()
   const started = Date.now()
-  process.stdout.write(`[${id}/9] ${name} ... `)
+  process.stdout.write(`[${id}/11] ${name} ... `)
   try {
     const detail = (await fn(modes)) || ''
     const ms = Date.now() - started
@@ -259,7 +261,7 @@ await runScenario(1, 'list 列出库中 skill 与 installedAgents', async (modes
 // ---------------------------------------------------------------------------
 // Scenario 2: enable / disable across all 4 agents (all 4 mirror directories)
 // ---------------------------------------------------------------------------
-await runScenario(2, '启用 / 停用（四智能体镜像 + 硬链接校验）', async (modes) => {
+await runScenario(2, '启用 / 停用（四智能体镜像 + 独立副本校验）', async (modes) => {
   // 2a. Enable all four agents: creates mirrors in .claude/skills, .agents/skills, .codebuddy/skills.
   const enAll = await runCmd(
     wsA,
@@ -271,8 +273,8 @@ await runScenario(2, '启用 / 停用（四智能体镜像 + 硬链接校验）'
   for (const relDir of ['.claude/skills', '.agents/skills', '.codebuddy/skills']) {
     const mirrorDir = path.join(wsA, relDir, 'alpha')
     assertMirrorDir(mirrorDir, 'alpha')
-    assertHardlinked(path.join(mirrorDir, 'SKILL.md'), path.join(alphaLib, 'SKILL.md'), `${relDir}/alpha/SKILL.md`)
-    assertHardlinked(path.join(mirrorDir, 'notes.txt'), path.join(alphaLib, 'notes.txt'), `${relDir}/alpha/notes.txt`)
+    assertIndependentCopy(path.join(mirrorDir, 'SKILL.md'), path.join(alphaLib, 'SKILL.md'), `${relDir}/alpha/SKILL.md`)
+    assertIndependentCopy(path.join(mirrorDir, 'notes.txt'), path.join(alphaLib, 'notes.txt'), `${relDir}/alpha/notes.txt`)
   }
   assert.equal(fs.existsSync(path.join(wsA, '.agent/skills/alpha')), false, '.agent/skills should stay absent when codex is also on')
 
@@ -285,7 +287,7 @@ await runScenario(2, '启用 / 停用（四智能体镜像 + 硬链接校验）'
   assert.equal(enAg.ok, true, `enable antigravity-only failed: ${JSON.stringify(enAg.errors)}`)
   const agMirror = path.join(wsA, '.agent/skills/alpha')
   assertMirrorDir(agMirror, 'alpha')
-  assertHardlinked(path.join(agMirror, 'SKILL.md'), path.join(alphaLib, 'SKILL.md'), '.agent/skills/alpha/SKILL.md')
+  assertIndependentCopy(path.join(agMirror, 'SKILL.md'), path.join(alphaLib, 'SKILL.md'), '.agent/skills/alpha/SKILL.md')
   for (const relDir of ['.claude/skills', '.agents/skills', '.codebuddy/skills']) {
     assert.equal(fs.existsSync(path.join(wsA, relDir, 'alpha')), false, `${relDir}/alpha should be removed`)
   }
@@ -296,7 +298,7 @@ await runScenario(2, '启用 / 停用（四智能体镜像 + 硬链接校验）'
   for (const relDir of ['.claude/skills', '.agents/skills', '.agent/skills', '.codebuddy/skills']) {
     assert.equal(fs.existsSync(path.join(wsA, relDir, 'alpha')), false, `${relDir}/alpha should be removed after disable`)
   }
-  return '四个目录（.claude/.agents/.agent/.codebuddy）均验证为硬链接镜像并在停用后清除'
+  return '四个目录（.claude/.agents/.agent/.codebuddy）均验证为独立副本并在停用后清除'
 })
 
 // ---------------------------------------------------------------------------
@@ -339,7 +341,7 @@ await runScenario(3, '双工作区 + 编辑器式保存（原地改→rename覆�
       assertMirrorDir(mDir, 'sync-demo')
       assert.equal(fs.readFileSync(path.join(mDir, 'SKILL.md'), 'utf8'), v4, `${ws} ${relDir} SKILL.md`)
       assert.equal(fs.readFileSync(path.join(mDir, 'extra.md'), 'utf8'), 'extra-from-library\n', `${ws} ${relDir} extra.md`)
-      assertHardlinked(path.join(mDir, 'SKILL.md'), libMd, `${ws} ${relDir} SKILL.md`)
+      assertIndependentCopy(path.join(mDir, 'SKILL.md'), libMd, `${ws} ${relDir} SKILL.md`)
     }
   }
 
@@ -366,7 +368,7 @@ await runScenario(4, '用户手改镜像保护（不被覆盖、不反复报 sta
     true
   )
 
-  // User edits wsA's mirror via rename (breaks hardlink -> nlink == 1, custom bytes).
+  // User edits wsA's mirror via rename.
   const userEdited = '---\nname: guard-demo\n---\nuser custom edit in wsA\n'
   const wsAMirrorMd = path.join(wsA, '.agents/skills/guard-demo/SKILL.md')
   atomicReplaceFile(wsAMirrorMd, userEdited)
@@ -423,7 +425,7 @@ await runScenario(5, '全局分类开关（临时 HOME 下三大全局目录镜�
   for (const relDir of globalRelDirs) {
     const gDir = path.join(tmpHome, relDir, 'glob-demo')
     assertMirrorDir(gDir, 'glob-demo')
-    assertHardlinked(path.join(gDir, 'SKILL.md'), path.join(globalLib, 'SKILL.md'), `home/${relDir}/glob-demo`)
+    assertIndependentCopy(path.join(gDir, 'SKILL.md'), path.join(globalLib, 'SKILL.md'), `home/${relDir}/glob-demo`)
   }
 
   // Update library skill and verify resync --stale refreshes all 3 global mirrors too.
@@ -472,9 +474,9 @@ await runScenario(6, '导入本地 skill（discover → import-local → 镜像�
   const libFooMd = path.join(tmpLibrary, 'skills', 'local-foo', 'SKILL.md')
   assert.equal(fs.readFileSync(libFooMd, 'utf8'), localBody)
 
-  // 2. Original ~/.codex/skills/local-foo replaced with managed mirror hard-linked to library
+  // 2. Original ~/.codex/skills/local-foo replaced with managed mirror
   assertMirrorDir(localFooDir, 'local-foo')
-  assertHardlinked(path.join(localFooDir, 'SKILL.md'), libFooMd, '~/.codex/skills/local-foo/SKILL.md')
+  assertIndependentCopy(path.join(localFooDir, 'SKILL.md'), libFooMd, '~/.codex/skills/local-foo/SKILL.md')
 
   // 3. Original copy moved to library recycle bin
   const trashRes = await runCmd(wsA, { subcommand: 'trash', action: 'list' }, { modes })
@@ -483,7 +485,7 @@ await runScenario(6, '导入本地 skill（discover → import-local → 镜像�
     trashRes.items.some((item) => item.name === 'local-foo'),
     `Expected original local-foo in trash, got ${JSON.stringify(trashRes.items)}`
   )
-  return '已发现并导入库，原位置替换为受管硬链接镜像，原件进入回收站'
+  return '已发现并导入库，原位置替换为受管镜像，原件进入回收站'
 })
 
 // ---------------------------------------------------------------------------
@@ -616,8 +618,8 @@ await runScenario(8, 'doctor 体检与 --fix 自动修复缺失镜像文件', as
   assert.equal(docFixed.ok, true, `doctor --fix failed: ${JSON.stringify(docFixed.errors)}`)
   assert.equal(docFixed.healthy, true)
   assert.equal(fs.readFileSync(victim, 'utf8'), 'doctor-helper\n')
-  assertHardlinked(victim, path.join(docLib, 'helper.txt'), 'repaired doc-demo/helper.txt')
-  return '初始 healthy → 删除镜像文件后报异常 → doctor --fix 成功补回并恢复硬链接'
+  assertIndependentCopy(victim, path.join(docLib, 'helper.txt'), 'repaired doc-demo/helper.txt')
+  return '初始 healthy → 删除镜像文件后报异常 → doctor --fix 成功补回'
 })
 
 // ---------------------------------------------------------------------------
@@ -652,6 +654,60 @@ await runScenario(9, '回收站（remove → trash list → trash restore 还原
   assert.equal(fs.readFileSync(path.join(tmpLibrary, 'skills/trash-demo/SKILL.md'), 'utf8'), trashBody)
   assert.deepEqual(restored.tags, ['待删分类'])
   return `移入回收站 (${item.id}) 后成功还原内容与分类`
+})
+
+// ---------------------------------------------------------------------------
+// Scenario 10: a mirror edited in place, then both ways to settle it
+// ---------------------------------------------------------------------------
+const settleLib = createLibrarySkill('settle-demo', '---\nname: settle-demo\ndescription: Edited copy test\n---\nv1\n')
+
+await runScenario(10, '原地手改镜像：不串改库，停用需选择回收站/保留', async (modes) => {
+  const copyIn = (ws) => path.join(ws, '.agents/skills/settle-demo')
+  for (const ws of [wsA, wsB]) {
+    assert.equal((await runCmd(ws, { subcommand: 'enable', names: ['settle-demo'], agents: ['codex'] }, { modes })).ok, true)
+  }
+  const original = fs.readFileSync(path.join(settleLib, 'SKILL.md'), 'utf8')
+  fs.appendFileSync(path.join(copyIn(wsA), 'SKILL.md'), 'edited in place\n')
+  assert.equal(fs.readFileSync(path.join(settleLib, 'SKILL.md'), 'utf8'), original, 'the library must not change')
+  assert.equal(fs.readFileSync(path.join(copyIn(wsB), 'SKILL.md'), 'utf8'), original, 'the other workspace must not change')
+  fs.appendFileSync(path.join(copyIn(wsB), 'SKILL.md'), 'edited in B\n')
+
+  const asked = await runCmd(wsA, { subcommand: 'disable', names: ['settle-demo'] }, { modes })
+  assert.equal(asked.errors[0]?.code, 'MIRROR_MODIFIED')
+  assert.equal(asked.results[0].enabled, true, 'nothing changes without a choice')
+
+  const trashed = await runCmd(wsA, { subcommand: 'disable', names: ['settle-demo'], modified: 'trash' }, { modes })
+  assert.equal(trashed.ok, true, JSON.stringify(trashed.errors))
+  assert.equal(fs.existsSync(copyIn(wsA)), false)
+  const bin = await runCmd(wsA, { subcommand: 'trash', action: 'list' }, { modes })
+  const item = bin.items.find((it) => it.name === 'settle-demo')
+  assert.match(fs.readFileSync(path.join(tmpLibrary, '.trash', item.id, 'SKILL.md'), 'utf8'), /edited in place/)
+
+  const kept = await runCmd(wsB, { subcommand: 'remove', name: 'settle-demo', modified: 'keep' }, { modes })
+  assert.equal(kept.ok, true, JSON.stringify(kept.errors))
+  assert.match(fs.readFileSync(path.join(copyIn(wsB), 'SKILL.md'), 'utf8'), /edited in B/)
+  assert.equal(fs.existsSync(path.join(copyIn(wsB), '.orca-skill-managed.json')), false)
+  return '库与另一工作区不受影响；未选择时不动，回收站可找回，保留后不阻塞删除'
+})
+
+// ---------------------------------------------------------------------------
+// Scenario 11: separate processes changing the library at the same time
+// ---------------------------------------------------------------------------
+await runScenario(11, '8 个进程同时启用不同 skill 并改分类，不丢更新', async () => {
+  const names = Array.from({ length: 8 }, (_, i) => `parallel-${i}`)
+  for (const name of names) createLibrarySkill(name, `---\nname: ${name}\ndescription: p\n---\n`)
+  const run = (args) => new Promise((resolve, reject) => {
+    execFile(process.execPath, [expectedCliPath, ...args, '--workspace', wsDoctor, '--json'], (err, stdout) =>
+      err ? reject(new Error(`${args.join(' ')}: ${stdout || err.message}`)) : resolve())
+  })
+  await Promise.all(names.map((name) => run(['enable', name, '--agents', 'codex'])))
+  await Promise.all(names.map((name) => run(['tags', name, `t-${name}`])))
+  const record = JSON.parse(fs.readFileSync(path.join(wsDoctor, '.orca-skills.json'), 'utf8'))
+  const meta = JSON.parse(fs.readFileSync(path.join(tmpLibrary, 'meta.json'), 'utf8'))
+  assert.deepEqual(names.filter((name) => !record.enabled[name]), [], 'every enable must be recorded')
+  assert.deepEqual(names.filter((name) => meta.skills[name]?.tags?.[0] !== `t-${name}`), [], 'every tag must be saved')
+  assert.equal(fs.existsSync(path.join(tmpLibrary, '.orca-skill.lock')), false, 'no lock left behind')
+  return '记录与分类均 8/8，无残留锁'
 })
 
 // ---------------------------------------------------------------------------
