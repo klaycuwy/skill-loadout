@@ -46,6 +46,13 @@ export type LinkInfo = {
   action?: 'created' | 'unchanged' | 'removed' | 'absent' | 'conflict' | 'skipped_conflict' | 'error' | 'shared' | 'trashed' | 'kept'
   /** The managed copy here was edited by the user; it is never overwritten or removed without a choice. */
   userModified?: boolean
+  /**
+   * Set when this folder is the same physical folder as another target (Orca's bot folders:
+   * `.claude/skills` and `.agents/skills` both link to one folder); the other target's dir.
+   * The entry is shown here only because the other folder holds it: the state reported is that
+   * folder's, so a UI must not count it a second time or call it a leftover.
+   */
+  aliasOf?: string
   /** An unmarked folder that only holds library files: maybe left by an interrupted removal, never deleted. */
   possibleLeftover?: boolean
   target?: string

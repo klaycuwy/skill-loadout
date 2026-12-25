@@ -4066,3 +4066,38 @@ test('a folder that may be left over says what to do, on the card and in the hea
   const check = renderPanelHtml({ ...createInitialState(), list: makeList(), doctor }, TEST_ASSETS)
   for (const html of [card, check]) assert.match(html, /\/srv\/w\/\.agents\/skills\/beta 里的文件和库里完全一样.*手动删掉这个文件夹/)
 })
+
+// Orca's bot folders: .claude/skills and .agents/skills are one physical folder. The CLI reports the
+// second one as an alias of the first (`aliasOf`); the card must not call it a leftover.
+test('a folder shared with another target is not reported as a leftover link', () => {
+  const targets = makeList().targets
+  const at = (dir: string) => `/srv/w/${dir}/alpha`
+  const missing = (dir: string): LinkInfo => ({ status: 'missing', mode: 'mirror', path: at(dir) })
+  const sharedLinks = (status: LinkInfo['status'], extra: Partial<LinkInfo> = {}): Record<string, LinkInfo> => ({
+    '.claude/skills': { status, mode: 'mirror', path: at('.claude/skills'), ...extra },
+    '.agents/skills': { status, mode: 'mirror', path: at('.agents/skills'), aliasOf: '.claude/skills', ...extra },
+    '.agent/skills': missing('.agent/skills'),
+    '.codebuddy/skills': missing('.codebuddy/skills')
+  })
+  // Only Claude on: the copy in the shared folder is wanted, whichever name shows it.
+  assert.equal(summarizeSkillStatus(['claude'], sharedLinks('linked'), targets), null)
+  // Only Codex (which brings Antigravity): `.agents/skills` is wanted, and so is the folder it is.
+  assert.equal(summarizeSkillStatus(['antigravity', 'codex'], sharedLinks('linked'), targets), null)
+  // A real leftover is still reported, once, under the folder that holds it.
+  const left = summarizeSkillStatus(['antigravity'], sharedLinks('linked'), targets)
+  assert.ok(left && left.tone === 'warning', JSON.stringify(left))
+  assert.equal((left.text.match(/残留链接/g) ?? []).length, 1, left.text)
+  assert.ok(left.text.includes('Claude'), left.text)
+  assert.ok(!left.text.includes('Codex'), left.text)
+  // Other states are reported once as well, not once per name of the same folder.
+  const broken = summarizeSkillStatus(['claude'], sharedLinks('broken'), targets)
+  assert.ok(broken && broken.text.includes('链接已失效'), JSON.stringify(broken))
+  assert.ok(!broken.text.includes('Codex'), broken.text)
+  const edited = summarizeSkillStatus(['claude'], sharedLinks('conflict', { userModified: true }), targets)
+  assert.ok(edited && !edited.text.includes('Codex'), JSON.stringify(edited))
+  // Folders that are not shared behave as before: a link of an agent that is off is a leftover.
+  const plain = sharedLinks('linked')
+  delete plain['.agents/skills'].aliasOf
+  const plainLeft = summarizeSkillStatus(['claude'], plain, targets)
+  assert.ok(plainLeft && plainLeft.text.includes('仍有残留链接'), JSON.stringify(plainLeft))
+})

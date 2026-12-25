@@ -280,7 +280,7 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
           // then the whole skill stays as it is here: clearing only the record used to orphan
           // the edited folder.
           const infos = TARGETS.map((target) => ({ target, info: inspectLink(wsPath, libraryRoot, target, skillName) }));
-          const edited = infos.filter(({ info }) => info.userModified);
+          const edited = infos.filter(({ info }) => info.userModified && !info.alias);
           for (const { info } of edited) {
             errors.push(
               makeError(
@@ -364,6 +364,8 @@ export function serializeLinkInfo(info, action) {
   if (info.hardlinked !== undefined) obj.hardlinked = info.hardlinked;
   // Lets the panel offer "trash" / "keep" instead of parsing `detail`.
   if (info.userModified) obj.userModified = true;
+  // An alias folder: the folder it is the same as. It shows that folder's state, not its own.
+  if (info.aliasOf !== undefined) obj.aliasOf = info.aliasOf;
   if (info.possibleLeftover) obj.possibleLeftover = true;
   if (action !== undefined) obj.action = action;
   if (info.target !== undefined) obj.target = info.target;

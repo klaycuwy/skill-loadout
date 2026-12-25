@@ -259,6 +259,9 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         status: 'broken',
         owned: true,
         legacySymlink: true,
+        // In a folder shared with another target a symlink into the library is only ours when the
+        // record says that folder is in use; callers that clean up unrecorded folders check this.
+        sharedFolder: isSharedFolder(workspace, targetDir),
         mode: 'mirror',
         path: linkPath,
         target: rawTarget,
@@ -637,7 +640,8 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 /**
  * True when an inspection result represents an owned, unmodified mirror that is lagging behind
  * the library (out-of-date files or missing newly-added files), or still hard-linked to it by an
- * older version, and can be rebuilt safely.
+ * older version, and can be rebuilt safely. A 1.3.0 symlink in a folder shared with a mirror folder
+ * counts as well: it has to become a mirror, and the panel does that on its own.
  */
 export function isStaleMirrorInfo(info) {
   return Boolean(
@@ -646,10 +650,13 @@ export function isStaleMirrorInfo(info) {
       info.status === 'broken' &&
       info.owned === true &&
       !info.userModified &&
-      !info.legacySymlink &&
-      (info.detail === 'mirror out of date' ||
-        info.detail === 'mirror missing files' ||
-        info.detail === MIRROR_SHARED_DETAIL)
+      (info.legacySymlink
+        ? // A recorded 1.3.0 symlink in a shared folder is migrated with the stale mirrors. Callers
+          // only ask about recorded entries, so a hand-made link is never migrated by this.
+          info.sharedFolder === true && info.detail === 'legacy symlink, needs mirror'
+        : info.detail === 'mirror out of date' ||
+          info.detail === 'mirror missing files' ||
+          info.detail === MIRROR_SHARED_DETAIL)
   );
 }
 
@@ -706,6 +713,12 @@ export function isGlobalEntryWanted(homeDir, gTarget, name, wanted) {
   if (wanted.includes(gTarget)) return true;
   const key = entryPhysicalKey(homeDir, gTarget.relDir, name);
   return wanted.some((t) => entryPhysicalKey(homeDir, t.relDir, name) === key);
+}
+
+/** The entry `p` by the real folder it is in: two folders that are one folder give the same path. */
+export function physicalEntryPath(p) {
+  const real = realpathOrNull(path.dirname(p)) ?? canonicalPath(path.dirname(p));
+  return path.join(real, path.basename(p));
 }
 
 export function realpathOrNull(p) {
@@ -766,6 +779,23 @@ export function effectiveTargetMode(baseDir, dir, ownMode) {
 }
 
 /**
+ * Whether folder `dir` under `baseDir` is the same physical folder as another folder we manage
+ * (project or user-level target). Entries in such a folder are looked at with extra care: a
+ * symlink into the library there may have been made by hand (see `sharedFolder` below).
+ */
+export function isSharedFolder(baseDir, dir) {
+  const real = realpathOrNull(path.join(baseDir, dir));
+  if (real === null) return false;
+  const others = new Set([...TARGETS.map((t) => t.dir), ...ALL_GLOBAL_TARGETS.map((t) => t.relDir)]);
+  for (const other of others) {
+    if (other === dir) continue;
+    const otherReal = realpathOrNull(path.join(baseDir, other));
+    if (otherReal !== null && pathsEqual(otherReal, real)) return true;
+  }
+  return false;
+}
+
+/**
  * The target folders an agent set uses in `baseDir`: `dirsForAgents`, plus the primary folder of
  * each one that is an alias of another folder (the entry lives there, see findTargetDirAlias).
  */
@@ -788,14 +818,20 @@ export function inspectLink(workspace, libraryRoot, targetOrDir, skillName) {
   const primaryDir = findTargetDirAlias(workspace, dir);
   if (primaryDir !== null) {
     const primaryInfo = inspectLink(workspace, libraryRoot, primaryDir, skillName);
+    // What the folder really holds, as the primary folder reports it: the state, why, and whether
+    // the copy was edited. `aliasOf` says which folder it is, so that callers (and the panel) do
+    // not count the same entry twice. It is never owned: nothing is changed through it.
     return {
-      status: primaryInfo.status === 'linked' ? 'linked' : primaryInfo.status === 'missing' ? 'missing' : 'conflict',
+      status: primaryInfo.status,
       owned: false,
       alias: true,
+      aliasOf: primaryDir,
+      ...(primaryInfo.userModified ? { userModified: true } : {}),
+      ...(primaryInfo.possibleLeftover ? { possibleLeftover: true } : {}),
       mode,
       path: path.join(workspace, dir, skillName),
       target: primaryInfo.target,
-      detail: `shared folder: ${dir} is the same folder as ${primaryDir}`,
+      detail: primaryInfo.detail ?? `shared folder: ${dir} is the same folder as ${primaryDir}`,
     };
   }
   if (mode === 'mirror') {
@@ -855,11 +891,11 @@ export function inspectManagedTargetEntry(workspace, libraryRoot, target, entryN
       managed: true,
       isMirror: false,
       legacySymlink: mode === 'mirror',
-      // A folder that is a mirror folder only because it is shared (see effectiveTargetMode): such
-      // a symlink may be one the user made by hand, so a scan of unrecorded entries (doctor, the
-      // clean-up of global folders) must not treat it as ours. Entries that are recorded are
-      // migrated through inspectLink, which does not need this flag.
-      sharedFolderSymlink: mode === 'mirror' && target.mode !== 'mirror',
+      // A mirror folder that is shared with another target folder (see effectiveTargetMode): a
+      // symlink into the library there may be one the user made by hand, so a scan of unrecorded
+      // entries (doctor, the clean-up of global folders) must not treat it as ours. Entries that
+      // are recorded are migrated through inspectLink, which does not need this flag.
+      sharedFolderSymlink: mode === 'mirror' && isSharedFolder(workspace, target.dir),
       broken: symCheck.broken || mode === 'mirror',
       userModified: false,
       mode,

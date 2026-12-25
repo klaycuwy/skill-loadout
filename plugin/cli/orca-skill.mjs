@@ -2601,6 +2601,9 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
         status: 'broken',
         owned: true,
         legacySymlink: true,
+        // In a folder shared with another target a symlink into the library is only ours when the
+        // record says that folder is in use; callers that clean up unrecorded folders check this.
+        sharedFolder: isSharedFolder(workspace, targetDir),
         mode: 'mirror',
         path: linkPath,
         target: rawTarget,
@@ -2979,7 +2982,8 @@ function inspectMirrorLink(workspace, libraryRoot, targetDir, skillName) {
 /**
  * True when an inspection result represents an owned, unmodified mirror that is lagging behind
  * the library (out-of-date files or missing newly-added files), or still hard-linked to it by an
- * older version, and can be rebuilt safely.
+ * older version, and can be rebuilt safely. A 1.3.0 symlink in a folder shared with a mirror folder
+ * counts as well: it has to become a mirror, and the panel does that on its own.
  */
 function isStaleMirrorInfo(info) {
   return Boolean(
@@ -2988,10 +2992,13 @@ function isStaleMirrorInfo(info) {
       info.status === 'broken' &&
       info.owned === true &&
       !info.userModified &&
-      !info.legacySymlink &&
-      (info.detail === 'mirror out of date' ||
-        info.detail === 'mirror missing files' ||
-        info.detail === MIRROR_SHARED_DETAIL)
+      (info.legacySymlink
+        ? // A recorded 1.3.0 symlink in a shared folder is migrated with the stale mirrors. Callers
+          // only ask about recorded entries, so a hand-made link is never migrated by this.
+          info.sharedFolder === true && info.detail === 'legacy symlink, needs mirror'
+        : info.detail === 'mirror out of date' ||
+          info.detail === 'mirror missing files' ||
+          info.detail === MIRROR_SHARED_DETAIL)
   );
 }
 
@@ -3048,6 +3055,12 @@ function isGlobalEntryWanted(homeDir, gTarget, name, wanted) {
   if (wanted.includes(gTarget)) return true;
   const key = entryPhysicalKey(homeDir, gTarget.relDir, name);
   return wanted.some((t) => entryPhysicalKey(homeDir, t.relDir, name) === key);
+}
+
+/** The entry `p` by the real folder it is in: two folders that are one folder give the same path. */
+function physicalEntryPath(p) {
+  const real = realpathOrNull(path.dirname(p)) ?? canonicalPath(path.dirname(p));
+  return path.join(real, path.basename(p));
 }
 
 function realpathOrNull(p) {
@@ -3108,6 +3121,23 @@ function effectiveTargetMode(baseDir, dir, ownMode) {
 }
 
 /**
+ * Whether folder `dir` under `baseDir` is the same physical folder as another folder we manage
+ * (project or user-level target). Entries in such a folder are looked at with extra care: a
+ * symlink into the library there may have been made by hand (see `sharedFolder` below).
+ */
+function isSharedFolder(baseDir, dir) {
+  const real = realpathOrNull(path.join(baseDir, dir));
+  if (real === null) return false;
+  const others = new Set([...TARGETS.map((t) => t.dir), ...ALL_GLOBAL_TARGETS.map((t) => t.relDir)]);
+  for (const other of others) {
+    if (other === dir) continue;
+    const otherReal = realpathOrNull(path.join(baseDir, other));
+    if (otherReal !== null && pathsEqual(otherReal, real)) return true;
+  }
+  return false;
+}
+
+/**
  * The target folders an agent set uses in `baseDir`: `dirsForAgents`, plus the primary folder of
  * each one that is an alias of another folder (the entry lives there, see findTargetDirAlias).
  */
@@ -3130,14 +3160,20 @@ function inspectLink(workspace, libraryRoot, targetOrDir, skillName) {
   const primaryDir = findTargetDirAlias(workspace, dir);
   if (primaryDir !== null) {
     const primaryInfo = inspectLink(workspace, libraryRoot, primaryDir, skillName);
+    // What the folder really holds, as the primary folder reports it: the state, why, and whether
+    // the copy was edited. `aliasOf` says which folder it is, so that callers (and the panel) do
+    // not count the same entry twice. It is never owned: nothing is changed through it.
     return {
-      status: primaryInfo.status === 'linked' ? 'linked' : primaryInfo.status === 'missing' ? 'missing' : 'conflict',
+      status: primaryInfo.status,
       owned: false,
       alias: true,
+      aliasOf: primaryDir,
+      ...(primaryInfo.userModified ? { userModified: true } : {}),
+      ...(primaryInfo.possibleLeftover ? { possibleLeftover: true } : {}),
       mode,
       path: path.join(workspace, dir, skillName),
       target: primaryInfo.target,
-      detail: `shared folder: ${dir} is the same folder as ${primaryDir}`,
+      detail: primaryInfo.detail ?? `shared folder: ${dir} is the same folder as ${primaryDir}`,
     };
   }
   if (mode === 'mirror') {
@@ -3197,11 +3233,11 @@ function inspectManagedTargetEntry(workspace, libraryRoot, target, entryName) {
       managed: true,
       isMirror: false,
       legacySymlink: mode === 'mirror',
-      // A folder that is a mirror folder only because it is shared (see effectiveTargetMode): such
-      // a symlink may be one the user made by hand, so a scan of unrecorded entries (doctor, the
-      // clean-up of global folders) must not treat it as ours. Entries that are recorded are
-      // migrated through inspectLink, which does not need this flag.
-      sharedFolderSymlink: mode === 'mirror' && target.mode !== 'mirror',
+      // A mirror folder that is shared with another target folder (see effectiveTargetMode): a
+      // symlink into the library there may be one the user made by hand, so a scan of unrecorded
+      // entries (doctor, the clean-up of global folders) must not treat it as ours. Entries that
+      // are recorded are migrated through inspectLink, which does not need this flag.
+      sharedFolderSymlink: mode === 'mirror' && isSharedFolder(workspace, target.dir),
       broken: symCheck.broken || mode === 'mirror',
       userModified: false,
       mode,
@@ -3552,7 +3588,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
           // then the whole skill stays as it is here: clearing only the record used to orphan
           // the edited folder.
           const infos = TARGETS.map((target) => ({ target, info: inspectLink(wsPath, libraryRoot, target, skillName) }));
-          const edited = infos.filter(({ info }) => info.userModified);
+          const edited = infos.filter(({ info }) => info.userModified && !info.alias);
           for (const { info } of edited) {
             errors.push(
               makeError(
@@ -3636,6 +3672,8 @@ function serializeLinkInfo(info, action) {
   if (info.hardlinked !== undefined) obj.hardlinked = info.hardlinked;
   // Lets the panel offer "trash" / "keep" instead of parsing `detail`.
   if (info.userModified) obj.userModified = true;
+  // An alias folder: the folder it is the same as. It shows that folder's state, not its own.
+  if (info.aliasOf !== undefined) obj.aliasOf = info.aliasOf;
   if (info.possibleLeftover) obj.possibleLeftover = true;
   if (action !== undefined) obj.action = action;
   if (info.target !== undefined) obj.target = info.target;
@@ -4516,6 +4554,8 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
     seen.add(name);
 
     const prevAgents = enabledMap[name] ? [...enabledMap[name]] : [];
+    // The folders the record had in use before this command (the primary folder of an alias too).
+    const prevDirs = dirsForAgentsIn(workspace, prevAgents);
 
     if (!isValidSkillName(name)) {
       const err = makeError(
@@ -4568,7 +4608,8 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
     if (!modified) {
       for (const target of TARGETS) {
         const info = preInspected.get(target.dir);
-        if (info.userModified && !desiredDirs.has(target.dir)) {
+        // An alias folder shows its primary folder's edited copy; that one is decided on its own.
+        if (info.userModified && !info.alias && !desiredDirs.has(target.dir)) {
           undecided.add(target.dir);
           skillHadError = true;
           errors.push(mirrorModifiedError(name, info.path));
@@ -4580,6 +4621,9 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
       }
     }
 
+    // Alias folders are reported once everything else is done: they show what their primary folder
+    // holds afterwards, not what it held before this command changed it.
+    const aliasTargets = [];
     for (const target of TARGETS) {
       const targetDirAbs = path.join(workspace, target.dir);
       const cachedInfo = preInspected.get(target.dir);
@@ -4587,7 +4631,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
 
       // Aliased folder: everything happens in its primary folder (findTargetDirAlias).
       if (info.alias) {
-        links[target.dir] = serializeLinkInfo(info, 'shared');
+        aliasTargets.push(target);
         continue;
       }
 
@@ -4672,6 +4716,13 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
           continue;
         }
 
+        // A symlink into the library in a folder shared with another target, which the record did
+        // not say was in use for this skill, may be the user's own: only a recorded one is cleaned.
+        if (info.legacySymlink && info.sharedFolder && !prevDirs.has(target.dir)) {
+          links[target.dir] = serializeLinkInfo(info, 'unchanged');
+          continue;
+        }
+
         if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
           try {
             removeManagedEntry(info.path, {
@@ -4710,6 +4761,10 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
         // Unmanaged foreign entry in a non-desired target dir: leave untouched without error
         links[target.dir] = serializeLinkInfo(info, 'unchanged');
       }
+    }
+
+    for (const target of aliasTargets) {
+      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name), 'shared');
     }
 
     // A folder that could not be cleared (a file in it is open) is still in use: its agents stay on.
@@ -4845,11 +4900,12 @@ function cmdDisable({ workspace, library, names, modified }) {
 
     // All or nothing: with an edited copy and no decision about it, switching off the other
     // folders and clearing the record used to leave a half-disabled skill that looked "off".
-    const edited = TARGETS.filter((t) => preInspected.get(t.dir).userModified);
+    // (An alias folder shows its primary folder's edited copy; that one counts once, as itself.)
+    const edited = TARGETS.filter((t) => preInspected.get(t.dir).userModified && !preInspected.get(t.dir).alias);
     if (edited.length > 0 && !modified) {
       for (const target of TARGETS) {
         const info = preInspected.get(target.dir);
-        const action = info.userModified ? 'skipped_conflict' : info.alias ? 'shared' : info.status === 'missing' ? 'absent' : 'unchanged';
+        const action = info.alias ? 'shared' : info.userModified ? 'skipped_conflict' : info.status === 'missing' ? 'absent' : 'unchanged';
         links[target.dir] = serializeLinkInfo(info, action);
       }
       for (const target of edited) errors.push(mirrorModifiedError(name, preInspected.get(target.dir).path));
@@ -4859,13 +4915,15 @@ function cmdDisable({ workspace, library, names, modified }) {
     // An entry of ours that could not be removed is still in use: keep it recorded so the panel shows
     // it as on and the user can retry.
     let ownEntryLeft = false;
+    // Reported at the end, as what the primary folder holds after this command.
+    const aliasTargets = [];
 
     for (const target of TARGETS) {
       const info = preInspected.get(target.dir);
 
       // Aliased folder: its entry is removed through the primary folder (findTargetDirAlias).
       if (info.alias) {
-        links[target.dir] = serializeLinkInfo(info, 'shared');
+        aliasTargets.push(target);
         continue;
       }
 
@@ -4920,6 +4978,10 @@ function cmdDisable({ workspace, library, names, modified }) {
         )
       );
       links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
+    }
+
+    for (const target of aliasTargets) {
+      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name), 'shared');
     }
 
     if (ownEntryLeft && wasEnabled) {
@@ -6038,6 +6100,9 @@ function scanDoctorIssues(workspace, library, record) {
       } else {
         // Target dir is not desired for this skill's agent set: flag stray managed entries we own
         if (info.status === 'missing') continue;
+        // A symlink into the library in a shared folder that the record does not use for this skill
+        // may be the user's own: nothing records it, so it is neither reported nor fixed.
+        if (info.legacySymlink && info.sharedFolder) continue;
         if (info.userModified) {
           issues.push({
             type: 'conflict',
@@ -6737,9 +6802,10 @@ function cmdGlobal({ workspace, library, home, args, modified }) {
     }
     // Put the library version back where a trashed copy was, if the skill is still global. Folders
     // just kept are the user's own now; reporting them as conflicts would contradict their choice.
-    const kept = new Set(settled.filter((s) => s.action === 'kept').map((s) => s.path));
+    // By the physical entry: global folders that are one folder show the same entry under several paths.
+    const kept = new Set(settled.filter((s) => s.action === 'kept').map((s) => physicalEntryPath(s.path)));
     const syncRes = syncGlobalSkills(library, home, metaRes.data, { onlyName: name });
-    errors.push(...syncRes.errors.filter((e) => !(e.code === 'LINK_CONFLICT' && kept.has(e.path))));
+    errors.push(...syncRes.errors.filter((e) => !(e.code === 'LINK_CONFLICT' && kept.has(physicalEntryPath(e.path)))));
     const exitCode = chooseExitCode(errors);
     return {
       exitCode,
@@ -7190,10 +7256,11 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
       continue;
     }
 
+    // An alias folder only shows its primary folder's entry, which is handled as itself.
     const targetInfos = TARGETS.map((target) => ({
       target,
       info: inspectLink(wsPath, library, target, name),
-    }));
+    })).filter(({ info }) => !info.alias);
     const inRecord = Object.prototype.hasOwnProperty.call(rec.record.enabled, name);
     const hasOurEntry = targetInfos.some(({ info }) => info.owned || info.userModified);
     const present = inRecord || hasOurEntry;
@@ -7236,15 +7303,21 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
   const globalRemoved = [];
   for (const { gTarget, info } of globalTargetInfos) {
     // A workspace opened at the home folder was already listed above with the same path.
-    if (info.userModified && !modifiedCopies.some((m) => m.path === info.path)) {
+    // By the physical entry: global folders that are one folder show one copy under several paths.
+    if (info.userModified && !modifiedCopies.some((m) => physicalEntryPath(m.path) === physicalEntryPath(info.path))) {
       modifiedCopies.push({ scope: 'global', workspace: null, target: gTarget.key, path: info.path });
     }
   }
 
   if (blockingWorkspaces.length === 0) {
     // Check if any global mirror is user-modified before removing any global link
+    const reported = new Set();
     for (const { info } of globalTargetInfos) {
       if (info.userModified && !modified) {
+        // Once per physical copy (see above).
+        const key = physicalEntryPath(info.path);
+        if (reported.has(key)) continue;
+        reported.add(key);
         globalBlockingErrors.push(
           makeError(
             'LINK_CONFLICT',

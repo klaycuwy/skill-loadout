@@ -146,6 +146,9 @@ function scanDoctorIssues(workspace, library, record) {
       } else {
         // Target dir is not desired for this skill's agent set: flag stray managed entries we own
         if (info.status === 'missing') continue;
+        // A symlink into the library in a shared folder that the record does not use for this skill
+        // may be the user's own: nothing records it, so it is neither reported nor fixed.
+        if (info.legacySymlink && info.sharedFolder) continue;
         if (info.userModified) {
           issues.push({
             type: 'conflict',

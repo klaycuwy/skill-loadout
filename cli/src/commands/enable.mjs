@@ -109,6 +109,8 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
     seen.add(name);
 
     const prevAgents = enabledMap[name] ? [...enabledMap[name]] : [];
+    // The folders the record had in use before this command (the primary folder of an alias too).
+    const prevDirs = dirsForAgentsIn(workspace, prevAgents);
 
     if (!isValidSkillName(name)) {
       const err = makeError(
@@ -161,7 +163,8 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
     if (!modified) {
       for (const target of TARGETS) {
         const info = preInspected.get(target.dir);
-        if (info.userModified && !desiredDirs.has(target.dir)) {
+        // An alias folder shows its primary folder's edited copy; that one is decided on its own.
+        if (info.userModified && !info.alias && !desiredDirs.has(target.dir)) {
           undecided.add(target.dir);
           skillHadError = true;
           errors.push(mirrorModifiedError(name, info.path));
@@ -173,6 +176,9 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
       }
     }
 
+    // Alias folders are reported once everything else is done: they show what their primary folder
+    // holds afterwards, not what it held before this command changed it.
+    const aliasTargets = [];
     for (const target of TARGETS) {
       const targetDirAbs = path.join(workspace, target.dir);
       const cachedInfo = preInspected.get(target.dir);
@@ -180,7 +186,7 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
 
       // Aliased folder: everything happens in its primary folder (findTargetDirAlias).
       if (info.alias) {
-        links[target.dir] = serializeLinkInfo(info, 'shared');
+        aliasTargets.push(target);
         continue;
       }
 
@@ -265,6 +271,13 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
           continue;
         }
 
+        // A symlink into the library in a folder shared with another target, which the record did
+        // not say was in use for this skill, may be the user's own: only a recorded one is cleaned.
+        if (info.legacySymlink && info.sharedFolder && !prevDirs.has(target.dir)) {
+          links[target.dir] = serializeLinkInfo(info, 'unchanged');
+          continue;
+        }
+
         if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
           try {
             removeManagedEntry(info.path, {
@@ -303,6 +316,10 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
         // Unmanaged foreign entry in a non-desired target dir: leave untouched without error
         links[target.dir] = serializeLinkInfo(info, 'unchanged');
       }
+    }
+
+    for (const target of aliasTargets) {
+      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name), 'shared');
     }
 
     // A folder that could not be cleared (a file in it is open) is still in use: its agents stay on.
@@ -438,11 +455,12 @@ export function cmdDisable({ workspace, library, names, modified }) {
 
     // All or nothing: with an edited copy and no decision about it, switching off the other
     // folders and clearing the record used to leave a half-disabled skill that looked "off".
-    const edited = TARGETS.filter((t) => preInspected.get(t.dir).userModified);
+    // (An alias folder shows its primary folder's edited copy; that one counts once, as itself.)
+    const edited = TARGETS.filter((t) => preInspected.get(t.dir).userModified && !preInspected.get(t.dir).alias);
     if (edited.length > 0 && !modified) {
       for (const target of TARGETS) {
         const info = preInspected.get(target.dir);
-        const action = info.userModified ? 'skipped_conflict' : info.alias ? 'shared' : info.status === 'missing' ? 'absent' : 'unchanged';
+        const action = info.alias ? 'shared' : info.userModified ? 'skipped_conflict' : info.status === 'missing' ? 'absent' : 'unchanged';
         links[target.dir] = serializeLinkInfo(info, action);
       }
       for (const target of edited) errors.push(mirrorModifiedError(name, preInspected.get(target.dir).path));
@@ -452,13 +470,15 @@ export function cmdDisable({ workspace, library, names, modified }) {
     // An entry of ours that could not be removed is still in use: keep it recorded so the panel shows
     // it as on and the user can retry.
     let ownEntryLeft = false;
+    // Reported at the end, as what the primary folder holds after this command.
+    const aliasTargets = [];
 
     for (const target of TARGETS) {
       const info = preInspected.get(target.dir);
 
       // Aliased folder: its entry is removed through the primary folder (findTargetDirAlias).
       if (info.alias) {
-        links[target.dir] = serializeLinkInfo(info, 'shared');
+        aliasTargets.push(target);
         continue;
       }
 
@@ -513,6 +533,10 @@ export function cmdDisable({ workspace, library, names, modified }) {
         )
       );
       links[target.dir] = serializeLinkInfo(info, 'skipped_conflict');
+    }
+
+    for (const target of aliasTargets) {
+      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name), 'shared');
     }
 
     if (ownEntryLeft && wasEnabled) {

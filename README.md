@@ -119,7 +119,7 @@ On a local Windows workspace every folder uses mirror mode, so no admin rights o
 Some workspaces (for example Orca's bots) make `.claude/skills` and `.agents/skills` links to one and the same folder.
 Antigravity does not recognise a skill that is itself a symlink, so in such a shared folder every skill is a mirror
 copy instead of a symlink, and Skill Loadout manages that folder once. Skills turned on by 1.3.0 there show up as
-needing repair; turning them on again, `resync` or `doctor --fix` replaces them with copies. Links you made by hand
+needing repair; the panel replaces them with copies the next time it opens (or turn them on again, `resync` or `doctor --fix`). Links you made by hand
 and skill folders that came with the workspace are left alone.
 When a skill in the library is updated, refreshing the panel automatically syncs its mirror copies across all registered workspaces and global directories; copies you edited manually are never overwritten.
 Skill Loadout never overwrites or deletes a folder it did not create.

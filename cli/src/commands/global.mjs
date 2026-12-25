@@ -9,7 +9,7 @@ import {
   validateSingleTag,
   writeLibraryMeta,
 } from '../library.mjs';
-import { inspectGlobalLink } from '../links.mjs';
+import { inspectGlobalLink, physicalEntryPath } from '../links.mjs';
 import { serializeLinkInfo, syncGlobalSkills } from '../global-sync.mjs';
 import { settleModifiedMirror } from '../modified.mjs';
 import { chooseExitCode } from './list.mjs';
@@ -157,9 +157,10 @@ export function cmdGlobal({ workspace, library, home, args, modified }) {
     }
     // Put the library version back where a trashed copy was, if the skill is still global. Folders
     // just kept are the user's own now; reporting them as conflicts would contradict their choice.
-    const kept = new Set(settled.filter((s) => s.action === 'kept').map((s) => s.path));
+    // By the physical entry: global folders that are one folder show the same entry under several paths.
+    const kept = new Set(settled.filter((s) => s.action === 'kept').map((s) => physicalEntryPath(s.path)));
     const syncRes = syncGlobalSkills(library, home, metaRes.data, { onlyName: name });
-    errors.push(...syncRes.errors.filter((e) => !(e.code === 'LINK_CONFLICT' && kept.has(e.path))));
+    errors.push(...syncRes.errors.filter((e) => !(e.code === 'LINK_CONFLICT' && kept.has(physicalEntryPath(e.path)))));
     const exitCode = chooseExitCode(errors);
     return {
       exitCode,

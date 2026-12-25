@@ -28,7 +28,7 @@ import {
 } from '../library.mjs';
 import { cloneEnabledMap, readRecord, writeRecord } from '../record.mjs';
 import { readWorkspaceRegistry } from '../registry.mjs';
-import { agentsStillLinked, inspectGlobalLink, inspectLink, removeManagedEntry } from '../links.mjs';
+import { agentsStillLinked, inspectGlobalLink, inspectLink, physicalEntryPath, removeManagedEntry } from '../links.mjs';
 import { dropUnrelatedConflicts, syncGlobalSkills } from '../global-sync.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
 import { settleModifiedMirror } from '../modified.mjs';
@@ -176,10 +176,11 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
       continue;
     }
 
+    // An alias folder only shows its primary folder's entry, which is handled as itself.
     const targetInfos = TARGETS.map((target) => ({
       target,
       info: inspectLink(wsPath, library, target, name),
-    }));
+    })).filter(({ info }) => !info.alias);
     const inRecord = Object.prototype.hasOwnProperty.call(rec.record.enabled, name);
     const hasOurEntry = targetInfos.some(({ info }) => info.owned || info.userModified);
     const present = inRecord || hasOurEntry;
@@ -222,15 +223,21 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
   const globalRemoved = [];
   for (const { gTarget, info } of globalTargetInfos) {
     // A workspace opened at the home folder was already listed above with the same path.
-    if (info.userModified && !modifiedCopies.some((m) => m.path === info.path)) {
+    // By the physical entry: global folders that are one folder show one copy under several paths.
+    if (info.userModified && !modifiedCopies.some((m) => physicalEntryPath(m.path) === physicalEntryPath(info.path))) {
       modifiedCopies.push({ scope: 'global', workspace: null, target: gTarget.key, path: info.path });
     }
   }
 
   if (blockingWorkspaces.length === 0) {
     // Check if any global mirror is user-modified before removing any global link
+    const reported = new Set();
     for (const { info } of globalTargetInfos) {
       if (info.userModified && !modified) {
+        // Once per physical copy (see above).
+        const key = physicalEntryPath(info.path);
+        if (reported.has(key)) continue;
+        reported.add(key);
         globalBlockingErrors.push(
           makeError(
             'LINK_CONFLICT',

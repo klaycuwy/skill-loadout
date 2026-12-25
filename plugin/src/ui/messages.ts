@@ -337,11 +337,21 @@ export function summarizeSkillStatus(
 ): StatusSummary | null {
   const orderedDirs = targets.length > 0 ? targets.map((t) => t.dir) : Object.keys(links)
   const expected = expectedDirsForAgents(agents)
-  const entries = orderedDirs.map((dir) => ({
-    dir,
-    label: targetLabel(dir, targets),
-    info: links[dir]
-  }))
+  // A folder that is the same physical folder as another one (`aliasOf`, e.g. Orca's bot folders)
+  // shows that folder's entry. When the alias is wanted, so is the folder behind it; and the alias
+  // is not looked at on its own below, or the one entry would be counted twice (and, for the
+  // agent that is off, called a leftover).
+  for (const dir of [...expected]) {
+    const of = links[dir]?.aliasOf
+    if (of) expected.add(of)
+  }
+  const entries = orderedDirs
+    .filter((dir) => !links[dir]?.aliasOf)
+    .map((dir) => ({
+      dir,
+      label: targetLabel(dir, targets),
+      info: links[dir]
+    }))
 
   // A copy the user edited is not a stranger's file: say so, instead of "name conflict".
   const edited = entries.filter((e) => e.info?.userModified)
@@ -418,7 +428,8 @@ export function summarizeMissingEntry(
   links: Record<string, LinkInfo>,
   targets: TargetDef[]
 ): string {
-  const dirs = targets.length > 0 ? targets.map((t) => t.dir) : Object.keys(links)
+  // An alias folder (`aliasOf`) shows the entry of another folder; that one is listed once, as itself.
+  const dirs = (targets.length > 0 ? targets.map((t) => t.dir) : Object.keys(links)).filter((d) => !links[d]?.aliasOf)
   const broken = dirs.filter((d) => links[d]?.status === 'broken').map((d) => targetLabel(d, targets))
   const linked = dirs.filter((d) => links[d]?.status === 'linked').map((d) => targetLabel(d, targets))
   const conflicts = dirs
@@ -463,10 +474,10 @@ export function formatToggleConflict(
   if (settled.length > 0) return joinClauses(settled)
 
   // Edited copies are left out: the card's status line and the choice below it cover them.
-  const leftovers = Object.values(entry.links).filter((info) => info.possibleLeftover)
+  const leftovers = Object.values(entry.links).filter((info) => info.possibleLeftover && !info.aliasOf)
   if (leftovers.length > 0) return formatPossibleLeftover(leftovers.map((info) => info.path))
   const conflictDirs = Object.entries(entry.links)
-    .filter(([, info]) => !info.userModified && (info.status === 'conflict' || info.action === 'conflict' || info.action === 'skipped_conflict'))
+    .filter(([, info]) => !info.aliasOf && !info.userModified && (info.status === 'conflict' || info.action === 'conflict' || info.action === 'skipped_conflict'))
     .map(([dir]) => L(`${targetLabel(dir, targets)}（${dir}）`, `${targetLabel(dir, targets)} (${dir})`))
 
   if (conflictDirs.length > 0) {

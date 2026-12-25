@@ -219,7 +219,7 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
    ~/.orca-skill-library/bin/orca-skill --workspace "/服务器上的/工作区/路径" disable my-skill
    ```
 
-   链接方式：工作区的 `.claude/skills/`（Claude Code）和 `.codebuddy/skills/`（CodeBuddy）使用指向库的**软链接**；`.agents/skills/`（Codex、Antigravity；Windows 本机工作区所有目录都用镜像）和 `.agent/skills/`（仅 Antigravity）使用**镜像**（真实目录里的独立副本 + `.orca-skill-managed.json` 标记），因为 Antigravity 不跟随软链接。如果两个目标目录其实是同一个物理目录（例如 `.agents/skills` 是指向 `.claude/skills` 的软链接，或者 Orca Bot 里 `.claude/skills` 和 `.agents/skills` 都是指向同一个 `skills` 目录的软链接），只通过主目录（真实目录；都是软链接时取排在前面的）管理，另一个目录在结果中标记为 `shared`；并且只要这个物理目录里有任何一个目标是镜像目录（`.agents/skills`、`.agent/skills`），其中的 skill 一律用镜像副本而不是软链接（工作区和用户级全局目录都一样），否则 Antigravity 识别不到。v1.3.0 在这类目录里留下的、已记录在 `.orca-skills.json`（或全局分类）中的软链接，`list`/`doctor` 会提示为需要修复（`legacy symlink, needs mirror`），再次开启、`resync`、`doctor --fix` 会把它们换成副本；不在记录里的条目（你手工建的软链接、目录里自带的 skill 文件夹）一律不动，只有你对同名 skill 主动执行开启时才会接管。
+   链接方式：工作区的 `.claude/skills/`（Claude Code）和 `.codebuddy/skills/`（CodeBuddy）使用指向库的**软链接**；`.agents/skills/`（Codex、Antigravity；Windows 本机工作区所有目录都用镜像）和 `.agent/skills/`（仅 Antigravity）使用**镜像**（真实目录里的独立副本 + `.orca-skill-managed.json` 标记），因为 Antigravity 不跟随软链接。如果两个目标目录其实是同一个物理目录（例如 `.agents/skills` 是指向 `.claude/skills` 的软链接，或者 Orca Bot 里 `.claude/skills` 和 `.agents/skills` 都是指向同一个 `skills` 目录的软链接），只通过主目录（真实目录；都是软链接时取排在前面的）管理，另一个目录在结果中标记为 `shared`；并且只要这个物理目录里有任何一个目标是镜像目录（`.agents/skills`、`.agent/skills`），其中的 skill 一律用镜像副本而不是软链接（工作区和用户级全局目录都一样），否则 Antigravity 识别不到。v1.3.0 在这类目录里留下的、已记录在 `.orca-skills.json`（或全局分类）中的软链接，`list`/`doctor` 会提示为需要修复（`legacy symlink, needs mirror`），面板打开时会自动换成副本（再次开启、`resync`、`doctor --fix` 也可以）；不在记录里的条目（你手工建的软链接、目录里自带的 skill 文件夹）一律不动，只有你对同名 skill 主动执行开启时才会接管。
    **改 skill 文件会影响谁**：
 
    | 在哪里改 | 影响 |
