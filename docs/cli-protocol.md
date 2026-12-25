@@ -159,6 +159,11 @@ Local imports also support private mirror targets `codex` (`~/.codex/skills`), `
 #### Target Folder Aliases
 If two project target folders resolve to the same physical directory (for example `.agents/skills` is a symlink to `.claude/skills`, a common way to share skills), only the **primary** folder is managed: the member that is a real directory (not a symlink), or the first one in `TARGETS` order if all are symlinks. The other folder is never created, migrated or removed through; its entries report the primary folder's status and `enable`/`disable` results use `action: "shared"` for it.
 
+**A shared folder holds mirrors.** If any member of such a group is a mirror target (`.agents/skills`, `.agent/skills`; with `ORCA_SKILL_LINK_MODE=mirror` and on Windows every target is), the entries in that physical folder are mirrors as well, whatever the `mode` of the primary target says (Orca's bot folders: `.claude/skills` and `.agents/skills` are both symlinks to `<bot>/skills`; Antigravity does not recognise a skill that is itself a symlink, but does recognise a real skill folder behind a symlinked parent). `list`/`doctor`/`enable` report `mode: "mirror"` for such a folder; the `targets` table keeps the static default modes. The same rule applies to the user-level global folders, which are then handled once per physical entry. Folders that are not shared behave exactly as before.
+  - **Migration**: a symlink to `<lib>/skills/<name>` that is *recorded* (in `.orca-skills.json`, or by a global category / explicit `globalTargets`) counts as a legacy symlink there: `list` reports `status: "broken"` (`detail: "legacy symlink, needs mirror"`), `doctor` reports a fixable `BROKEN_LINK`, and `enable`, `resync` and `doctor --fix` (also global sync) replace it with a mirror; `disable` unlinks it cleanly.
+  - **Not ours**: an entry that is not recorded (a symlink made by hand, even into the library, or a real skill folder that came with the folder) is never changed or reported by `doctor`, and global clean-up leaves it alone. Only an explicit `enable <name>` of the same name takes a symlink over, as before.
+  - The entry is also looked for through the primary folder when only the alias folder's agents are on (for example only Codex), so `doctor` no longer reports it as unrecorded and `resync --stale` keeps it fresh.
+
 ### Git Local Exclude
 When `<workspace>` is inside a git work tree (`git rev-parse --is-inside-work-tree === "true"`), `enable`, `disable`, `doctor --fix`, and workspace cleanup by `remove`/`global sync` regenerate a managed block inside the file returned by `git rev-parse --git-path info/exclude` (works for both standard checkouts and linked worktrees created via `git worktree add`):
 
@@ -298,7 +303,7 @@ orca-skill doctor [--fix [--modified trash|keep]] [--workspace <path>] [--json |
 ```
 Checks both workspace integrity (per-agent v2 record across all 4 project dirs) and global integrity (across all 3 global dirs):
 - Missing links/mirrors for enabled project skills or desired global skills (`missing_link`)
-- Broken library symlinks, outdated/incomplete mirrors, or legacy symlinks on mirror targets (`broken_link`)
+- Broken library symlinks, outdated/incomplete mirrors, or legacy symlinks on mirror targets (including a folder shared with a mirror target, see Target Folder Aliases) (`broken_link`)
 - Conflicts on enabled project skills, desired global skills, or unrecorded user-modified mirrors (`conflict`)
 - Managed library symlinks/mirrors present on disk but not enabled for that target or no longer in any global category (`unrecorded_link`)
 - Record entries missing from the library (`missing_from_library`)

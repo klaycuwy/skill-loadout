@@ -321,7 +321,7 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
       if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
         try {
           removeManagedEntry(info.path, {
-            isMirror: target.mode === 'mirror',
+            isMirror: info.mode === 'mirror',
             legacySymlink: Boolean(info.legacySymlink),
           });
         } catch (err) {
@@ -397,10 +397,10 @@ export function cmdRemove({ workspace, library, home, name, dryRun, modified }) 
       if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
         try {
           removeManagedEntry(info.path, {
-            isMirror: gTarget.mode === 'mirror',
+            isMirror: info.mode === 'mirror',
             legacySymlink: Boolean(info.legacySymlink),
           });
-          globalRemoved.push({ name, dir: gTarget.key, mode: gTarget.mode, path: info.path });
+          globalRemoved.push({ name, dir: gTarget.key, mode: info.mode, path: info.path });
         } catch (err) {
           globalBlockingErrors.push(
             ioError(`Failed to remove global managed entry ${info.path}`, err, {

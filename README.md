@@ -8,7 +8,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-![version](https://img.shields.io/badge/version-1.3.0-a78bfa)
+![version](https://img.shields.io/badge/version-1.3.1-a78bfa)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.274-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
@@ -116,6 +116,11 @@ Also included: a **recycle bin** (deleted or replaced skills can be restored wit
 | `.codebuddy/skills` | CodeBuddy | symlink |
 
 On a local Windows workspace every folder uses mirror mode, so no admin rights or Developer Mode are needed.
+Some workspaces (for example Orca's bots) make `.claude/skills` and `.agents/skills` links to one and the same folder.
+Antigravity does not recognise a skill that is itself a symlink, so in such a shared folder every skill is a mirror
+copy instead of a symlink, and Skill Loadout manages that folder once. Skills turned on by 1.3.0 there show up as
+needing repair; turning them on again, `resync` or `doctor --fix` replaces them with copies. Links you made by hand
+and skill folders that came with the workspace are left alone.
 When a skill in the library is updated, refreshing the panel automatically syncs its mirror copies across all registered workspaces and global directories; copies you edited manually are never overwritten.
 Skill Loadout never overwrites or deletes a folder it did not create.
 
@@ -123,7 +128,7 @@ Skill Loadout never overwrites or deletes a folder it did not create.
 
 Workspaces are **not fully isolated** from each other. It depends on the folder you edit in:
 
-- **Symlinked folders** (`.claude/skills` and `.codebuddy/skills` on Linux) are the library itself. Editing a file there
+- **Symlinked folders** (`.claude/skills` and `.codebuddy/skills` on Linux, unless they share a folder with a mirrored one) are the library itself. Editing a file there
   edits the library, so **every workspace that uses the skill changes**. The same goes for an agent that edits its own skill files.
 - **Mirrored folders** (`.agents/skills`, `.agent/skills`, and every folder on Windows) are independent copies. An edit
   stays in that one place and reaches neither the library nor other workspaces. That copy no longer follows the library, and the panel says so.

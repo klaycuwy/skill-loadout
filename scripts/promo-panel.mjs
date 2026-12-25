@@ -125,7 +125,7 @@ const page = (lang) => {
         rows.push({ name: 'pdf', displayName: 'PDF', description: ${JSON.stringify(T('读取、合并和填写 PDF', 'Reads, merges and fills in PDFs'))}, tag: 'docs', agents: [], edited: false })
         return ok({ ok: true, installed: [{ name: 'pdf' }], errors: [] })
       },
-      'plugin.info': () => ({ selfUpdate: false, version: '1.3.0' })
+      'plugin.info': () => ({ selfUpdate: false, version: '1.3.1' })
     }
     window.orca = {
       locale: ${JSON.stringify(T('zh-CN', 'en-US'))},

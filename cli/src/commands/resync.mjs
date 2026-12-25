@@ -4,7 +4,6 @@ import { EXIT_CODES, globalTargetsFor } from '../constants.mjs';
 import {
   canonicalPath,
   cmpAscii,
-  dirsForAgents,
   isValidSkillName,
   ioError,
   makeError,
@@ -15,7 +14,14 @@ import { getExpectedSkillDir, readLibraryMeta, readLibrarySkills } from '../libr
 import { readRecord } from '../record.mjs';
 import { getTargetByDir, readWorkspaceRegistry } from '../registry.mjs';
 import { buildAndInstallMirror } from '../mirror.mjs';
-import { inspectGlobalLink, inspectLink, isStaleMirrorInfo } from '../links.mjs';
+import {
+  dirsForAgentsIn,
+  effectiveTargetMode,
+  entryPhysicalKey,
+  inspectGlobalLink,
+  inspectLink,
+  isStaleMirrorInfo,
+} from '../links.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
 import { chooseExitCode } from './list.mjs';
 
@@ -89,10 +95,13 @@ export function resyncSkillMirrors(
     const agents = rec.record.enabled[name];
     if (!Array.isArray(agents) || agents.length === 0) continue;
 
-    for (const dir of dirsForAgents(agents)) {
+    // Through the primary folder of an aliased one, which is where the entry lives.
+    for (const dir of dirsForAgentsIn(ws, agents)) {
       const target = getTargetByDir(dir);
       if (!target) continue;
-      if (onlyStale && target.mode !== 'mirror') continue;
+      // A folder shared with a mirror folder holds mirrors (effectiveTargetMode).
+      const wsMode = effectiveTargetMode(ws, dir, target.mode);
+      if (onlyStale && wsMode !== 'mirror') continue;
 
       const info = inspectLink(ws, library, target, name);
       if (info.alias || info.status === 'linked') continue;
@@ -121,7 +130,7 @@ export function resyncSkillMirrors(
         continue;
       }
 
-      if (target.mode === 'mirror') {
+      if (wsMode === 'mirror') {
         if (info.status === 'missing' || (info.status === 'broken' && info.owned && !info.userModified)) {
           plan.push({
             scope: 'workspace',
@@ -167,11 +176,16 @@ export function resyncSkillMirrors(
     }
   }
 
+  // Global folders that are one physical folder hold one entry: deal with it once.
+  const globalSeen = new Set();
   for (const gTarget of globalTargetsFor(resolvedMeta, name)) {
-    if (onlyStale && gTarget.mode !== 'mirror') continue;
+    if (onlyStale && effectiveTargetMode(home, gTarget.relDir, gTarget.mode) !== 'mirror') continue;
 
     const info = inspectGlobalLink(home, library, gTarget, name);
     if (info.status === 'linked') continue;
+    const globalKey = entryPhysicalKey(home, gTarget.relDir, name);
+    if (globalSeen.has(globalKey)) continue;
+    globalSeen.add(globalKey);
 
     if (onlyStale) {
       if (isStaleMirrorInfo(info)) {
@@ -200,7 +214,7 @@ export function resyncSkillMirrors(
       plan.push({
         scope: 'global',
         gTarget,
-        mode: gTarget.mode,
+        mode: info.mode,
         targetDirAbs: path.join(home, gTarget.relDir),
         path: info.path,
         wasMissing: info.status === 'missing',
@@ -294,9 +308,9 @@ export function findStaleMirrorSkills({
     if (!rec.ok) continue;
     for (const [name, agents] of Object.entries(rec.record.enabled)) {
       if (!libSkills.has(name) || stale.has(name)) continue;
-      for (const dir of dirsForAgents(agents)) {
+      for (const dir of dirsForAgentsIn(ws, agents)) {
         const target = getTargetByDir(dir);
-        if (!target || target.mode !== 'mirror') continue;
+        if (!target || effectiveTargetMode(ws, dir, target.mode) !== 'mirror') continue;
         const info = inspectLink(ws, library, target, name);
         if (isStaleMirrorInfo(info)) {
           stale.add(name);
@@ -309,7 +323,7 @@ export function findStaleMirrorSkills({
   for (const name of libSkills.keys()) {
     if (stale.has(name)) continue;
     for (const gTarget of globalTargetsFor(metaData, name)) {
-      if (gTarget.mode !== 'mirror') continue;
+      if (effectiveTargetMode(home, gTarget.relDir, gTarget.mode) !== 'mirror') continue;
       const gInfo = inspectGlobalLink(home, library, gTarget, name);
       if (isStaleMirrorInfo(gInfo)) {
         stale.add(name);

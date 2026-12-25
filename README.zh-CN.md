@@ -8,7 +8,7 @@
 
 [English](README.md) · 简体中文
 
-![version](https://img.shields.io/badge/version-1.3.0-a78bfa)
+![version](https://img.shields.io/badge/version-1.3.1-a78bfa)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.274-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
@@ -112,13 +112,17 @@ Windows 本机之间**双向同步** skill 库。
 | `.agent/skills` | 仅 Antigravity | 镜像（独立副本） |
 | `.codebuddy/skills` | CodeBuddy | 软链接 |
 
-Windows 本机工作区全部使用镜像模式，不需要管理员权限或开发者模式。库里的 skill 更新后，面板刷新时会自动同步所有工作区和全局目录里的副本；你手动改过的副本不会被覆盖。不是本工具创建的目录，它绝不会覆盖或删除。
+Windows 本机工作区全部使用镜像模式，不需要管理员权限或开发者模式。
+有些工作区（例如 Orca 的 Bot）会把 `.claude/skills` 和 `.agents/skills` 都做成指向同一个目录的软链接。Antigravity 不识别
+"skill 文件夹本身是软链接"的 skill，所以在这种共用目录里，所有 skill 都用镜像副本而不是软链接，并且只管理这一个目录一次。
+1.3.0 在这里开启的 skill 会显示为需要修复；再次开启、`resync` 或 `doctor --fix` 会把它们换成副本。你手工建的软链接和目录里自带的
+skill 文件夹不会被动。库里的 skill 更新后，面板刷新时会自动同步所有工作区和全局目录里的副本；你手动改过的副本不会被覆盖。不是本工具创建的目录，它绝不会覆盖或删除。
 
 ### 改 skill 文件会影响谁
 
 工作区之间**并不是完全隔离**的，取决于你改的是哪个目录：
 
-- **软链接目录**（Linux 上的 `.claude/skills`、`.codebuddy/skills`）：里面就是库本身。在这里改文件等于直接改库，
+- **软链接目录**（Linux 上的 `.claude/skills`、`.codebuddy/skills`；与镜像目录共用同一个物理目录时除外）：里面就是库本身。在这里改文件等于直接改库，
   **所有启用了它的工作区都会变**。智能体自己改 skill 文件时也一样。
 - **镜像目录**（`.agents/skills`、`.agent/skills`，以及 Windows 上的全部目录）：是独立副本。在这里改只影响这一处，
   不会改到库和其他工作区；这份副本从此不再随库更新，面板会提示。

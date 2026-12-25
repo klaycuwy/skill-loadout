@@ -3,7 +3,6 @@ import path from 'node:path';
 import { ALL_AGENT_IDS, EXIT_CODES, SKILL_FILENAME, SKILL_NAME_RE, TARGETS } from '../constants.mjs';
 import {
   canonicalPath,
-  dirsForAgents,
   isValidSkillName,
   ioError,
   makeError,
@@ -20,7 +19,7 @@ import { cloneEnabledMap, normalizeEnabledMap, readRecord, writeRecord } from '.
 import { registerWorkspace } from '../registry.mjs';
 import { buildAndInstallMirror } from '../mirror.mjs';
 import { mirrorModifiedError, settleModifiedMirror } from '../modified.mjs';
-import { agentsStillLinked, findTargetDirAlias, inspectLink, removeManagedEntry } from '../links.mjs';
+import { agentsStillLinked, dirsForAgentsIn, inspectLink, removeManagedEntry } from '../links.mjs';
 import { serializeLinkInfo } from '../global-sync.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
 import { chooseExitCode } from './list.mjs';
@@ -63,16 +62,9 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
     requestedAgents = [...ALL_AGENT_IDS];
   }
 
-  const desiredDirsFor = (agents) => {
-    const dirs = new Set(dirsForAgents(agents));
-    // If a requested folder is an alias of another target folder, the entry has to be created in
-    // the primary folder (the alias then shows it too); see findTargetDirAlias.
-    for (const dir of [...dirs]) {
-      const primaryDir = findTargetDirAlias(workspace, dir);
-      if (primaryDir !== null) dirs.add(primaryDir);
-    }
-    return dirs;
-  };
+  // If a requested folder is an alias of another target folder, the entry has to be created in the
+  // primary folder (the alias then shows it too); see findTargetDirAlias.
+  const desiredDirsFor = (agents) => dirsForAgentsIn(workspace, agents);
 
   const rec = readRecord(workspace);
   if (!rec.ok) {
@@ -197,6 +189,10 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
         continue;
       }
 
+      // The mode this folder really uses: a folder shared with a mirror folder holds mirrors
+      // (effectiveTargetMode), whatever the table says for the target.
+      const mode = info.mode;
+
       if (desiredDirs.has(target.dir)) {
         if (info.status === 'linked') {
           links[target.dir] = serializeLinkInfo(info, 'unchanged');
@@ -205,7 +201,7 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
 
         if (info.status === 'missing') {
           try {
-            if (target.mode === 'mirror') {
+            if (mode === 'mirror') {
               const created = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
               links[target.dir] = serializeLinkInfo(created, 'created');
             } else {
@@ -227,7 +223,7 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
               })
             );
             links[target.dir] = serializeLinkInfo(
-              { status: 'conflict', owned: false, mode: target.mode, path: info.path, detail: err.message },
+              { status: 'conflict', owned: false, mode, path: info.path, detail: err.message },
               'conflict'
             );
           }
@@ -235,7 +231,7 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
         }
 
         // Mirror re-sync / legacy symlink migration when owned & broken (never if userModified/conflict)
-        if (target.mode === 'mirror' && info.status === 'broken' && info.owned && !info.userModified) {
+        if (mode === 'mirror' && info.status === 'broken' && info.owned && !info.userModified) {
           try {
             const synced = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
             links[target.dir] = serializeLinkInfo(synced, 'created');
@@ -272,11 +268,11 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
         if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
           try {
             removeManagedEntry(info.path, {
-              isMirror: target.mode === 'mirror',
+              isMirror: mode === 'mirror',
               legacySymlink: Boolean(info.legacySymlink),
             });
             links[target.dir] = serializeLinkInfo(
-              { status: 'missing', owned: false, mode: target.mode, path: info.path },
+              { status: 'missing', owned: false, mode, path: info.path },
               'removed'
             );
           } catch (err) {
@@ -475,11 +471,11 @@ export function cmdDisable({ workspace, library, names, modified }) {
       if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
         try {
           removeManagedEntry(info.path, {
-            isMirror: target.mode === 'mirror',
+            isMirror: info.mode === 'mirror',
             legacySymlink: Boolean(info.legacySymlink),
           });
           links[target.dir] = serializeLinkInfo(
-            { status: 'missing', owned: false, mode: target.mode, path: info.path },
+            { status: 'missing', owned: false, mode: info.mode, path: info.path },
             'removed'
           );
         } catch (err) {

@@ -284,7 +284,10 @@ describe('orca-skill v1 -> v2 record migration and per-agent enable', () => {
     const en = runCliJson(['enable', 'shared-skill', '--agents', 'claude', '--workspace', workspace], { library, home });
     assert.equal(en.status, 0);
     assert.equal(en.json.results[0].links['.agents/skills'].action, 'shared');
-    assertManagedEntry(entry);
+    // `.agents/skills` is a mirror folder, so the folder both names holds a mirror, not a symlink
+    // (Antigravity does not see a symlinked skill; see shared-skill-dir.test.mjs).
+    assert.equal(fs.lstatSync(entry).isDirectory() && !fs.lstatSync(entry).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(entry, '.orca-skill-managed.json')), true);
 
     const doc = runCliJson(['doctor', '--workspace', workspace], { library, home });
     assert.equal(doc.status, 0);

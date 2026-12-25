@@ -7,15 +7,19 @@ import {
   TARGETS,
   globalTargetsFor,
 } from '../constants.mjs';
-import { canonicalPath, cmpAscii, dirsForAgents, ioError, makeError, pathsEqual } from '../fs-utils.mjs';
+import { canonicalPath, cmpAscii, ioError, makeError, pathsEqual } from '../fs-utils.mjs';
 import { getExpectedSkillDir, readLibraryMeta, readLibrarySkills } from '../library.mjs';
 import { readRecord } from '../record.mjs';
 import { getTargetByDir, readWorkspaceRegistry, registerWorkspace } from '../registry.mjs';
 import { buildAndInstallMirror } from '../mirror.mjs';
 import {
+  dirsForAgentsIn,
+  effectiveTargetMode,
+  entryPhysicalKey,
   inspectGlobalLink,
   inspectLink,
   inspectManagedTargetEntry,
+  isGlobalEntryWanted,
   removeManagedEntry,
 } from '../links.mjs';
 import { syncGlobalSkills } from '../global-sync.mjs';
@@ -44,7 +48,8 @@ function scanDoctorIssues(workspace, library, record) {
   // 1. Check every skill listed in record.enabled
   for (const name of enabledNames) {
     const inLibrary = libSkills.has(name);
-    const desiredDirs = new Set(dirsForAgents(enabledMap[name]));
+    // Including the primary folder of an aliased one: the entry of a shared folder lives there.
+    const desiredDirs = dirsForAgentsIn(workspace, enabledMap[name]);
 
     if (!inLibrary) {
       issues.push({
@@ -61,7 +66,9 @@ function scanDoctorIssues(workspace, library, record) {
       const info = inspectLink(workspace, library, target, name);
       // Aliased folders mirror their primary folder, which is checked on its own.
       if (info.alias) continue;
-      const modeFields = { mode: target.mode };
+      // What this folder really holds: mirrors in a folder shared with a mirror folder.
+      const mode = info.mode;
+      const modeFields = { mode };
       if (info.hardlinked !== undefined) modeFields.hardlinked = info.hardlinked;
 
       if (desiredDirs.has(target.dir)) {
@@ -87,7 +94,7 @@ function scanDoctorIssues(workspace, library, record) {
               ...modeFields,
               path: info.path,
               detail: info.detail,
-              message: `Broken ${target.mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
+              message: `Broken ${mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
               fixable: Boolean(info.owned && !info.userModified),
               inRecord: true,
             });
@@ -117,7 +124,7 @@ function scanDoctorIssues(workspace, library, record) {
               ...modeFields,
               path: info.path,
               detail: info.detail,
-              message: `Broken ${target.mode} for removed skill "${name}" at ${info.path}`,
+              message: `Broken ${mode} for removed skill "${name}" at ${info.path}`,
               fixable: false,
             });
           } else if (info.status === 'conflict') {
@@ -161,7 +168,7 @@ function scanDoctorIssues(workspace, library, record) {
             ...modeFields,
             path: info.path,
             detail: info.detail,
-            message: `Broken unneeded library ${target.mode} at ${info.path}`,
+            message: `Broken unneeded library ${mode} at ${info.path}`,
             fixable: true,
             inRecord: false,
           });
@@ -173,7 +180,7 @@ function scanDoctorIssues(workspace, library, record) {
             target: target.dir,
             ...modeFields,
             path: info.path,
-            message: `Library ${target.mode} at ${info.path} is not enabled for this target in ${RECORD_FILENAME}`,
+            message: `Library ${mode} at ${info.path} is not enabled for this target in ${RECORD_FILENAME}`,
             fixable: true,
             inRecord: false,
           });
@@ -198,8 +205,12 @@ function scanDoctorIssues(workspace, library, record) {
       if (enabledSet.has(d.name)) continue;
       const check = inspectManagedTargetEntry(workspace, library, target, d.name);
       if (!check.managed) continue;
+      // A symlink into the library in a folder that is a mirror folder only because it is shared
+      // may have been made by hand, and nothing records it: leave it alone.
+      if (check.sharedFolderSymlink) continue;
 
-      const modeFields = { mode: target.mode };
+      const mode = check.mode;
+      const modeFields = { mode };
       if (check.hardlinked !== undefined) modeFields.hardlinked = check.hardlinked;
 
       if (check.userModified) {
@@ -224,7 +235,7 @@ function scanDoctorIssues(workspace, library, record) {
           ...modeFields,
           path: check.path,
           detail: check.detail,
-          message: `Broken unrecorded library ${target.mode} at ${check.path}`,
+          message: `Broken unrecorded library ${mode} at ${check.path}`,
           fixable: true,
           inRecord: false,
         });
@@ -236,7 +247,7 @@ function scanDoctorIssues(workspace, library, record) {
           target: target.dir,
           ...modeFields,
           path: check.path,
-          message: `Library ${target.mode} at ${check.path} is not listed in ${RECORD_FILENAME}`,
+          message: `Library ${mode} at ${check.path} is not listed in ${RECORD_FILENAME}`,
           fixable: true,
           inRecord: false,
         });
@@ -257,9 +268,16 @@ function scanGlobalDoctorIssues(library, home, metaData) {
 
   // 1. Check desired global skills across the selected global dirs
   for (const name of desiredNames) {
+    // Global folders that are one physical folder hold one entry: report it once.
+    const seenEntries = new Set();
     for (const gTarget of globalTargetsFor(metaData, name)) {
       const info = inspectGlobalLink(home, library, gTarget, name);
-      const modeFields = { mode: gTarget.mode };
+      const modeFields = { mode: info.mode };
+      if (info.status !== 'linked') {
+        const entryKey = entryPhysicalKey(home, gTarget.relDir, name);
+        if (seenEntries.has(entryKey)) continue;
+        seenEntries.add(entryKey);
+      }
       if (info.hardlinked !== undefined) modeFields.hardlinked = info.hardlinked;
 
       if (info.status === 'linked') continue;
@@ -285,7 +303,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           ...modeFields,
           path: info.path,
           detail: info.detail,
-          message: `Broken global ${gTarget.mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
+          message: `Broken global ${info.mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
           fixable: Boolean(info.owned && !info.userModified),
         });
       } else if (info.status === 'conflict') {
@@ -320,7 +338,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
 
     for (const d of dirents) {
       if (d.name.startsWith('.')) continue;
-      if (desiredSet.has(d.name) && globalTargetsFor(metaData, d.name).includes(gTarget)) continue;
+      if (desiredSet.has(d.name) && isGlobalEntryWanted(home, gTarget, d.name, globalTargetsFor(metaData, d.name))) continue;
 
       const check = inspectManagedTargetEntry(
         home,
@@ -329,8 +347,10 @@ function scanGlobalDoctorIssues(library, home, metaData) {
         d.name
       );
       if (!check.managed) continue;
+      // See the project scan above: a symlink in a shared folder may be the user's own.
+      if (check.sharedFolderSymlink) continue;
 
-      const modeFields = { mode: gTarget.mode };
+      const modeFields = { mode: check.mode };
       if (check.hardlinked !== undefined) modeFields.hardlinked = check.hardlinked;
 
       if (check.userModified) {
@@ -357,7 +377,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           ...modeFields,
           path: check.path,
           detail: check.detail,
-          message: `Broken stale global library ${gTarget.mode} at ${check.path}`,
+          message: `Broken stale global library ${check.mode} at ${check.path}`,
           fixable: true,
         });
       } else {
@@ -369,7 +389,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           target: gTarget.key,
           ...modeFields,
           path: check.path,
-          message: `Global library ${gTarget.mode} at ${check.path} is not in any global category`,
+          message: `Global library ${check.mode} at ${check.path} is not in any global category`,
           fixable: true,
         });
       }
@@ -546,11 +566,13 @@ export function cmdDoctor({ workspace, library, home, fix, modified }) {
       if (!issue.fixable) continue;
       const target = getTargetByDir(issue.target);
       if (!target) continue;
+      // A folder shared with a mirror folder holds mirrors (effectiveTargetMode).
+      const targetMode = effectiveTargetMode(workspace, target.dir, target.mode);
 
       if (issue.type === 'missing_link') {
         const expectedTarget = canonicalPath(getExpectedSkillDir(library, issue.name));
         try {
-          if (target.mode === 'mirror') {
+          if (targetMode === 'mirror') {
             const created = buildAndInstallMirror(path.dirname(issue.path), issue.name, expectedTarget);
             fixed.push({
               action: 'created_link',
@@ -572,13 +594,13 @@ export function cmdDoctor({ workspace, library, home, fix, modified }) {
             });
           }
         } catch (err) {
-          runtimeErrors.push(ioError(`Failed to create ${target.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
+          runtimeErrors.push(ioError(`Failed to create ${targetMode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
         }
       } else if (issue.type === 'broken_link' && issue.inRecord) {
         // Re-sync mirror or migrate legacy symlink for an enabled skill
         const expectedTarget = canonicalPath(getExpectedSkillDir(library, issue.name));
         const info = inspectLink(workspace, library, target, issue.name);
-        if (target.mode === 'mirror' && info.owned && !info.userModified) {
+        if (targetMode === 'mirror' && info.owned && !info.userModified) {
           try {
             const synced = buildAndInstallMirror(path.dirname(issue.path), issue.name, expectedTarget);
             fixed.push({
@@ -603,11 +625,11 @@ export function cmdDoctor({ workspace, library, home, fix, modified }) {
               action: 'removed_link',
               name: issue.name,
               target: issue.target,
-              mode: target.mode,
+              mode: check.mode,
               path: issue.path,
             });
           } catch (err) {
-            runtimeErrors.push(ioError(`Failed to remove ${target.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
+            runtimeErrors.push(ioError(`Failed to remove ${check.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
           }
         }
       }

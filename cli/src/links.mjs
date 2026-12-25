@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { MIRROR_MARKER_FILENAME, SKILL_FILENAME, TARGETS } from './constants.mjs';
+import { ALL_GLOBAL_TARGETS, MIRROR_MARKER_FILENAME, SKILL_FILENAME, TARGETS } from './constants.mjs';
 import {
   canonicalPath,
   dirsForAgents,
@@ -685,6 +685,29 @@ export function findTargetDirAlias(baseDir, dir) {
   return primary.dir === dir ? null : primary.dir;
 }
 
+/**
+ * Identifies the entry `<baseDir>/<dir>/<name>` by the real folder it is in, so that folders which
+ * are one physical folder (see effectiveTargetMode) give the same key for the same entry. Commands
+ * that visit every target use it to deal with such an entry once.
+ */
+export function entryPhysicalKey(baseDir, dir, name) {
+  const real = realpathOrNull(path.join(baseDir, dir)) ?? canonicalPath(path.join(baseDir, dir));
+  return path.join(real, name);
+}
+
+/**
+ * Whether the entry `name` in global folder `gTarget` is one that the global targets `wanted` ask
+ * for: either `gTarget` is one of them, or one of them is the same physical folder (see
+ * effectiveTargetMode). Without the second half, a skill that is global for `~/.agents/skills` only
+ * was removed again through `~/.claude/skills` when that folder is a link to the same folder
+ * (the global form of v1.0.0 review A#3).
+ */
+export function isGlobalEntryWanted(homeDir, gTarget, name, wanted) {
+  if (wanted.includes(gTarget)) return true;
+  const key = entryPhysicalKey(homeDir, gTarget.relDir, name);
+  return wanted.some((t) => entryPhysicalKey(homeDir, t.relDir, name) === key);
+}
+
 export function realpathOrNull(p) {
   try {
     return canonicalPath(fs.realpathSync(p));
@@ -701,10 +724,65 @@ function isSymlinkPath(p) {
   }
 }
 
+/**
+ * Relative folders whose entries are mirrors by design (project and user-level tables agree on the
+ * mode of a folder). Worked out on first use; the tables are fixed at start-up.
+ */
+let mirrorDirsCache = null;
+function mirrorDirs() {
+  if (mirrorDirsCache === null) {
+    const dirs = new Set();
+    for (const t of TARGETS) if (t.mode === 'mirror') dirs.add(t.dir);
+    for (const t of ALL_GLOBAL_TARGETS) if (t.mode === 'mirror') dirs.add(t.relDir);
+    mirrorDirsCache = [...dirs];
+  }
+  return mirrorDirsCache;
+}
+
+/**
+ * The mode really used for the entries of folder `dir` under `baseDir` (the workspace, or the home
+ * folder for the global targets).
+ *
+ * Normally the target's own `mode`. But when the folder is the same physical folder as a mirror
+ * folder (Orca's bot folders: `.claude/skills` and `.agents/skills` are both symlinks to
+ * `<bot>/skills`), its entries are mirrors too. Antigravity reads that physical folder through the
+ * `.agents/skills` link and does not recognise a skill whose own folder is a symlink to the
+ * library, while a real skill folder behind a symlinked parent is fine. Without this the shared
+ * folder got symlinks (created for `.claude/skills`, the primary one) and Antigravity saw nothing.
+ *
+ * An entry that is already a symlink to the library then counts as an old (legacy) symlink that
+ * needs a mirror, which is the migration the mirror targets always had.
+ */
+export function effectiveTargetMode(baseDir, dir, ownMode) {
+  if (ownMode === 'mirror') return 'mirror';
+  const real = realpathOrNull(path.join(baseDir, dir));
+  if (real === null) return ownMode;
+  for (const other of mirrorDirs()) {
+    if (other === dir) continue;
+    const otherReal = realpathOrNull(path.join(baseDir, other));
+    if (otherReal !== null && pathsEqual(otherReal, real)) return 'mirror';
+  }
+  return ownMode;
+}
+
+/**
+ * The target folders an agent set uses in `baseDir`: `dirsForAgents`, plus the primary folder of
+ * each one that is an alias of another folder (the entry lives there, see findTargetDirAlias).
+ */
+export function dirsForAgentsIn(baseDir, agents) {
+  const dirs = new Set(dirsForAgents(agents));
+  for (const dir of [...dirs]) {
+    const primaryDir = findTargetDirAlias(baseDir, dir);
+    if (primaryDir !== null) dirs.add(primaryDir);
+  }
+  return dirs;
+}
+
 export function inspectLink(workspace, libraryRoot, targetOrDir, skillName) {
   const target = typeof targetOrDir === 'string' ? getTargetByDir(targetOrDir) : targetOrDir;
-  const mode = target ? target.mode : 'symlink';
   const dir = target ? target.dir : targetOrDir;
+  // A folder shared with a mirror folder holds mirrors (see effectiveTargetMode).
+  const mode = target ? effectiveTargetMode(workspace, dir, target.mode) : 'symlink';
   // An aliased folder reports what its primary folder holds, and is never owned, so no command
   // creates, migrates or removes anything through it (see findTargetDirAlias).
   const primaryDir = findTargetDirAlias(workspace, dir);
@@ -770,20 +848,26 @@ export function inspectManagedTargetEntry(workspace, libraryRoot, target, entryN
   if (findTargetDirAlias(workspace, target.dir) !== null) {
     return { managed: false, path: entryPath, alias: true };
   }
+  const mode = effectiveTargetMode(workspace, target.dir, target.mode);
   const symCheck = isSymlinkIntoLibrary(entryPath, libraryRoot);
   if (symCheck.isLibraryLink) {
     return {
       managed: true,
       isMirror: false,
-      legacySymlink: target.mode === 'mirror',
-      broken: symCheck.broken || target.mode === 'mirror',
+      legacySymlink: mode === 'mirror',
+      // A folder that is a mirror folder only because it is shared (see effectiveTargetMode): such
+      // a symlink may be one the user made by hand, so a scan of unrecorded entries (doctor, the
+      // clean-up of global folders) must not treat it as ours. Entries that are recorded are
+      // migrated through inspectLink, which does not need this flag.
+      sharedFolderSymlink: mode === 'mirror' && target.mode !== 'mirror',
+      broken: symCheck.broken || mode === 'mirror',
       userModified: false,
-      mode: target.mode,
+      mode,
       path: entryPath,
     };
   }
 
-  if (target.mode !== 'mirror') {
+  if (mode !== 'mirror') {
     return { managed: false };
   }
 
@@ -828,7 +912,8 @@ export function inspectManagedTargetEntry(workspace, libraryRoot, target, entryN
 }
 
 export function inspectGlobalLink(homeDir, libraryRoot, gTarget, skillName) {
-  if (gTarget.mode === 'mirror') {
+  // Folders that are one physical folder with a mirror folder hold mirrors (see effectiveTargetMode).
+  if (effectiveTargetMode(homeDir, gTarget.relDir, gTarget.mode) === 'mirror') {
     return inspectMirrorLink(homeDir, libraryRoot, gTarget.relDir, skillName);
   }
   return inspectSymlinkLink(homeDir, libraryRoot, gTarget.relDir, skillName);

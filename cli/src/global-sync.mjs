@@ -16,6 +16,7 @@ import {
   inspectGlobalLink,
   inspectLink,
   inspectManagedTargetEntry,
+  isGlobalEntryWanted,
   realpathOrNull,
   removeManagedEntry,
 } from './links.mjs';
@@ -57,11 +58,10 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
   for (const name of desiredNames) {
     const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, name));
     const gTargets = globalTargetsFor(metaData, name);
-    const inspectedGlobal = gTargets.map((gTarget) => ({
-      gTarget,
-      info: inspectGlobalLink(homeDir, libraryRoot, gTarget, name),
-    }));
-    for (const { gTarget, info } of inspectedGlobal) {
+    for (const gTarget of gTargets) {
+      // Inspected one by one: global folders that are one physical folder share their entries, so
+      // what an earlier target just created must not be created again for the next one.
+      const info = inspectGlobalLink(homeDir, libraryRoot, gTarget, name);
       const targetDirAbs = path.join(homeDir, gTarget.relDir);
 
       if (info.status === 'linked') {
@@ -70,7 +70,8 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
 
       if (info.status === 'missing') {
         try {
-          if (gTarget.mode === 'mirror') {
+          // `info.mode`: the folder holds mirrors when it is one folder with a mirror folder.
+          if (info.mode === 'mirror') {
             const created = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
             linked.push({
               name,
@@ -113,7 +114,7 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
 
       if (info.status === 'broken' && info.owned && !info.userModified) {
         try {
-          if (gTarget.mode === 'mirror') {
+          if (info.mode === 'mirror') {
             const synced = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
             linked.push({
               name,
@@ -134,7 +135,7 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
           }
         } catch (err) {
           errors.push(
-            ioError(`Failed to repair global ${gTarget.mode} for "${name}" at ${info.path}`, err, {
+            ioError(`Failed to repair global ${info.mode} for "${name}" at ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -169,7 +170,7 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
     for (const d of dirents) {
       if (d.name.startsWith('.')) continue;
       if (onlyName && onlyName !== d.name) continue;
-      if (desiredSet.has(d.name) && globalTargetsFor(metaData, d.name).includes(gTarget)) continue;
+      if (desiredSet.has(d.name) && isGlobalEntryWanted(homeDir, gTarget, d.name, globalTargetsFor(metaData, d.name))) continue;
 
       const check = inspectManagedTargetEntry(
         homeDir,
@@ -178,6 +179,9 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
         d.name
       );
       if (!check.managed) continue;
+      // A symlink into the library in a folder that is a mirror folder only because it is shared may
+      // be the user's own, and no global category records it any more: leave it alone.
+      if (check.sharedFolderSymlink) continue;
 
       if (check.userModified) {
         conflicts.push({
@@ -201,7 +205,7 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
         removed.push({
           name: d.name,
           dir: gTarget.key,
-          mode: gTarget.mode,
+          mode: check.mode,
           path: check.path,
         });
       } catch (err) {
@@ -294,7 +298,7 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
             if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
               try {
                 removeManagedEntry(info.path, {
-                  isMirror: target.mode === 'mirror',
+                  isMirror: info.mode === 'mirror',
                   legacySymlink: Boolean(info.legacySymlink),
                 });
                 removedAnyLink = true;

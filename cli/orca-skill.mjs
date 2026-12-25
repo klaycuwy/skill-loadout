@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
-export const CLI_VERSION = '1.3.0';
+export const CLI_VERSION = '1.3.1';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 2;
 export const SKILL_FILENAME = 'SKILL.md';
@@ -3027,6 +3027,29 @@ function findTargetDirAlias(baseDir, dir) {
   return primary.dir === dir ? null : primary.dir;
 }
 
+/**
+ * Identifies the entry `<baseDir>/<dir>/<name>` by the real folder it is in, so that folders which
+ * are one physical folder (see effectiveTargetMode) give the same key for the same entry. Commands
+ * that visit every target use it to deal with such an entry once.
+ */
+function entryPhysicalKey(baseDir, dir, name) {
+  const real = realpathOrNull(path.join(baseDir, dir)) ?? canonicalPath(path.join(baseDir, dir));
+  return path.join(real, name);
+}
+
+/**
+ * Whether the entry `name` in global folder `gTarget` is one that the global targets `wanted` ask
+ * for: either `gTarget` is one of them, or one of them is the same physical folder (see
+ * effectiveTargetMode). Without the second half, a skill that is global for `~/.agents/skills` only
+ * was removed again through `~/.claude/skills` when that folder is a link to the same folder
+ * (the global form of v1.0.0 review A#3).
+ */
+function isGlobalEntryWanted(homeDir, gTarget, name, wanted) {
+  if (wanted.includes(gTarget)) return true;
+  const key = entryPhysicalKey(homeDir, gTarget.relDir, name);
+  return wanted.some((t) => entryPhysicalKey(homeDir, t.relDir, name) === key);
+}
+
 function realpathOrNull(p) {
   try {
     return canonicalPath(fs.realpathSync(p));
@@ -3043,10 +3066,65 @@ function isSymlinkPath(p) {
   }
 }
 
+/**
+ * Relative folders whose entries are mirrors by design (project and user-level tables agree on the
+ * mode of a folder). Worked out on first use; the tables are fixed at start-up.
+ */
+let mirrorDirsCache = null;
+function mirrorDirs() {
+  if (mirrorDirsCache === null) {
+    const dirs = new Set();
+    for (const t of TARGETS) if (t.mode === 'mirror') dirs.add(t.dir);
+    for (const t of ALL_GLOBAL_TARGETS) if (t.mode === 'mirror') dirs.add(t.relDir);
+    mirrorDirsCache = [...dirs];
+  }
+  return mirrorDirsCache;
+}
+
+/**
+ * The mode really used for the entries of folder `dir` under `baseDir` (the workspace, or the home
+ * folder for the global targets).
+ *
+ * Normally the target's own `mode`. But when the folder is the same physical folder as a mirror
+ * folder (Orca's bot folders: `.claude/skills` and `.agents/skills` are both symlinks to
+ * `<bot>/skills`), its entries are mirrors too. Antigravity reads that physical folder through the
+ * `.agents/skills` link and does not recognise a skill whose own folder is a symlink to the
+ * library, while a real skill folder behind a symlinked parent is fine. Without this the shared
+ * folder got symlinks (created for `.claude/skills`, the primary one) and Antigravity saw nothing.
+ *
+ * An entry that is already a symlink to the library then counts as an old (legacy) symlink that
+ * needs a mirror, which is the migration the mirror targets always had.
+ */
+function effectiveTargetMode(baseDir, dir, ownMode) {
+  if (ownMode === 'mirror') return 'mirror';
+  const real = realpathOrNull(path.join(baseDir, dir));
+  if (real === null) return ownMode;
+  for (const other of mirrorDirs()) {
+    if (other === dir) continue;
+    const otherReal = realpathOrNull(path.join(baseDir, other));
+    if (otherReal !== null && pathsEqual(otherReal, real)) return 'mirror';
+  }
+  return ownMode;
+}
+
+/**
+ * The target folders an agent set uses in `baseDir`: `dirsForAgents`, plus the primary folder of
+ * each one that is an alias of another folder (the entry lives there, see findTargetDirAlias).
+ */
+function dirsForAgentsIn(baseDir, agents) {
+  const dirs = new Set(dirsForAgents(agents));
+  for (const dir of [...dirs]) {
+    const primaryDir = findTargetDirAlias(baseDir, dir);
+    if (primaryDir !== null) dirs.add(primaryDir);
+  }
+  return dirs;
+}
+
 function inspectLink(workspace, libraryRoot, targetOrDir, skillName) {
   const target = typeof targetOrDir === 'string' ? getTargetByDir(targetOrDir) : targetOrDir;
-  const mode = target ? target.mode : 'symlink';
   const dir = target ? target.dir : targetOrDir;
+  // A folder shared with a mirror folder holds mirrors (see effectiveTargetMode).
+  const mode = target ? effectiveTargetMode(workspace, dir, target.mode) : 'symlink';
   // An aliased folder reports what its primary folder holds, and is never owned, so no command
   // creates, migrates or removes anything through it (see findTargetDirAlias).
   const primaryDir = findTargetDirAlias(workspace, dir);
@@ -3112,20 +3190,26 @@ function inspectManagedTargetEntry(workspace, libraryRoot, target, entryName) {
   if (findTargetDirAlias(workspace, target.dir) !== null) {
     return { managed: false, path: entryPath, alias: true };
   }
+  const mode = effectiveTargetMode(workspace, target.dir, target.mode);
   const symCheck = isSymlinkIntoLibrary(entryPath, libraryRoot);
   if (symCheck.isLibraryLink) {
     return {
       managed: true,
       isMirror: false,
-      legacySymlink: target.mode === 'mirror',
-      broken: symCheck.broken || target.mode === 'mirror',
+      legacySymlink: mode === 'mirror',
+      // A folder that is a mirror folder only because it is shared (see effectiveTargetMode): such
+      // a symlink may be one the user made by hand, so a scan of unrecorded entries (doctor, the
+      // clean-up of global folders) must not treat it as ours. Entries that are recorded are
+      // migrated through inspectLink, which does not need this flag.
+      sharedFolderSymlink: mode === 'mirror' && target.mode !== 'mirror',
+      broken: symCheck.broken || mode === 'mirror',
       userModified: false,
-      mode: target.mode,
+      mode,
       path: entryPath,
     };
   }
 
-  if (target.mode !== 'mirror') {
+  if (mode !== 'mirror') {
     return { managed: false };
   }
 
@@ -3170,7 +3254,8 @@ function inspectManagedTargetEntry(workspace, libraryRoot, target, entryName) {
 }
 
 function inspectGlobalLink(homeDir, libraryRoot, gTarget, skillName) {
-  if (gTarget.mode === 'mirror') {
+  // Folders that are one physical folder with a mirror folder hold mirrors (see effectiveTargetMode).
+  if (effectiveTargetMode(homeDir, gTarget.relDir, gTarget.mode) === 'mirror') {
     return inspectMirrorLink(homeDir, libraryRoot, gTarget.relDir, skillName);
   }
   return inspectSymlinkLink(homeDir, libraryRoot, gTarget.relDir, skillName);
@@ -3245,11 +3330,10 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
   for (const name of desiredNames) {
     const expectedTarget = canonicalPath(getExpectedSkillDir(libraryRoot, name));
     const gTargets = globalTargetsFor(metaData, name);
-    const inspectedGlobal = gTargets.map((gTarget) => ({
-      gTarget,
-      info: inspectGlobalLink(homeDir, libraryRoot, gTarget, name),
-    }));
-    for (const { gTarget, info } of inspectedGlobal) {
+    for (const gTarget of gTargets) {
+      // Inspected one by one: global folders that are one physical folder share their entries, so
+      // what an earlier target just created must not be created again for the next one.
+      const info = inspectGlobalLink(homeDir, libraryRoot, gTarget, name);
       const targetDirAbs = path.join(homeDir, gTarget.relDir);
 
       if (info.status === 'linked') {
@@ -3258,7 +3342,8 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
 
       if (info.status === 'missing') {
         try {
-          if (gTarget.mode === 'mirror') {
+          // `info.mode`: the folder holds mirrors when it is one folder with a mirror folder.
+          if (info.mode === 'mirror') {
             const created = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
             linked.push({
               name,
@@ -3301,7 +3386,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
 
       if (info.status === 'broken' && info.owned && !info.userModified) {
         try {
-          if (gTarget.mode === 'mirror') {
+          if (info.mode === 'mirror') {
             const synced = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
             linked.push({
               name,
@@ -3322,7 +3407,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
           }
         } catch (err) {
           errors.push(
-            ioError(`Failed to repair global ${gTarget.mode} for "${name}" at ${info.path}`, err, {
+            ioError(`Failed to repair global ${info.mode} for "${name}" at ${info.path}`, err, {
               name,
               path: info.path,
             })
@@ -3357,7 +3442,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
     for (const d of dirents) {
       if (d.name.startsWith('.')) continue;
       if (onlyName && onlyName !== d.name) continue;
-      if (desiredSet.has(d.name) && globalTargetsFor(metaData, d.name).includes(gTarget)) continue;
+      if (desiredSet.has(d.name) && isGlobalEntryWanted(homeDir, gTarget, d.name, globalTargetsFor(metaData, d.name))) continue;
 
       const check = inspectManagedTargetEntry(
         homeDir,
@@ -3366,6 +3451,9 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
         d.name
       );
       if (!check.managed) continue;
+      // A symlink into the library in a folder that is a mirror folder only because it is shared may
+      // be the user's own, and no global category records it any more: leave it alone.
+      if (check.sharedFolderSymlink) continue;
 
       if (check.userModified) {
         conflicts.push({
@@ -3389,7 +3477,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
         removed.push({
           name: d.name,
           dir: gTarget.key,
-          mode: gTarget.mode,
+          mode: check.mode,
           path: check.path,
         });
       } catch (err) {
@@ -3482,7 +3570,7 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
             if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
               try {
                 removeManagedEntry(info.path, {
-                  isMirror: target.mode === 'mirror',
+                  isMirror: info.mode === 'mirror',
                   legacySymlink: Boolean(info.legacySymlink),
                 });
                 removedAnyLink = true;
@@ -4195,7 +4283,8 @@ function cmdList({ workspace, library, home }) {
   const skills = sortedNames.map((name) => {
     const meta = libSkills.get(name);
     const agents = enabledMap[name] ? [...enabledMap[name]] : [];
-    const enabledDirs = new Set(dirsForAgents(agents));
+    // Including the primary folder of an aliased one: a shared folder's entry is seen through it.
+    const enabledDirs = dirsForAgentsIn(workspace, agents);
     const links = {};
     for (const target of TARGETS) {
       const info = inspectLink(workspace, library, target, name);
@@ -4247,9 +4336,9 @@ function cmdList({ workspace, library, home }) {
       if (!otherRec.ok) continue;
       for (const [name, wsAgents] of Object.entries(otherRec.record.enabled)) {
         if (!libSkills.has(name) || staleMirrorSet.has(name)) continue;
-        for (const dir of dirsForAgents(wsAgents)) {
+        for (const dir of dirsForAgentsIn(ws, wsAgents)) {
           const target = getTargetByDir(dir);
-          if (!target || target.mode !== 'mirror') continue;
+          if (!target || effectiveTargetMode(ws, dir, target.mode) !== 'mirror') continue;
           const info = inspectLink(ws, library, target, name);
           if (isStaleMirrorInfo(info)) {
             staleMirrorSet.add(name);
@@ -4380,16 +4469,9 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
     requestedAgents = [...ALL_AGENT_IDS];
   }
 
-  const desiredDirsFor = (agents) => {
-    const dirs = new Set(dirsForAgents(agents));
-    // If a requested folder is an alias of another target folder, the entry has to be created in
-    // the primary folder (the alias then shows it too); see findTargetDirAlias.
-    for (const dir of [...dirs]) {
-      const primaryDir = findTargetDirAlias(workspace, dir);
-      if (primaryDir !== null) dirs.add(primaryDir);
-    }
-    return dirs;
-  };
+  // If a requested folder is an alias of another target folder, the entry has to be created in the
+  // primary folder (the alias then shows it too); see findTargetDirAlias.
+  const desiredDirsFor = (agents) => dirsForAgentsIn(workspace, agents);
 
   const rec = readRecord(workspace);
   if (!rec.ok) {
@@ -4514,6 +4596,10 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
         continue;
       }
 
+      // The mode this folder really uses: a folder shared with a mirror folder holds mirrors
+      // (effectiveTargetMode), whatever the table says for the target.
+      const mode = info.mode;
+
       if (desiredDirs.has(target.dir)) {
         if (info.status === 'linked') {
           links[target.dir] = serializeLinkInfo(info, 'unchanged');
@@ -4522,7 +4608,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
 
         if (info.status === 'missing') {
           try {
-            if (target.mode === 'mirror') {
+            if (mode === 'mirror') {
               const created = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
               links[target.dir] = serializeLinkInfo(created, 'created');
             } else {
@@ -4544,7 +4630,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
               })
             );
             links[target.dir] = serializeLinkInfo(
-              { status: 'conflict', owned: false, mode: target.mode, path: info.path, detail: err.message },
+              { status: 'conflict', owned: false, mode, path: info.path, detail: err.message },
               'conflict'
             );
           }
@@ -4552,7 +4638,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
         }
 
         // Mirror re-sync / legacy symlink migration when owned & broken (never if userModified/conflict)
-        if (target.mode === 'mirror' && info.status === 'broken' && info.owned && !info.userModified) {
+        if (mode === 'mirror' && info.status === 'broken' && info.owned && !info.userModified) {
           try {
             const synced = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
             links[target.dir] = serializeLinkInfo(synced, 'created');
@@ -4589,11 +4675,11 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
         if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
           try {
             removeManagedEntry(info.path, {
-              isMirror: target.mode === 'mirror',
+              isMirror: mode === 'mirror',
               legacySymlink: Boolean(info.legacySymlink),
             });
             links[target.dir] = serializeLinkInfo(
-              { status: 'missing', owned: false, mode: target.mode, path: info.path },
+              { status: 'missing', owned: false, mode, path: info.path },
               'removed'
             );
           } catch (err) {
@@ -4792,11 +4878,11 @@ function cmdDisable({ workspace, library, names, modified }) {
       if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
         try {
           removeManagedEntry(info.path, {
-            isMirror: target.mode === 'mirror',
+            isMirror: info.mode === 'mirror',
             legacySymlink: Boolean(info.legacySymlink),
           });
           links[target.dir] = serializeLinkInfo(
-            { status: 'missing', owned: false, mode: target.mode, path: info.path },
+            { status: 'missing', owned: false, mode: info.mode, path: info.path },
             'removed'
           );
         } catch (err) {
@@ -5854,7 +5940,8 @@ function scanDoctorIssues(workspace, library, record) {
   // 1. Check every skill listed in record.enabled
   for (const name of enabledNames) {
     const inLibrary = libSkills.has(name);
-    const desiredDirs = new Set(dirsForAgents(enabledMap[name]));
+    // Including the primary folder of an aliased one: the entry of a shared folder lives there.
+    const desiredDirs = dirsForAgentsIn(workspace, enabledMap[name]);
 
     if (!inLibrary) {
       issues.push({
@@ -5871,7 +5958,9 @@ function scanDoctorIssues(workspace, library, record) {
       const info = inspectLink(workspace, library, target, name);
       // Aliased folders mirror their primary folder, which is checked on its own.
       if (info.alias) continue;
-      const modeFields = { mode: target.mode };
+      // What this folder really holds: mirrors in a folder shared with a mirror folder.
+      const mode = info.mode;
+      const modeFields = { mode };
       if (info.hardlinked !== undefined) modeFields.hardlinked = info.hardlinked;
 
       if (desiredDirs.has(target.dir)) {
@@ -5897,7 +5986,7 @@ function scanDoctorIssues(workspace, library, record) {
               ...modeFields,
               path: info.path,
               detail: info.detail,
-              message: `Broken ${target.mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
+              message: `Broken ${mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
               fixable: Boolean(info.owned && !info.userModified),
               inRecord: true,
             });
@@ -5927,7 +6016,7 @@ function scanDoctorIssues(workspace, library, record) {
               ...modeFields,
               path: info.path,
               detail: info.detail,
-              message: `Broken ${target.mode} for removed skill "${name}" at ${info.path}`,
+              message: `Broken ${mode} for removed skill "${name}" at ${info.path}`,
               fixable: false,
             });
           } else if (info.status === 'conflict') {
@@ -5971,7 +6060,7 @@ function scanDoctorIssues(workspace, library, record) {
             ...modeFields,
             path: info.path,
             detail: info.detail,
-            message: `Broken unneeded library ${target.mode} at ${info.path}`,
+            message: `Broken unneeded library ${mode} at ${info.path}`,
             fixable: true,
             inRecord: false,
           });
@@ -5983,7 +6072,7 @@ function scanDoctorIssues(workspace, library, record) {
             target: target.dir,
             ...modeFields,
             path: info.path,
-            message: `Library ${target.mode} at ${info.path} is not enabled for this target in ${RECORD_FILENAME}`,
+            message: `Library ${mode} at ${info.path} is not enabled for this target in ${RECORD_FILENAME}`,
             fixable: true,
             inRecord: false,
           });
@@ -6008,8 +6097,12 @@ function scanDoctorIssues(workspace, library, record) {
       if (enabledSet.has(d.name)) continue;
       const check = inspectManagedTargetEntry(workspace, library, target, d.name);
       if (!check.managed) continue;
+      // A symlink into the library in a folder that is a mirror folder only because it is shared
+      // may have been made by hand, and nothing records it: leave it alone.
+      if (check.sharedFolderSymlink) continue;
 
-      const modeFields = { mode: target.mode };
+      const mode = check.mode;
+      const modeFields = { mode };
       if (check.hardlinked !== undefined) modeFields.hardlinked = check.hardlinked;
 
       if (check.userModified) {
@@ -6034,7 +6127,7 @@ function scanDoctorIssues(workspace, library, record) {
           ...modeFields,
           path: check.path,
           detail: check.detail,
-          message: `Broken unrecorded library ${target.mode} at ${check.path}`,
+          message: `Broken unrecorded library ${mode} at ${check.path}`,
           fixable: true,
           inRecord: false,
         });
@@ -6046,7 +6139,7 @@ function scanDoctorIssues(workspace, library, record) {
           target: target.dir,
           ...modeFields,
           path: check.path,
-          message: `Library ${target.mode} at ${check.path} is not listed in ${RECORD_FILENAME}`,
+          message: `Library ${mode} at ${check.path} is not listed in ${RECORD_FILENAME}`,
           fixable: true,
           inRecord: false,
         });
@@ -6067,9 +6160,16 @@ function scanGlobalDoctorIssues(library, home, metaData) {
 
   // 1. Check desired global skills across the selected global dirs
   for (const name of desiredNames) {
+    // Global folders that are one physical folder hold one entry: report it once.
+    const seenEntries = new Set();
     for (const gTarget of globalTargetsFor(metaData, name)) {
       const info = inspectGlobalLink(home, library, gTarget, name);
-      const modeFields = { mode: gTarget.mode };
+      const modeFields = { mode: info.mode };
+      if (info.status !== 'linked') {
+        const entryKey = entryPhysicalKey(home, gTarget.relDir, name);
+        if (seenEntries.has(entryKey)) continue;
+        seenEntries.add(entryKey);
+      }
       if (info.hardlinked !== undefined) modeFields.hardlinked = info.hardlinked;
 
       if (info.status === 'linked') continue;
@@ -6095,7 +6195,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           ...modeFields,
           path: info.path,
           detail: info.detail,
-          message: `Broken global ${gTarget.mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
+          message: `Broken global ${info.mode} for "${name}" at ${info.path} (${info.detail || 'broken'})`,
           fixable: Boolean(info.owned && !info.userModified),
         });
       } else if (info.status === 'conflict') {
@@ -6130,7 +6230,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
 
     for (const d of dirents) {
       if (d.name.startsWith('.')) continue;
-      if (desiredSet.has(d.name) && globalTargetsFor(metaData, d.name).includes(gTarget)) continue;
+      if (desiredSet.has(d.name) && isGlobalEntryWanted(home, gTarget, d.name, globalTargetsFor(metaData, d.name))) continue;
 
       const check = inspectManagedTargetEntry(
         home,
@@ -6139,8 +6239,10 @@ function scanGlobalDoctorIssues(library, home, metaData) {
         d.name
       );
       if (!check.managed) continue;
+      // See the project scan above: a symlink in a shared folder may be the user's own.
+      if (check.sharedFolderSymlink) continue;
 
-      const modeFields = { mode: gTarget.mode };
+      const modeFields = { mode: check.mode };
       if (check.hardlinked !== undefined) modeFields.hardlinked = check.hardlinked;
 
       if (check.userModified) {
@@ -6167,7 +6269,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           ...modeFields,
           path: check.path,
           detail: check.detail,
-          message: `Broken stale global library ${gTarget.mode} at ${check.path}`,
+          message: `Broken stale global library ${check.mode} at ${check.path}`,
           fixable: true,
         });
       } else {
@@ -6179,7 +6281,7 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           target: gTarget.key,
           ...modeFields,
           path: check.path,
-          message: `Global library ${gTarget.mode} at ${check.path} is not in any global category`,
+          message: `Global library ${check.mode} at ${check.path} is not in any global category`,
           fixable: true,
         });
       }
@@ -6356,11 +6458,13 @@ function cmdDoctor({ workspace, library, home, fix, modified }) {
       if (!issue.fixable) continue;
       const target = getTargetByDir(issue.target);
       if (!target) continue;
+      // A folder shared with a mirror folder holds mirrors (effectiveTargetMode).
+      const targetMode = effectiveTargetMode(workspace, target.dir, target.mode);
 
       if (issue.type === 'missing_link') {
         const expectedTarget = canonicalPath(getExpectedSkillDir(library, issue.name));
         try {
-          if (target.mode === 'mirror') {
+          if (targetMode === 'mirror') {
             const created = buildAndInstallMirror(path.dirname(issue.path), issue.name, expectedTarget);
             fixed.push({
               action: 'created_link',
@@ -6382,13 +6486,13 @@ function cmdDoctor({ workspace, library, home, fix, modified }) {
             });
           }
         } catch (err) {
-          runtimeErrors.push(ioError(`Failed to create ${target.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
+          runtimeErrors.push(ioError(`Failed to create ${targetMode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
         }
       } else if (issue.type === 'broken_link' && issue.inRecord) {
         // Re-sync mirror or migrate legacy symlink for an enabled skill
         const expectedTarget = canonicalPath(getExpectedSkillDir(library, issue.name));
         const info = inspectLink(workspace, library, target, issue.name);
-        if (target.mode === 'mirror' && info.owned && !info.userModified) {
+        if (targetMode === 'mirror' && info.owned && !info.userModified) {
           try {
             const synced = buildAndInstallMirror(path.dirname(issue.path), issue.name, expectedTarget);
             fixed.push({
@@ -6413,11 +6517,11 @@ function cmdDoctor({ workspace, library, home, fix, modified }) {
               action: 'removed_link',
               name: issue.name,
               target: issue.target,
-              mode: target.mode,
+              mode: check.mode,
               path: issue.path,
             });
           } catch (err) {
-            runtimeErrors.push(ioError(`Failed to remove ${target.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
+            runtimeErrors.push(ioError(`Failed to remove ${check.mode} ${issue.path}`, err, { name: issue.name, path: issue.path }));
           }
         }
       }
@@ -7231,7 +7335,7 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
       if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
         try {
           removeManagedEntry(info.path, {
-            isMirror: target.mode === 'mirror',
+            isMirror: info.mode === 'mirror',
             legacySymlink: Boolean(info.legacySymlink),
           });
         } catch (err) {
@@ -7307,10 +7411,10 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
       if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
         try {
           removeManagedEntry(info.path, {
-            isMirror: gTarget.mode === 'mirror',
+            isMirror: info.mode === 'mirror',
             legacySymlink: Boolean(info.legacySymlink),
           });
-          globalRemoved.push({ name, dir: gTarget.key, mode: gTarget.mode, path: info.path });
+          globalRemoved.push({ name, dir: gTarget.key, mode: info.mode, path: info.path });
         } catch (err) {
           globalBlockingErrors.push(
             ioError(`Failed to remove global managed entry ${info.path}`, err, {
@@ -7973,10 +8077,13 @@ function resyncSkillMirrors(
     const agents = rec.record.enabled[name];
     if (!Array.isArray(agents) || agents.length === 0) continue;
 
-    for (const dir of dirsForAgents(agents)) {
+    // Through the primary folder of an aliased one, which is where the entry lives.
+    for (const dir of dirsForAgentsIn(ws, agents)) {
       const target = getTargetByDir(dir);
       if (!target) continue;
-      if (onlyStale && target.mode !== 'mirror') continue;
+      // A folder shared with a mirror folder holds mirrors (effectiveTargetMode).
+      const wsMode = effectiveTargetMode(ws, dir, target.mode);
+      if (onlyStale && wsMode !== 'mirror') continue;
 
       const info = inspectLink(ws, library, target, name);
       if (info.alias || info.status === 'linked') continue;
@@ -8005,7 +8112,7 @@ function resyncSkillMirrors(
         continue;
       }
 
-      if (target.mode === 'mirror') {
+      if (wsMode === 'mirror') {
         if (info.status === 'missing' || (info.status === 'broken' && info.owned && !info.userModified)) {
           plan.push({
             scope: 'workspace',
@@ -8051,11 +8158,16 @@ function resyncSkillMirrors(
     }
   }
 
+  // Global folders that are one physical folder hold one entry: deal with it once.
+  const globalSeen = new Set();
   for (const gTarget of globalTargetsFor(resolvedMeta, name)) {
-    if (onlyStale && gTarget.mode !== 'mirror') continue;
+    if (onlyStale && effectiveTargetMode(home, gTarget.relDir, gTarget.mode) !== 'mirror') continue;
 
     const info = inspectGlobalLink(home, library, gTarget, name);
     if (info.status === 'linked') continue;
+    const globalKey = entryPhysicalKey(home, gTarget.relDir, name);
+    if (globalSeen.has(globalKey)) continue;
+    globalSeen.add(globalKey);
 
     if (onlyStale) {
       if (isStaleMirrorInfo(info)) {
@@ -8084,7 +8196,7 @@ function resyncSkillMirrors(
       plan.push({
         scope: 'global',
         gTarget,
-        mode: gTarget.mode,
+        mode: info.mode,
         targetDirAbs: path.join(home, gTarget.relDir),
         path: info.path,
         wasMissing: info.status === 'missing',
@@ -8178,9 +8290,9 @@ function findStaleMirrorSkills({
     if (!rec.ok) continue;
     for (const [name, agents] of Object.entries(rec.record.enabled)) {
       if (!libSkills.has(name) || stale.has(name)) continue;
-      for (const dir of dirsForAgents(agents)) {
+      for (const dir of dirsForAgentsIn(ws, agents)) {
         const target = getTargetByDir(dir);
-        if (!target || target.mode !== 'mirror') continue;
+        if (!target || effectiveTargetMode(ws, dir, target.mode) !== 'mirror') continue;
         const info = inspectLink(ws, library, target, name);
         if (isStaleMirrorInfo(info)) {
           stale.add(name);
@@ -8193,7 +8305,7 @@ function findStaleMirrorSkills({
   for (const name of libSkills.keys()) {
     if (stale.has(name)) continue;
     for (const gTarget of globalTargetsFor(metaData, name)) {
-      if (gTarget.mode !== 'mirror') continue;
+      if (effectiveTargetMode(home, gTarget.relDir, gTarget.mode) !== 'mirror') continue;
       const gInfo = inspectGlobalLink(home, library, gTarget, name);
       if (isStaleMirrorInfo(gInfo)) {
         stale.add(name);

@@ -6,7 +6,7 @@ import {
   globalTargetsFor,
   installedAgents,
 } from '../constants.mjs';
-import { cmpAscii, dirsForAgents, pathsEqual } from '../fs-utils.mjs';
+import { cmpAscii, pathsEqual } from '../fs-utils.mjs';
 import {
   countRegularFiles,
   countTrashEntries,
@@ -19,7 +19,7 @@ import {
 import { acquireLibraryLock, releaseLibraryLock } from '../lock.mjs';
 import { readRecord } from '../record.mjs';
 import { getTargetByDir, readWorkspaceRegistry, registerWorkspace } from '../registry.mjs';
-import { inspectGlobalLink, inspectLink, isStaleMirrorInfo } from '../links.mjs';
+import { dirsForAgentsIn, effectiveTargetMode, inspectGlobalLink, inspectLink, isStaleMirrorInfo } from '../links.mjs';
 import { serializeLinkInfo } from '../global-sync.mjs';
 
 export function cmdList({ workspace, library, home }) {
@@ -89,7 +89,8 @@ export function cmdList({ workspace, library, home }) {
   const skills = sortedNames.map((name) => {
     const meta = libSkills.get(name);
     const agents = enabledMap[name] ? [...enabledMap[name]] : [];
-    const enabledDirs = new Set(dirsForAgents(agents));
+    // Including the primary folder of an aliased one: a shared folder's entry is seen through it.
+    const enabledDirs = dirsForAgentsIn(workspace, agents);
     const links = {};
     for (const target of TARGETS) {
       const info = inspectLink(workspace, library, target, name);
@@ -141,9 +142,9 @@ export function cmdList({ workspace, library, home }) {
       if (!otherRec.ok) continue;
       for (const [name, wsAgents] of Object.entries(otherRec.record.enabled)) {
         if (!libSkills.has(name) || staleMirrorSet.has(name)) continue;
-        for (const dir of dirsForAgents(wsAgents)) {
+        for (const dir of dirsForAgentsIn(ws, wsAgents)) {
           const target = getTargetByDir(dir);
-          if (!target || target.mode !== 'mirror') continue;
+          if (!target || effectiveTargetMode(ws, dir, target.mode) !== 'mirror') continue;
           const info = inspectLink(ws, library, target, name);
           if (isStaleMirrorInfo(info)) {
             staleMirrorSet.add(name);

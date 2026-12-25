@@ -2,7 +2,7 @@
 
 Skill Loadout 分两部分：
 
-- **CLI `orca-skill`**（v1.3.0，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux 工作区需要在工作区所在的机器上安装，远程服务器和 Linux 本机都一样，macOS 尚未测试；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
+- **CLI `orca-skill`**（v1.3.1，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux 工作区需要在工作区所在的机器上安装，远程服务器和 Linux 本机都一样，macOS 尚未测试；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
 - **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区和 Linux 本机工作区通过本地 `orca` 命令开一个临时终端，执行工作区所在机器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行插件自带的 `orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用镜像模式，即独立副本，无需管理员权限或开发者模式）。
 
 按下面顺序做一遍即可。示例中的 `/服务器上的/工作区/路径`、`user@your-server` 和 `alice` 都是占位符。CLI 示例使用安装脚本的默认完整路径 `~/.orca-skill-library/bin/orca-skill`（脚本不会自动把它加入 `PATH`）；如果想直接输入 `orca-skill`，请自行把 `~/.orca-skill-library/bin` 加入 `PATH`（Windows 本机把 `%USERPROFILE%\.orca-skill-library\bin` 加入 `PATH`），或继续使用下面的完整路径。
@@ -37,7 +37,7 @@ Skill Loadout 分两部分：
    ```
    Library:   /home/你的用户名/.orca-skill-library
    Installed: /home/你的用户名/.orca-skill-library/bin/orca-skill
-   Smoke check: ok (1.3.0)
+   Smoke check: ok (1.3.1)
    ```
 
    脚本会创建 `~/.orca-skill-library/bin` 和 `~/.orca-skill-library/skills`，把 CLI 复制到 `~/.orca-skill-library/bin/orca-skill`（权限 0755），并检查 Node.js 版本（需要 Node.js 20+）。重复运行是安全的。脚本不会修改 `PATH`；下面所有 CLI 示例都使用完整路径。
@@ -219,7 +219,7 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
    ~/.orca-skill-library/bin/orca-skill --workspace "/服务器上的/工作区/路径" disable my-skill
    ```
 
-   链接方式：工作区的 `.claude/skills/`（Claude Code）和 `.codebuddy/skills/`（CodeBuddy）使用指向库的**软链接**；`.agents/skills/`（Codex、Antigravity；Windows 本机工作区所有目录都用镜像）和 `.agent/skills/`（仅 Antigravity）使用**镜像**（真实目录里的独立副本 + `.orca-skill-managed.json` 标记），因为 Antigravity 不跟随软链接。如果两个目标目录其实是同一个物理目录（例如 `.agents/skills` 是指向 `.claude/skills` 的软链接），只通过非软链接的主目录管理，另一个目录在结果中标记为 `shared`。
+   链接方式：工作区的 `.claude/skills/`（Claude Code）和 `.codebuddy/skills/`（CodeBuddy）使用指向库的**软链接**；`.agents/skills/`（Codex、Antigravity；Windows 本机工作区所有目录都用镜像）和 `.agent/skills/`（仅 Antigravity）使用**镜像**（真实目录里的独立副本 + `.orca-skill-managed.json` 标记），因为 Antigravity 不跟随软链接。如果两个目标目录其实是同一个物理目录（例如 `.agents/skills` 是指向 `.claude/skills` 的软链接，或者 Orca Bot 里 `.claude/skills` 和 `.agents/skills` 都是指向同一个 `skills` 目录的软链接），只通过主目录（真实目录；都是软链接时取排在前面的）管理，另一个目录在结果中标记为 `shared`；并且只要这个物理目录里有任何一个目标是镜像目录（`.agents/skills`、`.agent/skills`），其中的 skill 一律用镜像副本而不是软链接（工作区和用户级全局目录都一样），否则 Antigravity 识别不到。v1.3.0 在这类目录里留下的、已记录在 `.orca-skills.json`（或全局分类）中的软链接，`list`/`doctor` 会提示为需要修复（`legacy symlink, needs mirror`），再次开启、`resync`、`doctor --fix` 会把它们换成副本；不在记录里的条目（你手工建的软链接、目录里自带的 skill 文件夹）一律不动，只有你对同名 skill 主动执行开启时才会接管。
    **改 skill 文件会影响谁**：
 
    | 在哪里改 | 影响 |
