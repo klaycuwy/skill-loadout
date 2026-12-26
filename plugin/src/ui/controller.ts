@@ -51,6 +51,7 @@ import {
   defaultInstallSelection,
   getInstallOverwrites,
   getSkillActiveAgents,
+  getVisibleSkills,
   getOrderedTagCounts,
   hasSearchableQuery,
   activeCardAgents,
@@ -946,6 +947,11 @@ export class PanelController {
     } else if (response.result) {
       await this.fetchList()
       if (this.signal.aborted || this.disposed) return
+      const notices = { ...this.state.skillNotices }
+      for (const error of response.result.errors ?? []) {
+        if (error.name && error.code !== 'LINK_CONFLICT') notices[error.name] = error.message
+      }
+      this.patchState({ skillNotices: notices })
       if (response.error && response.error.code !== 'LINK_CONFLICT') {
         this.patchState({ error: response.error })
       }
@@ -1037,7 +1043,7 @@ export class PanelController {
     if (this.signal.aborted || this.disposed) return
     this.patchState({
       pendingAction: null,
-      ...(!response.ok && response.error ? { error: response.error } : {})
+      ...(!response.ok && response.error ? { error: { ...response.error, skill: name } } : {})
     })
     this.drainQueuedRefresh()
   }
@@ -1308,9 +1314,9 @@ export class PanelController {
       await this.fetchList()
       if (this.signal.aborted || this.disposed) return
       // fetchList clears `error`, so set it afterwards.
-      if (response.error) this.patchState({ error: response.error })
+      if (response.error) this.patchState({ error: { ...response.error, skill: name } })
     } else if (response.error) {
-      this.patchState({ error: response.error })
+      this.patchState({ error: { ...response.error, skill: name } })
     }
 
     this.patchState({ pendingAction: null })
@@ -1357,9 +1363,9 @@ export class PanelController {
       // the stale card disappears, then say why. fetchList clears `error`, so set it afterwards.
       await this.fetchList()
       if (this.signal.aborted || this.disposed) return
-      this.patchState({ error: response.error })
+      this.patchState({ error: { ...response.error, skill: name } })
     } else if (response.error) {
-      this.patchState({ error: response.error })
+      this.patchState({ error: { ...response.error, skill: name } })
     }
 
     this.patchState({ pendingAction: null })
@@ -1419,7 +1425,7 @@ export class PanelController {
       // Report what is left only after reloading, because fetchList clears `error`. Conflicts of
       // other skills are not this delete's problem; their cards already show them.
       if (!response.ok && response.error && !(deleted && onlyLinkConflicts(response))) {
-        this.patchState({ error: response.error })
+        this.patchState({ error: { ...response.error, skill: name } })
       }
     } else if (!modified && response.result?.modified?.length) {
       // A copy was edited after the preview: ask now instead of only reporting "blocked".
@@ -1427,7 +1433,7 @@ export class PanelController {
     } else {
       this.patchState({
         pendingDelete: null,
-        ...(response.error ? { error: response.error } : {})
+        ...(response.error ? { error: { ...response.error, skill: name } } : {})
       })
     }
 
@@ -1457,7 +1463,8 @@ export class PanelController {
           return { name: r.name, revision: r.revision, ...(typeof main === 'number' ? { main } : {}), undo }
         })
     if (!choices.length) return
-    this.patchState({ pendingAction: { kind: 'local' }, error: null, installNotice: null })
+    const skill = action === 'clear-global' ? name : undefined
+    this.patchState({ pendingAction: { kind: 'local', skill }, error: null, installNotice: null })
     const imported: string[] = []
     let error = null
     // Keep each quoted command below the remote terminal line limit.
@@ -1473,7 +1480,7 @@ export class PanelController {
       if (this.signal.aborted || this.disposed || await this.recoverFromWorkspaceChange(response)) return
       for (const r of response.result?.results ?? []) if (r.ok) imported.push(r.name)
       if (response.error) {
-        error = response.error
+        error = skill ? { ...response.error, skill } : response.error
         if (!response.result) break
       }
     }
@@ -1481,15 +1488,37 @@ export class PanelController {
     if (this.signal.aborted || this.disposed) return
     const count = imported.length
     this.installNoticeSkills = imported
+    const view: Partial<PanelState> = {}
+    let installNotice = null
+    if (action === 'import-local' && count) {
+      const { list } = this.state
+      const all = { ...this.state, selectedTag: null, filterText: '' }
+      const visible = new Set(getVisibleSkills(all).map((skill) => skill.name))
+      const importedSkills = list?.skills.filter((skill) => imported.includes(skill.name)) ?? []
+      const hidden = importedSkills.filter((skill) => !visible.has(skill.name))
+      const sharedCategory = hidden[0]?.tags?.find((tag) =>
+        isCategoryGlobal(list, tag) && importedSkills.every((skill) => skill.tags?.includes(tag)))
+
+      view.selectedTag = sharedCategory ?? null
+      view.filterText = ''
+      view.collapsedSections = { ...this.state.collapsedSections, global: false, enabled: false }
+      if (sharedCategory) view.categoryCollapsedSections = { ...ALL_EXPANDED_SECTIONS }
+
+      installNotice = L(
+        `已导入 ${count} 个 skill，原位置已由插件管理`,
+        `Imported ${count} skill${count === 1 ? '' : 's'}. Skill Loadout now manages the original locations.`
+      )
+      if (!sharedCategory && hidden.length) {
+        const locations = hidden.map((skill) =>
+          `${skill.name} → ${skill.tags?.find((tag) => isCategoryGlobal(list, tag)) ?? L('搜索', 'Search')}`).join(' · ')
+        installNotice += L(`。在分类中查看：${locations}`, ` Find them under: ${locations}`)
+      }
+    }
     this.patchState({
+      ...view,
       pendingAction: null, error: error ?? this.state.error,
       localOpen: this.state.localOpen && (!!error || (action === 'ignore-local' && !!name)),
-      ...(action === 'import-local' && count ? {
-        selectedTag: null,
-        collapsedSections: { ...this.state.collapsedSections, global: false, enabled: false }
-      } : {}),
-      installNotice: action === 'import-local' && count ?
-        L(`已导入 ${count} 个 skill，原位置已由插件管理`, `Imported ${count} skill${count === 1 ? '' : 's'}. Skill Loadout now manages the original locations.`) : null
+      installNotice
     })
     this.drainQueuedRefresh()
   }

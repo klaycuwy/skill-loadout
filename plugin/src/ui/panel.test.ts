@@ -419,7 +419,9 @@ test('skills are grouped global, enabled, not enabled; a toggled row moves to it
           makeSkillFixture('/srv/w', LIB, 'alpha', { agents: server.alpha, tags: ['t'] }),
           makeSkillFixture('/srv/w', LIB, 'beta', { agents: server.beta, tags: ['t'] }),
           makeSkillFixture('/srv/w', LIB, 'gamma', { agents: server.gamma }),
-          makeSkillFixture('/srv/w', LIB, 'delta', { global: true })
+          makeSkillFixture('/srv/w', LIB, 'delta', {
+            globalTargets: [{ id: 'codex', agents: ['Codex'], explicit: true }]
+          })
         ])
       }),
       'skills.setAgents': (input) => {
@@ -459,6 +461,121 @@ test('skills are grouped global, enabled, not enabled; a toggled row moves to it
   controller.selectCategory('t')
   assert.deepEqual(sections(), { global: [], enabled: ['alpha'], disabled: ['beta'] })
   controller.dispose()
+})
+
+test('All omits healthy category globals across categories but keeps individually global and workspace skills', () => {
+  const skills = [
+    makeSkillFixture('/srv/w', LIB, 'helper-one', { tags: ['Common'], global: true }),
+    makeSkillFixture('/srv/w', LIB, 'helper-two', { tags: ['Tools'], global: true }),
+    makeSkillFixture('/srv/w', LIB, 'helper-private', {
+      tags: ['Common'], globalTargets: [{ id: 'codex', agents: ['Codex'], explicit: true }]
+    }),
+    makeSkillFixture('/srv/w', LIB, 'workspace-on', { agents: ['claude'] }),
+    makeSkillFixture('/srv/w', LIB, 'workspace-off')
+  ]
+  const list = makeListResultFixture('/srv/w', LIB, skills, { globalCategories: ['Common', 'Tools'] })
+  const state = { ...createInitialState(), list, collapsedSections: { global: false, enabled: false, disabled: false } }
+  assert.deepEqual(getSkillSections({ ...state, filterText: '  ' }), {
+    global: [skills[2]], enabled: [skills[3]], disabled: [skills[4]]
+  })
+  assert.deepEqual(getVisibleSkills({ ...state, selectedTag: 'Common' }), [skills[0], skills[2]])
+  assert.deepEqual(getVisibleSkills({ ...state, filterText: 'helper' }), skills.slice(0, 3))
+  assert.deepEqual(getVisibleSkills({ ...state, selectedTag: 'Tools', filterText: 'two' }), [skills[1]])
+
+  const html = renderPanelHtml(state, TEST_ASSETS)
+  assert.match(html, /data-section="global"[^>]*>[\s\S]*?<span class="section-count">1<\/span>/)
+  assert.match(html, /data-skill="helper-private"/)
+  assert.doesNotMatch(html, /data-skill="helper-(?:one|two)"/)
+  assert.match(html, /class="cat-all-count">5<\/span>/)
+  assert.match(html, />Common<\/span><span class="cat-chip-count">2<\/span>/)
+  assert.match(html, />Tools<\/span><span class="cat-chip-count">1<\/span>/)
+})
+
+test('All keeps global category chips when every skill card is hidden', () => {
+  const list = makeListResultFixture('/srv/w', LIB, [
+    makeSkillFixture('/srv/w', LIB, 'helper', { tags: ['Tools'], global: true })
+  ], { globalCategories: ['Tools'] })
+  const state = { ...createInitialState(), list }
+  assert.deepEqual(getVisibleSkills(state), [])
+  const html = renderPanelHtml(state, TEST_ASSETS)
+  assert.doesNotMatch(html, /data-action="toggle-section"|class="empty-state"|class="filter-empty"/)
+  assert.match(html, /class="cat-all-count">1<\/span>/)
+  assert.match(html, /data-action="toggle-global" data-tag="Tools"[^>]*aria-pressed="true"/)
+})
+
+test('All keeps global cards with link problems, errors and decisions', () => {
+  const globalSkill = (name: string, links = {}, globalLinks = {}, agents: AgentId[] = []) =>
+    makeSkillFixture('/srv/w', LIB, name, {
+      global: true, tags: ['Tools'], agents,
+      links: makeProjectLinks('/srv/w', name, agents, links),
+      globalLinks: makeGlobalLinks(name, true, globalLinks)
+    })
+  const skills = [
+    globalSkill('global-conflict', {}, { '~/.claude/skills': { status: 'conflict' } }),
+    globalSkill('global-missing', {}, { '~/.claude/skills': { status: 'missing' } }),
+    globalSkill('global-broken', {}, { '~/.claude/skills': { status: 'broken' } }),
+    globalSkill('global-edited', {}, { '~/.agents/skills': { status: 'conflict', userModified: true } }),
+    globalSkill('workspace-edited', { '.agents/skills': { status: 'conflict', userModified: true } }),
+    globalSkill('workspace-conflict', { '.claude/skills': { status: 'conflict' } }),
+    globalSkill('workspace-broken', { '.claude/skills': { status: 'broken' } }),
+    globalSkill('workspace-missing', { '.claude/skills': { status: 'missing' } }, {}, ['claude']),
+    globalSkill('failed'),
+    globalSkill('await-choice'),
+    globalSkill('in-flight'),
+    globalSkill('healthy')
+  ]
+  const state = {
+    ...createInitialState(),
+    list: makeListResultFixture('/srv/w', LIB, skills, { globalCategories: ['Tools'] }),
+    collapsedSections: { global: false, enabled: false, disabled: false },
+    skillNotices: { failed: 'Operation failed on this skill' },
+    pendingModified: { scope: 'global' as const, name: 'await-choice' },
+    pendingAction: { kind: 'deletePreview' as const, skill: 'in-flight' }
+  }
+  assert.deepEqual(getSkillSections(state), { global: skills.slice(0, -1), enabled: [], disabled: [] })
+  const html = renderPanelHtml(state, TEST_ASSETS)
+  for (const skill of skills.slice(0, 8)) {
+    const card = html.split(`data-skill="${skill.name}">`)[1]?.split('</article>')[0] ?? ''
+    assert.match(card, /class="status-line/, skill.name)
+  }
+  assert.match(html, /Operation failed on this skill/)
+  assert.match(html, /data-role="modified-choice"/)
+  assert.doesNotMatch(html, /data-skill="healthy"/)
+})
+
+test('a global skill with a failed card operation stays in All alongside its error', async () => {
+  const skill = makeSkillFixture('/srv/w', LIB, 'helper', { tags: ['Tools'], global: true })
+  const list = makeListResultFixture('/srv/w', LIB, [skill], { globalCategories: ['Tools'] })
+  const panel = new PanelController(createMockBridge({
+    requests: {
+      'skills.remove': () => ({ ok: false, error: { code: 'IO_ERROR', message: 'Could not inspect the skill' } })
+    }
+  }), { list, selectedTag: 'Tools', collapsedSections: { global: false, enabled: false, disabled: false } })
+  await panel.startDelete('helper')
+  panel.selectCategory(null)
+  const state = panel.getState()
+  assert.deepEqual(getVisibleSkills(state), [skill])
+  const html = renderPanelHtml(state, TEST_ASSETS)
+  assert.match(html, /Could not inspect the skill/)
+  assert.match(html, /data-skill="helper"/)
+  panel.dispose()
+})
+
+test('a named error from a category-wide change keeps its skill card in All', async () => {
+  const skill = makeSkillFixture('/srv/w', LIB, 'helper', { tags: ['Tools'], global: true })
+  const list = makeListResultFixture('/srv/w', LIB, [skill], { globalCategories: ['Tools'] })
+  const error = { name: 'helper', code: 'IO_ERROR', message: 'Could not clean up a copy in another workspace' }
+  const panel = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: list }),
+      'skills.setGlobalCategory': () => ({ ok: false, error, result: { errors: [error] } })
+    }
+  }), { list, collapsedSections: { global: false, enabled: false, disabled: false } })
+  await panel.confirmGlobalCategory('Tools', true)
+  const state = panel.getState()
+  assert.deepEqual(getVisibleSkills(state), [skill])
+  assert.match(renderPanelHtml(state, TEST_ASSETS), /class="skill-notice">Could not clean up a copy/)
+  panel.dispose()
 })
 
 test('agent logo toggle sends skills.setAgents, shows per-logo spinner overlay while pending, and updates state', async () => {
@@ -693,8 +810,12 @@ test('renders global skills in their own neutral section, with globalLinks warni
   assert.ok(!html.includes('data-action="toggle-agent"'))
   assert.ok(!html.includes('data-action="toggle-all-agents"'))
   assert.ok(html.includes('cat-globe-btn--global'))
-  assert.ok(html.includes('data-action="edit-tags" data-skill="global-clean"'))
-  assert.ok(html.includes('data-action="start-delete" data-skill="global-clean"'))
+  assert.doesNotMatch(html, /data-skill="global-clean"/)
+
+  controller.selectCategory('00 通用辅助')
+  const categoryHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(categoryHtml.includes('data-action="edit-tags" data-skill="global-clean"'))
+  assert.ok(categoryHtml.includes('data-action="start-delete" data-skill="global-clean"'))
   controller.dispose()
 })
 
@@ -2668,12 +2789,12 @@ test('narrow sidebar reflow keeps agent controls outside skill-row-1 and expands
   const list = makeListResultFixture('/srv/w', LIB, [
     makeSkillFixture('/srv/w', LIB, 'architecture-diagram', {
       description: 'Create validated architecture, workflow, and system diagrams in Mermaid or SVG.',
-      tags: ['02 图解绘制'],
+      tags: ['02 图解绘制', 'Test category'],
       agents: ['claude', 'antigravity']
     }),
     makeSkillFixture('/srv/w', LIB, 'global-helper', {
       description: 'Global helper skill',
-      tags: ['00 通用辅助'],
+      tags: ['00 通用辅助', 'Test category'],
       global: true
     })
   ])
@@ -2681,6 +2802,7 @@ test('narrow sidebar reflow keeps agent controls outside skill-row-1 and expands
     ...createInitialState(),
     collapsedSections: { global: false, enabled: false, disabled: false },
     target: remoteTarget,
+    selectedTag: 'Test category',
     list
   }
 
@@ -3031,6 +3153,48 @@ for (const scenario of ['default import', 'ignore one', 'ignore all', 'explicit 
       choices: scenario === 'ignore all' ? [choice, { name: 'notes', revision: 'r2', undo: false }] :
         [scenario === 'explicit first source' ? { ...choice, main: 0 } : choice]
     }])
+    panel.dispose()
+  })
+}
+
+for (const mixed of [false, true]) {
+  test(`local import keeps its notice and locates category-covered skills (${mixed ? 'mixed batch' : 'single category'})`, async () => {
+    const tools = makeSkillFixture('/srv/w', LIB, 'covered', { tags: ['Tools'], global: true })
+    const privateGlobal = makeSkillFixture('/srv/w', LIB, 'private', {
+      globalTargets: [{ id: 'codex', agents: ['Codex'], explicit: true }]
+    })
+    const skills = mixed ? [tools, privateGlobal] : [tools]
+    const names = skills.map((skill) => skill.name)
+    const panel = new PanelController(createMockBridge({
+      requests: {
+        'skills.list': () => ({
+          ok: true, target: remoteTarget,
+          result: makeListResultFixture('/srv/w', LIB, skills, { globalCategories: ['Tools'] })
+        }),
+        'skills.local': () => ({ ok: true, result: { results: names.map((name) => ({ name, ok: true })) } })
+      }
+    }), {
+      selectedTag: 'Old', filterText: 'unrelated', localOpen: true, localPicked: names,
+      localSkills: names.map((name) => ({
+        name, revision: 'r1', differs: false, ignored: false,
+        sources: [{ path: '/srv/w/.claude/skills/' + name, scope: 'workspace', agents: ['Claude'],
+          folder: '.claude/skills', description: '' }]
+      }))
+    })
+
+    await panel.updateLocal('import-local')
+    const state = panel.getState()
+    const html = renderPanelHtml(state, TEST_ASSETS)
+    assert.equal(state.selectedTag, mixed ? null : 'Tools')
+    assert.equal(state.filterText, '')
+    assert.match(html, new RegExp(`已导入 ${names.length} 个 skill`))
+    if (mixed) {
+      assert.match(html, /data-skill="private"/)
+      assert.doesNotMatch(html, /data-skill="covered"/)
+      assert.match(state.installNotice ?? '', /covered.*Tools/)
+    } else {
+      assert.match(html, /data-skill="covered"/)
+    }
     panel.dispose()
   })
 }
@@ -3884,8 +4048,14 @@ test('the library filter matches name, display name and description, and says wh
 test('a filter opens folded sections, without changing the remembered folding', () => {
   const list = makeList()
   list.skills[1] = makeSkillFixture('/srv/w', LIB, 'beta', { global: true })
+  list.skills[0] = {
+    ...list.skills[0],
+    globalTargets: [{ id: 'codex', agents: ['Codex'], explicit: true }]
+  }
   const panel = new PanelController(createMockBridge({ requests: {} }), { list })
-  assert.ok(!renderPanelHtml(panel.getState(), TEST_ASSETS).includes('data-skill="beta"'), 'global starts folded')
+  const html = () => renderPanelHtml(panel.getState(), TEST_ASSETS)
+  assert.match(html(), /data-section="global" aria-expanded="false"/)
+  assert.doesNotMatch(html(), /data-skill="(?:alpha|beta)"/)
   panel.updateFilter('beta')
   assert.ok(renderPanelHtml(panel.getState(), TEST_ASSETS).includes('data-skill="beta"'))
   panel.updateFilter('')

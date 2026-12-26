@@ -23,7 +23,9 @@ import {
   DEFAULT_AGENTS,
   formatToggleConflict,
   parseSingleCategoryName,
-  parseTagInput
+  parseTagInput,
+  summarizeGlobalLinks,
+  summarizeSkillStatus
 } from './messages'
 
 export const UPDATE_CHECK_STORAGE_KEY = 'skill-sync.updateCheck'
@@ -51,7 +53,7 @@ export type PendingAction =
   | { kind: 'refresh' }
   | { kind: 'doctor'; fix: boolean }
   | { kind: 'skillAgent'; skill: string; agent: AgentId | 'all' }
-  | { kind: 'local' }
+  | { kind: 'local'; skill?: string }
   | { kind: 'globalCategory'; category: string }
   | { kind: 'resolveModified'; skill: string }
   | { kind: 'disableMissing'; skill: string }
@@ -150,7 +152,7 @@ export type PanelState = {
   revalidating: boolean
   target: TargetInfo | null
   list: ListResult | null
-  error: SkillError | null
+  error: (SkillError & { skill?: string }) | null
   doctor: DoctorResult | null
   skillNotices: Record<string, string>
   selectedTag: string | null
@@ -398,16 +400,38 @@ export function hasModifiedCopy(links: Record<string, LinkInfo> | undefined): bo
   return Object.values(links ?? {}).some((link) => link.userModified === true)
 }
 
+export function summarizeCategoryGlobalWorkspace(skill: SkillItem, targets: ListResult['targets']) {
+  const status = summarizeSkillStatus(skill.agents ?? [], skill.links, targets)
+  return status && hasModifiedCopy(skill.links) ? { ...status, resolvable: true } : status
+}
+
+function canHideCategoryGlobal(state: PanelState, skill: SkillItem, targets: ListResult['targets']): boolean {
+  const name = skill.name
+  const pending = state.pendingAction
+  return !Object.hasOwn(state.skillNotices, name) &&
+    state.error?.skill !== name &&
+    state.pendingDelete?.name !== name &&
+    state.pendingModified?.name !== name &&
+    state.editingTags?.name !== name &&
+    state.skillCategoryMenu?.skill !== name &&
+    !(pending && 'skill' in pending && pending.skill === name) &&
+    !summarizeGlobalLinks(skill.globalLinks) &&
+    !summarizeCategoryGlobalWorkspace(skill, targets)
+}
+
 /** The skills of the selected category, split into the three list sections, each in library order. */
 export function getSkillSections(state: PanelState): Record<SectionId, SkillItem[]> {
   const sections: Record<SectionId, SkillItem[]> = { global: [], enabled: [], disabled: [] }
   if (!state.list) return sections
+  const overview = usesSavedSections(state)
   for (const skill of state.list.skills) {
     if (state.selectedTag !== null && !skill.tags?.includes(state.selectedTag)) continue
     // The one-line summary the user wrote is what the card shows, so it is searched as well.
     if (!matchesFilter(state.filterText, [skill.name, skill.displayName, skill.description, state.skillSummaries[skill.name]])) continue
     if (skill.global === true || skill.globalTargets?.length) {
-      sections.global.push(skill)
+      if (!(overview && skill.global === true && canHideCategoryGlobal(state, skill, state.list.targets))) {
+        sections.global.push(skill)
+      }
       continue
     }
     sections[isSkillOn(skill) ? 'enabled' : 'disabled'].push(skill)

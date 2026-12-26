@@ -87,6 +87,7 @@ import {
   activeCardAgents,
   detectedChoices,
   getSkillSections,
+  summarizeCategoryGlobalWorkspace,
   hasModifiedCopy,
   isFiltering,
   matchesFilter,
@@ -707,9 +708,7 @@ function renderSkillCard(
         )
       : null
   const workspaceStatus = isGlobal
-    ? hasModifiedCopy(skill.links)
-      ? summarizeSkillStatus([], Object.fromEntries(Object.entries(skill.links).filter(([, link]) => link.userModified)), targets)
-      : null
+    ? summarizeCategoryGlobalWorkspace(skill, targets)
     : globalWarning && !hasModifiedCopy(skill.links) && !hasModifiedCopy(skill.globalLinks)
       ? null
       : summarizeSkillStatus(activeAgents, skill.links, targets)
