@@ -1,6 +1,6 @@
 # Skill Loadout 插件：方案
 
-状态：已发布，已上架 Orca 社区插件目录（当前版本 v1.3.2）。本文是设计记录，现在的行为以 README、INSTALL.md 和 cli-protocol.md 为准。
+状态：已发布，已上架 Orca 社区插件目录（当前版本 v1.3.3）。本文是设计记录，现在的行为以 README、INSTALL.md 和 cli-protocol.md 为准。
 
 ## 目标
 

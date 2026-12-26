@@ -8,7 +8,7 @@
 
 [English](README.md) · 简体中文
 
-![version](https://img.shields.io/badge/version-1.3.2-a78bfa)
+![version](https://img.shields.io/badge/version-1.3.3-a78bfa)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![orca](https://img.shields.io/badge/Orca-%E2%89%A5%201.4.274-6d28d9)
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
