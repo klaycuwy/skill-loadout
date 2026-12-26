@@ -285,18 +285,39 @@ test('pure helpers: computeNextAgents, parseTagInput, collectTagCounts, and form
   )
 })
 
-test('bug #1: selecting an already-selected category chip stays selected; only 全部 clears filter', () => {
+test('clicking a category chip selects it; clicking the selected chip again clears the filter', () => {
   let state = createInitialState()
   state = selectCategory(state, '00 通用辅助')
   assert.equal(state.selectedTag, '00 通用辅助')
 
-  // Clicking the same chip again MUST NOT jump back to 全部
-  state = selectCategory(state, '00 通用辅助')
-  assert.equal(state.selectedTag, '00 通用辅助')
+  // Clicking the same chip again unselects it: the state is the one the 全部 chip produces.
+  const cleared = selectCategory(state, '00 通用辅助')
+  assert.equal(cleared.selectedTag, null)
+  assert.deepEqual(cleared, selectCategory(state, null))
 
-  // Only 全部 (null) clears the filter
-  state = selectCategory(state, null)
-  assert.equal(state.selectedTag, null)
+  // A third click selects it again.
+  assert.equal(selectCategory(cleared, '00 通用辅助').selectedTag, '00 通用辅助')
+
+  // 全部 stays 全部 however often it is clicked.
+  assert.equal(selectCategory(cleared, null).selectedTag, null)
+  assert.equal(selectCategory(selectCategory(cleared, null), null).selectedTag, null)
+})
+
+test('unselecting a category keeps the filter text and searches every skill', () => {
+  const list = makeListResultFixture('/srv/w', LIB, [
+    makeSkillFixture('/srv/w', LIB, 'alpha', { tags: ['00 通用辅助'] }),
+    makeSkillFixture('/srv/w', LIB, 'beta', { tags: ['04 网页与界面'] })
+  ])
+  let state = { ...createInitialState(), list }
+  state = selectCategory(state, '00 通用辅助')
+  state = { ...state, filterText: 'a' }
+  assert.deepEqual(getVisibleSkills(state).map((s) => s.name), ['alpha'])
+
+  const cleared = selectCategory(state, '00 通用辅助')
+  assert.equal(cleared.selectedTag, null)
+  assert.equal(cleared.filterText, 'a')
+  // The word is still typed, now matched against every skill.
+  assert.deepEqual(getVisibleSkills(cleared).map((s) => s.name), ['alpha', 'beta'])
 })
 
 test('bug #2: globe toggle opens global confirm for any category regardless of active filter', () => {
@@ -916,7 +937,7 @@ test('category globe toggle confirms ON/OFF, calls skills.setGlobalCategory, and
   controller.dispose()
 })
 
-test('category filter hides selected badge, stays selected on repeat click, survives refresh, clears only on 全部', async () => {
+test('category filter hides selected badge, unselects on repeat click, survives refresh, and 全部 stays 全部', async () => {
   const listWithTags = makeList({
     skills: [
       { ...makeList().skills[0], tags: ['00 通用辅助', '04 网页与界面'], fileCount: 4 },
@@ -947,18 +968,65 @@ test('category filter hides selected badge, stays selected on repeat click, surv
   assert.ok(!filtered.includes('>00 通用辅助</span></span>'))
   assert.ok(filtered.includes('>04 网页与界面</span>'))
 
-  // Repeat click stays selected
-  controller.selectCategory('00 通用辅助')
-  assert.equal(controller.getState().selectedTag, '00 通用辅助')
-
   // Survives refresh
   await controller.refreshList()
   assert.equal(controller.getState().selectedTag, '00 通用辅助')
 
-  // Only 全部 (null) clears
+  // Repeat click unselects: the list is the 全部 view again, not empty
+  controller.selectCategory('00 通用辅助')
+  assert.equal(controller.getState().selectedTag, null)
+  const cleared = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(cleared.includes('Alpha 助手'))
+  assert.ok(cleared.includes('beta'))
+  assert.ok(cleared.includes('Gamma 工具'))
+  // The 全部 chip is the pressed one again, the category chip is not
+  assert.match(cleared, /class="cat-all-btn cat-all-btn--active"[^>]*aria-pressed="true"/)
+  assert.match(cleared, /data-action="select-tag" data-tag="00 通用辅助" aria-pressed="false"/)
+
+  // 全部 stays 全部
   controller.selectCategory(null)
   assert.equal(controller.getState().selectedTag, null)
   assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('Gamma 工具'))
+  controller.dispose()
+})
+
+test('selecting and unselecting a category only filters the list: no skill request is sent', async () => {
+  const calls: string[] = []
+  const list = makeListResultFixture('/srv/w', LIB, [
+    makeSkillFixture('/srv/w', LIB, 'alpha', { tags: ['00 通用辅助'], agents: ['claude'] }),
+    makeSkillFixture('/srv/w', LIB, 'beta', { tags: ['04 网页与界面'], agents: [] })
+  ])
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: list }),
+      'skills.setAgents': (input) => {
+        calls.push('skills.setAgents')
+        return { ok: true, target: remoteTarget, result: { ok: true, record: list.record, results: [], errors: [] } }
+      },
+      'skills.setTags': () => {
+        calls.push('skills.setTags')
+        return { ok: true, target: remoteTarget, result: { ok: true, errors: [] } }
+      },
+      'skills.setGlobalCategory': () => {
+        calls.push('skills.setGlobalCategory')
+        return { ok: true, target: remoteTarget, result: makeGlobalResultFixture('/srv/w', LIB, {}) }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  const before = JSON.stringify(controller.getState().list)
+
+  controller.selectCategory('00 通用辅助')
+  assert.deepEqual(getVisibleSkills(controller.getState()).map((s) => s.name), ['alpha'])
+  controller.selectCategory('00 通用辅助')
+  await flushMicrotasks()
+  assert.deepEqual(getVisibleSkills(controller.getState()).map((s) => s.name), ['alpha', 'beta'])
+
+  assert.deepEqual(calls, [])
+  assert.equal(JSON.stringify(controller.getState().list), before)
+  assert.deepEqual(bridge.stored.get(CATEGORY_ORDER_STORAGE_KEY) ?? null, null)
   controller.dispose()
 })
 

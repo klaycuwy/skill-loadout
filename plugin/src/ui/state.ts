@@ -500,12 +500,13 @@ export function isValidCachedUpdateCheck(value: unknown): value is CachedUpdateC
 
 /**
  * Selects a category chip.
- * Rule (owner bug #1): clicking an already-selected category chip stays selected;
- * only selecting `null` (the 全部 chip) clears the filter.
+ * Rule: clicking the chip that is already selected clears the filter, which lands in exactly the
+ * state the 全部 chip (`null`) produces; clicking 全部 while it is already active changes nothing.
  */
 export function selectCategory(state: PanelState, tag: string | null): PanelState {
+  const next = tag !== null && state.selectedTag === tag ? null : tag
   if (
-    state.selectedTag === tag &&
+    state.selectedTag === next &&
     state.pendingGlobalConfirm === null &&
     state.categoryMenu === null
   ) {
@@ -513,10 +514,10 @@ export function selectCategory(state: PanelState, tag: string | null): PanelStat
   }
   return {
     ...state,
-    selectedTag: tag,
+    selectedTag: next,
     pendingGlobalConfirm: null,
     categoryMenu: null,
-    ...(state.selectedTag !== tag ? { categoryCollapsedSections: { ...ALL_EXPANDED_SECTIONS } } : {})
+    ...(state.selectedTag !== next ? { categoryCollapsedSections: { ...ALL_EXPANDED_SECTIONS } } : {})
   }
 }
 
