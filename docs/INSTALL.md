@@ -2,7 +2,7 @@
 
 Skill Loadout 分两部分：
 
-- **CLI `orca-skill`**（v1.3.1，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux 工作区需要在工作区所在的机器上安装，远程服务器和 Linux 本机都一样，macOS 尚未测试；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
+- **CLI `orca-skill`**（v1.3.2，Node.js 20+，零依赖）：管理 `~/.orca-skill-library/` 共享 skill 库，并在每个工作区里建/删 skill 链接或镜像（Linux 工作区需要在工作区所在的机器上安装，远程服务器和 Linux 本机都一样，macOS 尚未测试；Windows 本机工作区直接使用插件自带的一份 CLI，无需另装）。
 - **本地 Orca 插件**：装在你电脑的 Orca 客户端里，提供右侧边栏面板。远程服务器工作区和 Linux 本机工作区通过本地 `orca` 命令开一个临时终端，执行工作区所在机器上的 `orca-skill`；**Windows 本机工作区**直接在本机运行插件自带的 `orca-skill.mjs` 管理 `%USERPROFILE%\.orca-skill-library`（全部使用镜像模式，即独立副本，无需管理员权限或开发者模式）。
 
 按下面顺序做一遍即可。示例中的 `/服务器上的/工作区/路径`、`user@your-server` 和 `alice` 都是占位符。CLI 示例使用安装脚本的默认完整路径 `~/.orca-skill-library/bin/orca-skill`（脚本不会自动把它加入 `PATH`）；如果想直接输入 `orca-skill`，请自行把 `~/.orca-skill-library/bin` 加入 `PATH`（Windows 本机把 `%USERPROFILE%\.orca-skill-library\bin` 加入 `PATH`），或继续使用下面的完整路径。
@@ -37,7 +37,7 @@ Skill Loadout 分两部分：
    ```
    Library:   /home/你的用户名/.orca-skill-library
    Installed: /home/你的用户名/.orca-skill-library/bin/orca-skill
-   Smoke check: ok (1.3.1)
+   Smoke check: ok (1.3.2)
    ```
 
    脚本会创建 `~/.orca-skill-library/bin` 和 `~/.orca-skill-library/skills`，把 CLI 复制到 `~/.orca-skill-library/bin/orca-skill`（权限 0755），并检查 Node.js 版本（需要 Node.js 20+）。重复运行是安全的。脚本不会修改 `PATH`；下面所有 CLI 示例都使用完整路径。
@@ -204,7 +204,7 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
 
 1. 在 Orca 里打开工作区。**当前聚焦的工作区就是开关与库级操作的作用范围**（本机工作区显示「本机」，远程工作区显示「服务器 my-server」）。
 2. 打开右侧的 **Skill Loadout** 面板，确认顶部显示的是这个工作区。面板打开时会自动读取列表，之后可以点 **刷新**。
-3. 面板以「**全局 · 所有项目**」「**本 Workspace · 已启用**」「**本 Workspace · 未启用**」分区展示 skill，顶部有查找框（按名称、显示名、说明过滤库里的 skill）和分类筛选区（「全部」和带颜色的分类标签）：
+3. 面板以「**全局 · 所有项目**」「**本 Workspace · 已启用**」「**本 Workspace · 未启用**」分区展示 skill（「全部」里不重复列出全局分类中的 skill（点进该分类或搜索即可看到），单独设为全局的、需要处理的仍会显示），顶部有查找框（按名称、显示名、说明过滤库里的 skill）和分类筛选区（「全部」和带颜色的分类标签）：
    - 每张 skill 卡片右侧有 Agent logo 按钮（Claude、Antigravity、CodeBuddy、Codex）和一个「全部」按钮：点某个 logo 单独开/关该 Agent，点「全部」一次开/关所有 Agent。Codex 与 Antigravity 共用 `.agents/skills`，开启 Codex 会自动带上 Antigravity，取消 Antigravity 也会同时取消 Codex。已启用的 skill 会排在「已启用」分区。
    - 顶部分类区可点分类筛选；分类标签上的地球图标可设为/取消全局分类（会弹确认）；右键分类可重命名，拖动分类可排序。
    - 卡片上的分类标签可点开分类选择器，把 skill 移动到/添加到其它分类或新建分类；铅笔按钮修改分类与一句话介绍；垃圾桶按钮删除该 skill（移入回收站）。
