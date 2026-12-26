@@ -1452,9 +1452,10 @@ export class PanelController {
     const { localSkills, localPicked, localMain } = this.state
     const choices: LocalChoice[] = action === 'clear-global' && name ? [{ name, target: 'all' }] :
       localSkills.filter((r) => action === 'import-local' ? localPicked.includes(r.name) :
-        name ? r.name === name : !r.ignored && !r.blocked).map((r) => ({
-          name: r.name, revision: r.revision, main: localMain[r.name], undo
-        }))
+        name ? r.name === name : !r.ignored && !r.blocked).map((r) => {
+          const main = localMain[r.name]
+          return { name: r.name, revision: r.revision, ...(typeof main === 'number' ? { main } : {}), undo }
+        })
     if (!choices.length) return
     this.patchState({ pendingAction: { kind: 'local' }, error: null, installNotice: null })
     const imported: string[] = []

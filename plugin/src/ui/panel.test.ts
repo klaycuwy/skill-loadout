@@ -149,6 +149,12 @@ type MockBridge = FrameBridge & {
   stored: Map<string, unknown>
 }
 
+function hasNestedUndefined(value: unknown): boolean {
+  if (value === undefined) return true
+  if (value === null || typeof value !== 'object') return false
+  return Object.values(value).some(hasNestedUndefined)
+}
+
 function createMockBridge(options: {
   requests?: Record<
     string,
@@ -162,6 +168,9 @@ function createMockBridge(options: {
     stored,
     plugin: {
       async request(name, input, reqOptions) {
+        if (input !== undefined && hasNestedUndefined(input)) {
+          throw hostError('invalid_params', 'input: Invalid input')
+        }
         const handler = options.requests?.[name]
         if (!handler) {
           return { ok: false, error: { code: 'unknown_method', message: `Unhandled ${name}` } }
@@ -2982,6 +2991,49 @@ test('local discovery counts only eligible names, dismisses for the session and 
     panel.dispose()
   })
 })
+
+for (const scenario of ['default import', 'ignore one', 'ignore all', 'explicit first source'] as const) {
+  test(`local discovery sends JSON-safe choices for ${scenario}`, async () => {
+    const first = {
+      path: '/home/u/.codex/skills/pdf', scope: 'global' as const, agents: ['Codex'],
+      folder: '~/.codex/skills', description: 'First version', ignored: scenario === 'default import'
+    }
+    const second = {
+      path: '/srv/w/.claude/skills/pdf', scope: 'workspace' as const, agents: ['Claude'],
+      folder: '.claude/skills', description: 'Second version'
+    }
+    const row = { name: 'pdf', revision: 'r1', differs: true, ignored: false, sources: [first, second] }
+    const other = { ...row, name: 'notes', revision: 'r2', sources: [second] }
+    const requests: unknown[] = []
+    const panel = new PanelController(createMockBridge({
+      requests: {
+        'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() }),
+        'skills.local': (input) => {
+          requests.push(input)
+          return { ok: true, result: { results: [{ name: 'pdf', ok: true }] } }
+        }
+      }
+    }), { localSkills: [row, other], localOpen: true })
+    const isImport = scenario === 'default import' || scenario === 'explicit first source'
+    const action = isImport ? 'import-local' : 'ignore-local'
+    const choice = { name: 'pdf', revision: 'r1', undo: false }
+    if (isImport) {
+      panel.localView('local-pick', 'pdf', 0)
+      if (scenario === 'explicit first source') panel.localView('local-main', 'pdf', 0)
+      assert.match(renderPanelHtml(panel.getState(), TEST_ASSETS),
+        scenario === 'default import' ? /<small>Second version<\/small>/ : /<small>First version<\/small>/)
+    }
+
+    await panel.updateLocal(action, scenario === 'ignore one' ? 'pdf' : undefined)
+    assert.equal(panel.getState().error, null)
+    assert.deepEqual(requests, [{
+      action,
+      choices: scenario === 'ignore all' ? [choice, { name: 'notes', revision: 'r2', undo: false }] :
+        [scenario === 'explicit first source' ? { ...choice, main: 0 } : choice]
+    }])
+    panel.dispose()
+  })
+}
 
 test('imported global cards show coverage and allow removing all explicit global folders', () => {
   const list = makeList()

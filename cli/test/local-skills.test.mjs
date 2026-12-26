@@ -87,6 +87,21 @@ test('import preserves original global and project access, doctor repairs privat
   assert.deepEqual(run('list').skills[0].agents, item.agents);
 });
 
+test('import without a main source uses the first non-ignored version', (t) => {
+  const { seed, discover, change, library } = fixture(t);
+  const ignored = seed('.claude/skills/demo', 'ignored version');
+  assert.ok(change('ignore-local', discover()[0]).ok);
+  const active = seed('project/.agent/skills/demo', 'active version');
+  fs.utimesSync(path.join(active, 'SKILL.md'), 1, 1);
+
+  const [row] = discover();
+  assert.deepEqual(row.sources.map((s) => [s.path, s.ignored]), [[ignored, true], [active, false]]);
+  const result = change('import-local', row);
+  assert.ok(result.ok, JSON.stringify(result.errors));
+  assert.match(fs.readFileSync(path.join(library, 'skills/demo/SKILL.md'), 'utf8'), /active version$/);
+  assert.match(fs.readFileSync(path.join(ignored, 'SKILL.md'), 'utf8'), /ignored version$/);
+});
+
 test('library replacement keeps every version, rejects stale decisions and uses selected source', (t) => {
   const { seed, discover, change, library } = fixture(t);
   seed('library/skills/demo', 'old');

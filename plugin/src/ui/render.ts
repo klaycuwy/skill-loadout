@@ -224,7 +224,8 @@ function renderLocalSkills(state: PanelState, assets: AgentAssets): string {
     const items = rows.filter((r) => r.sources.some((s) => s.scope === 'global') === (scope === 'global'))
     if (!items.length) return ''
     return `<h4>${scope === 'global' ? L('全局', 'Global') : L('本 Workspace', 'This workspace')}</h4>` + items.map((r) => {
-      const main = state.localMain[r.name] ?? Math.max(0, r.sources.findIndex((s) => !s.ignored))
+      const selectedMain = state.localMain[r.name]
+      const main = typeof selectedMain === 'number' ? selectedMain : Math.max(0, r.sources.findIndex((s) => !s.ignored))
       const source = r.sources[main]!
       const name = escapeHtml(r.name)
       const disabled = busy || (r.blocked || r.ignored ? ' disabled' : '')
