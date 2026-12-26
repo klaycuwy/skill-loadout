@@ -836,7 +836,13 @@ function renderSkillCard(
 
   let deleteConfirmHtml = ''
   if (isConfirmingDelete && state.pendingDelete) {
-    const confirmText = formatRemoveConfirm(skill.name, state.pendingDelete.preview, state.target?.location)
+    const confirmText = formatRemoveConfirm(
+      skill.name,
+      state.pendingDelete.preview,
+      state.target?.location,
+      // Same rule as the "global" section: by category, or by links imported for this skill alone.
+      isGlobal || Boolean(skill.globalTargets?.length)
+    )
     const copies = state.pendingDelete.preview.modified ?? []
     const texts = modifiedChoiceTexts('delete')
     deleteConfirmHtml = copies.length > 0

@@ -4101,3 +4101,52 @@ test('a folder shared with another target is not reported as a leftover link', (
   const plainLeft = summarizeSkillStatus(['claude'], plain, targets)
   assert.ok(plainLeft && plainLeft.text.includes('仍有残留链接'), JSON.stringify(plainLeft))
 })
+
+// Regression (2026-12-26): deleting a skill that is on globally said "no workspace has it on",
+// although the delete removes it from every project.
+test('the delete question says when the skill is on globally', () => {
+  const preview = (affected: boolean): RemoveResult => ({
+    ok: true,
+    command: 'remove',
+    workspace: '/srv/w',
+    library: LIB,
+    name: 'alpha',
+    dryRun: true,
+    workspaces: affected ? [{ path: '/srv/proj-a', present: true, action: 'would_disable' }] : [],
+    trashedTo: null,
+    errors: []
+  })
+  const html = (skill: Partial<ListResult['skills'][number]>, affected: boolean): string => {
+    const base = makeList()
+    const list = { ...base, skills: base.skills.map((s) => (s.name === 'alpha' ? { ...s, ...skill } : s)) }
+    return renderPanelHtml(
+      {
+        ...createInitialState(),
+        target: remoteTarget,
+        list,
+        // The global section starts folded, which would hide the card.
+        collapsedSections: { global: false, enabled: false, disabled: false },
+        pendingDelete: { name: 'alpha', preview: preview(affected) }
+      },
+      TEST_ASSETS
+    )
+  }
+  const byCategory = { global: true }
+  // Imported on its own, without a global category.
+  const byLink = { global: false, globalTargets: [{ id: 'claude', agents: ['Claude Code'], explicit: true }] }
+  try {
+    for (const skill of [byCategory, byLink] as Partial<ListResult['skills'][number]>[]) {
+      setLang('zh')
+      assert.ok(html(skill, false).includes('删除 alpha？它正在全局启用，删除后所有项目都不能再用'))
+      assert.ok(!html(skill, false).includes('当前没有 Workspace 启用它'))
+      assert.ok(html(skill, true).includes('它正在全局启用，还在 1 个 Workspace 中单独启用（proj-a）'))
+      setLang('en')
+      assert.ok(html(skill, false).includes('It is on globally, so every project loses it.'))
+      assert.ok(html(skill, true).includes('It is on globally and also in 1 workspace (proj-a).'))
+    }
+    setLang('zh')
+    assert.ok(html({ global: false }, false).includes('当前没有 Workspace 启用它'))
+  } finally {
+    setLang('zh')
+  }
+})

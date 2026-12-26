@@ -1030,19 +1030,41 @@ export function modifiedChoiceTexts(kind: 'turn-off' | 'relink' | 'delete'): {
   }
 }
 
-export function formatRemoveConfirm(name: string, result: RemoveResult, location?: Location): string {
+/**
+ * `isGlobal`: the skill is on for all projects through the user-level folders. The CLI preview lists
+ * workspaces only, so without it a global skill reads as unused, while deleting it takes it away
+ * from every project.
+ */
+export function formatRemoveConfirm(
+  name: string,
+  result: RemoveResult,
+  location?: Location,
+  isGlobal = false
+): string {
   const trash = libraryDir(result.library, '.trash')
   const bin = location === 'local' ? L('回收目录', 'the recycle bin') : L('服务器的回收目录', 'the recycle bin on the server')
   const affected = result.workspaces.filter(
     (w) => w.action === 'would_disable' || w.action === 'disabled' || w.present
   )
   if (affected.length === 0) {
+    if (isGlobal) {
+      return L(
+        `删除 ${name}？它正在全局启用，删除后所有项目都不能再用，并移到${bin} ${trash}。`,
+        `Delete ${name}? It is on globally, so every project loses it. It moves to ${bin} ${trash}.`
+      )
+    }
     return L(
       `删除 ${name}？当前没有 Workspace 启用它，将移到${bin} ${trash}。`,
       `Delete ${name}? No workspace has it on. It moves to ${bin} ${trash}.`
     )
   }
   const names = affected.map((w) => folderNameOf(w.path))
+  if (isGlobal) {
+    return L(
+      `删除 ${name}？它正在全局启用，还在 ${affected.length} 个 Workspace 中单独启用（${joinNames(names)}）。删除后所有项目都不能再用，并移到${bin} ${trash}。`,
+      `Delete ${name}? It is on globally and also in ${affected.length} ${affected.length === 1 ? 'workspace' : 'workspaces'} (${joinNames(names)}). Every project loses it, and it moves to ${bin} ${trash}.`
+    )
+  }
   return L(
     `删除 ${name}？它会从 ${affected.length} 个 Workspace 中移除（${joinNames(names)}），并移到${bin} ${trash}。`,
     `Delete ${name}? It is removed from ${affected.length} ${affected.length === 1 ? 'workspace' : 'workspaces'} (${joinNames(names)}) and moves to ${bin} ${trash}.`
