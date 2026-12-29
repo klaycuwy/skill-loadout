@@ -239,6 +239,25 @@ test('a local workspace runs without --environment, using the listed path', asyn
   assert.ok(fake.commands[0].includes("--workspace '/home/me/project'"))
 })
 
+test('1.3.4 #10: with several servers, a runtime: workspace uses its own saved environment', async () => {
+  const servers = [{ id: 'env-1', name: 'alpha' }, { id: 'env-2', name: 'beta' }]
+  const rows = [{ id: ID, path: PATH, hostId: 'runtime:env-2' }]
+  const own = await start({ ...answers(LIST), environments: servers }, { rows })
+  const response = await own.worker.request('skills.list')
+  assert.equal(response.ok, true)
+  assert.equal(response.target?.environment, 'env-2')
+  assert.equal(response.target?.environmentName, 'beta')
+  assert.equal(flag(own.fake.calls.at(-1)!, '--environment'), 'env-2')
+  await own.worker.deactivate()
+
+  const set = await start({ ...answers(LIST), environments: servers }, { rows, settings: { environment: 'alpha' } })
+  assert.equal((await set.worker.request('skills.list')).target?.environment, 'alpha')
+  await set.worker.deactivate()
+
+  const unknown = await start({ environments: servers }, { rows: [{ id: ID, path: PATH, hostId: 'runtime:env-9' }] })
+  assert.equal((await unknown.worker.request('skills.list')).error?.code, 'environment_ambiguous')
+})
+
 test('a listed runtime: workspace is remote; local Windows runs directly; remote Windows is unsupported', async () => {
   const remote = await start(answers(LIST), {
     rows: [{ id: ID, path: PATH, hostId: 'runtime:env-1' }]

@@ -91,7 +91,16 @@ export async function resolveTarget(options: ResolveTargetOptions): Promise<Reso
   if (setting) {
     target = { ...target, environment: setting, environmentName: setting }
   } else {
-    const environments = await listEnvironments(cli, signal, options.environmentCache)
+    // Orca names the server of a `runtime:` workspace; use it when it is one of the saved ones,
+    // so that several saved servers need no setting.
+    const own = row?.hostId?.startsWith('runtime:') ? row.hostId.slice('runtime:'.length) : ''
+    let environments = await listEnvironments(cli, signal, options.environmentCache)
+    const match = own ? environments.find((e) => e.id === own) : undefined
+    if (match) {
+      // Only an answer that names this server is kept; another workspace re-reads if it is missing.
+      if (options.environmentCache) options.environmentCache.current = { at: Date.now(), environments }
+      environments = [match]
+    }
     if (environments.length === 0) {
       return fail(target, 'environment_not_found', 'This machine has no saved Orca server environment.')
     }
