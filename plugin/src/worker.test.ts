@@ -10,7 +10,8 @@ import {
   type FakeOrcaOptions
 } from './fakeOrca'
 import { createActivate, isUsableFailedResult, type WorkerDeps } from './worker'
-import { pathFromWorkspaceId } from './target'
+import { createOrcaCli } from './orcaCli'
+import { pathFromWorkspaceId, resolveTarget } from './target'
 import { resetTerminalSweepForTests } from './remote'
 
 const PATH = "/home/alice/projects/bob's orca skill"
@@ -256,6 +257,36 @@ test('1.3.4 #10: with several servers, a runtime: workspace uses its own saved e
 
   const unknown = await start({ environments: servers }, { rows: [{ id: ID, path: PATH, hostId: 'runtime:env-9' }] })
   assert.equal((await unknown.worker.request('skills.list')).error?.code, 'environment_ambiguous')
+})
+
+test('1.3.4 rework #4: a server paired after the list was cached is read again, once', async () => {
+  const environments = [{ id: 'env-1', name: 'alpha' }, { id: 'env-2', name: 'beta' }]
+  const fake = createFakeOrca({ environments })
+  const cli = createOrcaCli(fake.runner)
+  const environmentCache = { current: null }
+  let hostId = 'runtime:env-1'
+  const host = {
+    call: async (method: string) =>
+      method === 'workspace.readContext'
+        ? { workspaceId: ID, displayName: 'bot' }
+        : { workspaces: [{ id: ID, path: PATH, hostId, name: 'bot' }] }
+  } as never
+  const resolve = () => resolveTarget({ host, cli, environmentCache })
+  const reads = () => fake.verbs().filter((verb) => verb === 'environment list').length
+
+  assert.equal((await resolve()).target?.environment, 'env-1')
+  assert.equal((await resolve()).target?.environment, 'env-1')
+  assert.equal(reads(), 1, 'a known server comes from the cache')
+
+  environments.push({ id: 'env-3', name: 'gamma' })
+  hostId = 'runtime:env-3'
+  assert.equal((await resolve()).target?.environment, 'env-3')
+  assert.equal(reads(), 2)
+
+  // A server that is not saved at all: one more read, not a loop.
+  hostId = 'runtime:env-9'
+  assert.equal((await resolve()).error?.code, 'environment_ambiguous')
+  assert.equal(reads(), 3)
 })
 
 test('a listed runtime: workspace is remote; local Windows runs directly; remote Windows is unsupported', async () => {

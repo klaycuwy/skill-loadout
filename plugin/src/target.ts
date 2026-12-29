@@ -95,9 +95,15 @@ export async function resolveTarget(options: ResolveTargetOptions): Promise<Reso
     // so that several saved servers need no setting.
     const own = row?.hostId?.startsWith('runtime:') ? row.hostId.slice('runtime:'.length) : ''
     let environments = await listEnvironments(cli, signal, options.environmentCache)
-    const match = own ? environments.find((e) => e.id === own) : undefined
+    let match = own ? environments.find((e) => e.id === own) : undefined
+    // A list kept from earlier may predate this server: read it again, once.
+    if (own && !match && options.environmentCache?.current) {
+      options.environmentCache.current = null
+      environments = await listEnvironments(cli, signal, options.environmentCache)
+      match = environments.find((e) => e.id === own)
+    }
     if (match) {
-      // Only an answer that names this server is kept; another workspace re-reads if it is missing.
+      // Only an answer that names this server is kept.
       if (options.environmentCache) options.environmentCache.current = { at: Date.now(), environments }
       environments = [match]
     }

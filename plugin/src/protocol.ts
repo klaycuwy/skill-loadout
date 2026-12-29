@@ -102,6 +102,8 @@ export type LocalSource = {
   description: string
   hash?: string
   ignored?: boolean
+  /** A global folder reaches this copy and the skill is turned off globally: not to be imported. */
+  blocked?: 'global-off'
 }
 
 export type LocalSkill = {
@@ -111,7 +113,7 @@ export type LocalSkill = {
   differs: boolean
   libraryHash?: string
   category?: boolean
-  blocked?: 'invalid' | 'category' | 'marker' | 'orca'
+  blocked?: 'invalid' | 'category' | 'marker' | 'orca' | 'global-off'
   ignored: boolean
 }
 

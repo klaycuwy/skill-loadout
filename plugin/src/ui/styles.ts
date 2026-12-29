@@ -2005,6 +2005,27 @@ button:focus-visible, input:focus-visible {
   line-height: 16px;
 }
 
+/* Fixed: seen wherever the list is scrolled to. */
+.restore-toast {
+  position: fixed;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px 7px 11px;
+  border: 1px solid var(--ss-success);
+  border-radius: var(--ss-radius-sm);
+  background: var(--orca-card, var(--orca-background));
+  color: var(--orca-card-foreground, var(--orca-foreground));
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.25);
+  font-size: 12px;
+}
+.restore-toast > span { min-width: 0; overflow-wrap: anywhere; }
+
 /* "Turned off globally": in a narrow panel the restore button goes below the words. */
 .status-line--off { flex-wrap: wrap; }
 .status-line--off .status-action { margin-left: 3px; }

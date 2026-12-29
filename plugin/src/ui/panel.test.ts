@@ -41,6 +41,7 @@ import {
   formatSearchMeta,
   formatTargetLine,
   formatUpdateTooltip,
+  cliUpdateAdvice,
   formatSkillError,
   gitFailureHint,
   INSTALL_URL_PLACEHOLDER,
@@ -5106,4 +5107,132 @@ test('global off: the category tooltip and confirmation count the skills that st
     assert.ok(html.includes('1 turned off on its own stays off'))
   })
   off.controller.dispose()
+})
+
+// ---- 1.3.4 rework ----
+
+const offSource = { scope: 'global' as const, folder: '~/.agents/skills', path: '/home/u/.agents/skills/pdf', description: 'PDF', agents: ['Codex'], blocked: 'global-off' as const }
+const projectSource = { scope: 'workspace' as const, folder: '.claude/skills', path: '/srv/w/.claude/skills/pdf', description: 'PDF', agents: ['Claude'] }
+
+test('1.3.4 rework #1: a turned-off skill found only in global folders cannot be picked, with the reason', async () => {
+  const row = { name: 'pdf', revision: '1', differs: false, ignored: false, blocked: 'global-off' as const, sources: [offSource] }
+  const state = { ...createInitialState(), list: makeList(), localSkills: [row] }
+  assert.ok(!renderPanelHtml(state, TEST_ASSETS).includes('local-banner'))
+  const view = () => renderPanelHtml({ ...state, localOpen: true }, TEST_ASSETS)
+  assert.match(view(), /已从全局单独关闭，先恢复全局再导入/)
+  assert.match(view(), /data-action="local-pick"[^>]*disabled/)
+  assert.ok(!view().includes('目录或管理标记异常'))
+  await inEnglish(() => {
+    assert.ok(view().includes('Turned off globally. Restore global before importing it.'))
+  })
+})
+
+test('1.3.4 rework #1: with a project copy too, only that copy is offered and imported', async () => {
+  const row = { name: 'pdf', revision: '1', differs: false, ignored: false, sources: [offSource, projectSource] }
+  const state = { ...createInitialState(), list: makeList(), localSkills: [row], localOpen: true }
+  const view = renderPanelHtml(state, TEST_ASSETS)
+  assert.match(view, /<h4>当前 Bot \/ 项目<\/h4>/)
+  assert.match(view, /data-index="0" disabled/)
+  assert.match(view, /~\/\.agents\/skills<\/span>（不导入）/)
+  assert.ok(!view.includes('.claude/skills</span>（不导入）'))
+  assert.match(view, /全局目录里的那份不会导入，也不会移动/)
+  assert.ok(!view.includes('内容不同'))
+  await inEnglish(() => {
+    assert.ok(renderPanelHtml(state, TEST_ASSETS).includes('The copy in the global folder is not imported or moved'))
+  })
+})
+
+const conflictAnswer = (...codes: string[]) => () => {
+  const errors = codes.map((code) => ({ code, name: 'beta', message: `${code} at /home/u/.claude/skills/beta`, path: '/home/u/.claude/skills/beta' }))
+  return { ok: false, target: remoteTarget, error: { ...errors[0] }, result: { ok: false, off: false, errors, conflicts: [{ name: 'beta' }] } }
+}
+
+test('1.3.4 rework #2: a same-name folder met on restore shows on the card, not as a failed operation', async () => {
+  const panel = await offPanel({ off: ['beta'], answer: conflictAnswer('LINK_CONFLICT') })
+  panel.controller.selectCategory(CATEGORY)
+  await panel.controller.setSkillGlobal('beta', true)
+  assert.equal(panel.controller.getState().error, null)
+  assert.ok(!panel.html().includes('操作失败'))
+  assert.equal(panel.controller.getState().skillNotices.beta, '已恢复全局')
+  panel.controller.dispose()
+
+  const failed = await offPanel({ off: ['beta'], answer: conflictAnswer('LINK_CONFLICT', 'IO_ERROR') })
+  await failed.controller.setSkillGlobal('beta', true)
+  assert.equal(failed.controller.getState().error?.skill, 'beta', 'a real failure is still reported')
+  failed.controller.dispose()
+})
+
+test('1.3.4 rework: a switch while the list is reloading leaves no question or notice on the new target', async () => {
+  for (const on of [true, false]) {
+    let focused = remoteTarget
+    let switchDuringList = false
+    const bridge = createMockBridge({
+      requests: {
+        'skills.target': () => ({ ok: true, target: focused }),
+        'skills.list': () => {
+          if (switchDuringList) focused = projectB
+          return { ok: true, target: focused, result: offList(focused.path, on ? ['beta'] : []) }
+        },
+        'skills.globalSkill': () => {
+          switchDuringList = true
+          return on
+            ? { ok: true, target: remoteTarget, result: { ok: true, off: false, errors: [] } }
+            : { ok: false, target: remoteTarget, error: { code: 'MIRROR_MODIFIED', message: 'edited' } }
+        }
+      }
+    })
+    const controller = new PanelController(bridge)
+    controller.start()
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+    await controller.setSkillGlobal('beta', on)
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+    const state = controller.getState()
+    assert.equal(state.target?.workspaceId, projectB.workspaceId)
+    assert.equal(state.pendingModified, null)
+    assert.deepEqual(state.skillNotices, {})
+    assert.equal(state.pendingAction, null)
+    controller.dispose()
+  }
+})
+
+test('1.3.4 rework: restoring from 全部 shows the success outside the folded group', async () => {
+  const panel = await offPanel({ off: ['beta'] })
+  await panel.controller.setSkillGlobal('beta', true)
+  assert.equal(panel.controller.getState().collapsedSections.global, true, 'the folding stays as it was')
+  assert.equal(panel.card('beta'), '')
+  assert.match(panel.html(), /class="restore-toast"[\s\S]*「beta」已恢复全局，在“全局”分组里/)
+  await inEnglish(async () => {
+    // The language is fixed for a panel's life, so the restore itself happens in English.
+    const english = await offPanel({ off: ['beta'] })
+    await english.controller.setSkillGlobal('beta', true)
+    assert.ok(english.html().includes('&quot;beta&quot; is global again. It is in the Global group.'))
+    english.controller.dispose()
+  })
+  panel.controller.dismissSkillNotice('beta')
+  assert.ok(!panel.html().includes('restore-toast'))
+  panel.controller.dispose()
+
+  // Where the card can be seen, the notice on it is enough.
+  const seen = await offPanel({ off: ['beta'] })
+  seen.controller.selectCategory(CATEGORY)
+  await seen.controller.setSkillGlobal('beta', true)
+  assert.ok(seen.card('beta').includes('已恢复全局'))
+  assert.ok(!seen.html().includes('restore-toast'))
+  seen.controller.dispose()
+})
+
+test('1.3.4 rework: the update advice for local Windows names no setting that does not exist', async () => {
+  const local = { location: 'local' as const, path: 'C:\\Users\\a\\p' }
+  assert.ok(!cliUpdateAdvice(local).text.includes('Local CLI'))
+  assert.ok(cliUpdateAdvice(local).text.includes('更新 Skill Loadout 插件'))
+  assert.equal(cliUpdateAdvice(local).command, null)
+  await inEnglish(() => {
+    assert.ok(cliUpdateAdvice(local).text.includes('Update the Skill Loadout plugin'))
+  })
+})
+
+test('1.3.4 rework: the empty-library button says what the hint above it says', () => {
+  const list = { ...makeList(), skills: [] }
+  const html = renderPanelHtml({ ...createInitialState(), list, target: remoteTarget }, TEST_ASSETS)
+  assert.match(html, /class="dialog-btn dialog-btn--primary empty-state-btn"[^>]*>(<svg.*?<\/svg>)?搜索 skills\.sh 或从 GitHub 安装<\/button>/)
 })

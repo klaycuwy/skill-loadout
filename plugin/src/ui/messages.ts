@@ -245,6 +245,9 @@ export const GLOBAL_OFF_TOOLTIP = (): string =>
 export const GLOBAL_OFF_STATUS = (): string => L('已从全局单独关闭', 'Turned off globally')
 export const GLOBAL_RESTORE_LABEL = (): string => L('恢复全局', 'Restore global')
 export const GLOBAL_RESTORED_NOTICE = (): string => L('已恢复全局', 'Global again')
+export function formatRestoredToast(name: string): string {
+  return L(`${q(name)}已恢复全局，在“全局”分组里`, `${q(name)} is global again. It is in the Global group.`)
+}
 
 export function formatAgentTooltip(label: string, on: boolean): string {
   return on ? L(`${label}：已安装，点击移除`, `${label}: on, click to remove`) : L(`${label}：点击安装`, `${label}: click to install`)
@@ -584,14 +587,14 @@ export const CLI_UPDATE_COMMAND = 'cd ~/skill-loadout && git pull && bash script
 
 /**
  * How to bring the sync tool up to date for `target`, and on which machine. On local Windows the
- * plugin runs its own bundled copy, so only a custom `Local CLI path` can be old there.
+ * plugin always runs the copy it ships with, so updating the plugin is all there is to do.
  */
 export function cliUpdateAdvice(target?: Partial<TargetInfo> | null): { text: string; command: string | null } {
   if (target?.location === 'local' && isWindowsFolder(target.path ?? '')) {
     return {
       text: L(
-        '清空插件设置里的 Local CLI path，即可改用插件自带的最新版本。',
-        'Clear Local CLI path in the plugin settings to use the version that ships with the plugin.'
+        '在 Orca 里更新 Skill Loadout 插件即可：本机用的是插件自带的同步工具。',
+        'Update the Skill Loadout plugin in Orca: this computer uses the sync tool that ships with it.'
       ),
       command: null
     }

@@ -1086,6 +1086,7 @@ export class PanelController {
     if (isPanelBusy(this.state)) return
     const { list } = this.state
     if (!list?.canGlobalOff || !list.skills.some((s) => s.name === name)) return
+    const workspaceId = this.listWorkspaceId
     const notices = { ...this.state.skillNotices }
     delete notices[name]
     this.patchState({
@@ -1111,18 +1112,33 @@ export class PanelController {
     // The folders may have changed even when part of it failed, so always show the real state.
     await this.fetchList()
     if (this.signal.aborted || this.disposed) return
+    // Focus moved while the list reloaded: the question and the notice belong to the old target.
+    if (this.listWorkspaceId !== workspaceId) {
+      this.patchState({ pendingAction: null })
+      this.drainQueuedRefresh()
+      return
+    }
     // An edited global copy: nothing was changed, the user decides what happens to it first.
     const ask = !on && !modified && response.error?.code === 'MIRROR_MODIFIED'
+    // A same-name folder is in the way: the card says which and what to do, as after making a
+    // category global.
+    const failed = !response.ok && response.error && !onlyLinkConflicts(response)
     this.patchState({
       pendingAction: null,
       ...(ask
         ? { pendingModified: { scope: 'globalOff', name } }
-        : !response.ok && response.error
+        : failed && response.error
           ? { error: { ...response.error, skill: name } }
           // A healthy global skill leaves 全部; the notice keeps the card where it was clicked.
           : on ? { skillNotices: { ...this.state.skillNotices, [name]: GLOBAL_RESTORED_NOTICE() } } : {})
     })
     this.drainQueuedRefresh()
+  }
+
+  dismissSkillNotice(name: string): void {
+    const notices = { ...this.state.skillNotices }
+    delete notices[name]
+    this.patchState({ skillNotices: notices })
   }
 
   private async resolveGlobalCopies(name: string, modified: ModifiedChoice): Promise<void> {
