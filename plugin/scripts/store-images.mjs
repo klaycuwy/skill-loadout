@@ -115,30 +115,30 @@ const featurePageHtml = ({ title, points, panels, textWidth, panelWidth }) =>
 // use the English panel previews (plugin/.preview/en), so text and panel speak the same language.
 const TEXT = {
   'zh-CN': {
-    lead: '一套 skill 库，四个智能体同时生效。<br>按 Workspace 开关，互不影响。',
+    lead: '一套 skill 库，四个智能体同时生效。<br>按 Bot、按项目开关，互不影响。',
     botTitle: '支持 Bot 对话<br>与项目对话',
     botPoints: ['在 Bot 里开关这个 Bot 的 skill', '在项目里开关这个项目的', '各有一套开关，互不影响', '共用同一套 skill 库'],
     botLabel: 'Bot',
     projectLabel: '项目',
-    toggleTitle: '按 Workspace<br>开关 skill',
-    togglePoints: ['四个智能体一起生效', '只影响当前 Workspace', '也可以只给某几个智能体启用', '远程服务器和 Windows 本机都支持', '深色、浅色主题都适配'],
+    toggleTitle: '按 Bot、按项目<br>开关 skill',
+    togglePoints: ['四个智能体一起生效', '只影响当前 Bot 或项目', '也可以只给某几个智能体启用', '远程服务器和 Windows 本机都支持', '深色、浅色主题都适配'],
     installTitle: '搜索 skills.sh，<br>或贴 GitHub 链接',
     installPoints: ['边打字边搜，按安装量排序', '点「＋」只装你要的那一个', '贴链接：列出仓库里所有 skill', '同名会先问，旧版本进回收站'],
     globalTitle: '按分类管理<br>整类设为全局',
-    globalPoints: ['给 skill 分类，按分类筛选', '设为全局后，所有项目、所有智能体都能用', '同名冲突、失效链接直接在卡片上提示']
+    globalPoints: ['给 skill 分类，按分类筛选', '设为全局后，所有 Bot 和项目都能用', '同名冲突、失效链接直接在卡片上提示']
   },
   en: {
-    lead: 'One skill library, four agents.<br>Switch skills per workspace.',
+    lead: 'One skill library, four agents.<br>Switch skills per Bot or project.',
     botTitle: 'Bot chats and<br>project chats',
     botPoints: ['In a Bot, set that Bot\'s skills', 'In a project, set the project\'s', 'Separate switches for each', 'One shared library for all'],
     botLabel: 'In a Bot',
     projectLabel: 'In a project',
-    toggleTitle: 'Toggle skills<br>per workspace',
-    togglePoints: ['All four agents at once', 'Only this workspace changes', 'Or enable it for just some agents', 'Remote servers and local Windows', 'Dark and light themes'],
+    toggleTitle: 'Toggle skills per<br>Bot or project',
+    togglePoints: ['All four agents at once', 'Only this Bot or project changes', 'Or enable it for just some agents', 'Remote servers and local Windows', 'Dark and light themes'],
     installTitle: 'Search skills.sh,<br>or paste a GitHub link',
     installPoints: ['Search as you type, sorted by installs', 'Click + to install just that skill', 'A link lists every skill in the repo', 'Same name? It asks first'],
     globalTitle: 'Categories,<br>global in one click',
-    globalPoints: ['Tag skills and filter by category', 'Global: every project, every agent', 'Problems flagged right on the card']
+    globalPoints: ['Tag skills and filter by category', 'Global: every Bot and project', 'Problems flagged right on the card']
   }
 }
 
