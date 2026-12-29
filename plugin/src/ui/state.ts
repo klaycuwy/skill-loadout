@@ -56,6 +56,7 @@ export type PendingAction =
   | { kind: 'local'; skill?: string }
   | { kind: 'globalCategory'; category: string }
   | { kind: 'resolveModified'; skill: string }
+  | { kind: 'skillGlobal'; skill: string }
   | { kind: 'disableMissing'; skill: string }
   | { kind: 'saveTags'; skill: string }
   | { kind: 'renameCategory'; category: string }
@@ -77,6 +78,8 @@ export type PendingModified =
   | { scope: 'agents'; name: string; agents: AgentId[] }
   | { scope: 'missing'; name: string }
   | { scope: 'global'; name: string }
+  /** Turning the skill off globally waits for a decision about an edited global copy. */
+  | { scope: 'globalOff'; name: string }
 
 export type TrashConfirmAction =
   | { kind: 'restoreReplace'; id: string; name: string }
@@ -491,6 +494,16 @@ export function isSkillOn(skill: SkillItem): boolean {
 
 export function isCategoryGlobal(list: ListResult | null, category: string): boolean {
   return (list?.globalCategories ?? []).includes(category)
+}
+
+/** Whether one of the skill's categories is global, also when the skill itself is turned off. */
+export function isInGlobalCategory(list: ListResult | null, skill: SkillItem): boolean {
+  return (skill.tags ?? []).some((tag) => isCategoryGlobal(list, tag))
+}
+
+/** How many skills of the category are turned off globally on their own. */
+export function getGlobalOffCount(list: ListResult | null, category: string): number {
+  return (list?.skills ?? []).filter((s) => s.globalOff === true && s.tags?.includes(category)).length
 }
 
 export function shouldAutoCheckUpdate(

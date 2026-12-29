@@ -2005,6 +2005,10 @@ button:focus-visible, input:focus-visible {
   line-height: 16px;
 }
 
+/* "Turned off globally": in a narrow panel the restore button goes below the words. */
+.status-line--off { flex-wrap: wrap; }
+.status-line--off .status-action { margin-left: 3px; }
+
 .status-line--warning .icon,
 .status-line--danger .icon {
   margin-top: 2px;

@@ -83,6 +83,8 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 **关于全局目录与按智能体启用**：`~/.claude/skills`、`~/.agents/skills`、`~/.codebuddy/skills` 里的 skill 对所有项目都生效。通过 `~/.orca-skill-library/bin/orca-skill global set "<分类名>" on` 可以把库里某个分类（标签）设为全局分类，自动将属于该分类的 skill 同步到三个全局目录（并从已登记工作区移除重复的项目级链接，绝不修改或删除 Orca 内置的 `orca-cli` 等非本工具托管目录）；只有某个 skill 的三个全局目录都已成功链接后，才会清理工作区里的同名启用记录，如果某个工作区就是 home 目录则跳过清理。其它未设为全局的 skill 仍按工作区独立开关，也可使用 `~/.orca-skill-library/bin/orca-skill enable <name> --agents claude,antigravity` 仅为选中的智能体启用（仅启用 Antigravity 时写入 `.agent/skills`）。用 `~/.orca-skill-library/bin/orca-skill global sync` 可以手动重新对账全局目录与工作区清理。
 
+**全局分类里单独关掉一个 skill**（1.3.4 起）：面板里点卡片上的电源按钮，或运行 `~/.orca-skill-library/bin/orca-skill global skill <名字> off`。只移除这个 skill 在各全局目录里由本工具管理的链接和副本（含单独导入的全局链接），分类和其他 skill 不变；之后可以像普通 skill 一样只给某个 Bot 或项目打开。`... global skill <名字> on`（面板里「恢复全局」）复原，并清掉各工作区里的重复启用。全局副本被你改过时先问怎么处理（命令行加 `--modified trash|keep`）。这个设置跟着 skill 走：分类取消全局再设回、改名、移动分类、重装覆盖、删除后还原都保留。
+
 ---
 
 ## 三、本地插件
@@ -182,7 +184,7 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
 
   - `-DryRun`：仅预览会新增/更新/清理哪些 skill，不改动目标端文件。
   - `-AddOnly`（`sync-from-server.ps1` 也支持 `-AddOnly`，`.mjs` 对应 `--add-only`）：只补充目标端缺失的 skill，不覆盖目标端已有的同名 skill（对应 meta 信息也不覆盖）。
-  - `-SyncGlobal`：连同全局分类设置一起同步到目标端 `meta.json`，并在目标端运行 `global sync`（拉取时在本机运行，推送时在服务器运行）。不加时，如果目标端已有全局分类且本次有新增/清理/标签变化，也会自动尝试运行 `global sync`。
+  - `-SyncGlobal`：连同全局分类设置（包括哪些 skill 单独关掉了；不加时目标端保持自己的设置）一起同步到目标端 `meta.json`，并在目标端运行 `global sync`（拉取时在本机运行，推送时在服务器运行）。不加时，如果目标端已有全局分类且本次有新增/清理/标签变化，也会自动尝试运行 `global sync`。
   - `-Prune`：将目标端存在但源端已移除的 skill 通过 CLI 的 `remove` 清理已登记工作区和全局目录链接后移入目标端回收站；如果找不到 `orca-skill` CLI，会退化为只移动库目录并打印警告（不清理工作区/全局链接）。
   - `-Identity` / `--identity`：SSH 私钥路径，支持 `~/` 和 `~\` 开头。
   - `-Server` / `--server`（也可用环境变量 `ORCA_SKILL_SYNC_SERVER` 指定默认值）：服务器地址不能以 `-` 开头，也不能包含空白或控制字符。
@@ -206,7 +208,7 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
 2. 打开右侧的 **Skill Loadout** 面板，确认顶部显示的是这个工作区。面板打开时会自动读取列表，之后可以点 **刷新**。
 3. 面板以「**全局 · 所有项目**」「**本 Workspace · 已启用**」「**本 Workspace · 未启用**」分区展示 skill（「全部」里不重复列出全局分类中的 skill（点进该分类或搜索即可看到），单独设为全局的、需要处理的仍会显示），顶部有查找框（按名称、显示名、说明过滤库里的 skill）和分类筛选区（「全部」和带颜色的分类标签，再点一次已选中的分类会取消勾选、回到「全部」）：
    - 每张 skill 卡片右侧有 Agent logo 按钮（Claude、Antigravity、CodeBuddy、Codex）和一个「全部」按钮：点某个 logo 单独开/关该 Agent，点「全部」一次开/关所有 Agent。Codex 与 Antigravity 共用 `.agents/skills`，开启 Codex 会自动带上 Antigravity，取消 Antigravity 也会同时取消 Codex。已启用的 skill 会排在「已启用」分区。
-   - 顶部分类区可点分类筛选；分类标签上的地球图标可设为/取消全局分类（会弹确认）；右键分类可重命名，拖动分类可排序。
+   - 顶部分类区可点分类筛选；分类标签上的地球图标可设为/取消全局分类（会弹确认）；全局分类的 skill 卡片上有电源按钮，只关掉这一个，关掉后卡片上可「恢复全局」；右键分类可重命名，拖动分类可排序。
    - 卡片上的分类标签可点开分类选择器，把 skill 移动到/添加到其它分类或新建分类；铅笔按钮修改分类与一句话介绍；垃圾桶按钮删除该 skill（移入回收站）。
    - 右上角 ＋ 从 GitHub 安装 skill，⟳ 刷新；**⋯** 菜单里有 **回收站**、**体检**（检查失效链接、同名冲突等问题，能自动修的会出现 **修复** 按钮）和 **显示所有智能体**。
    - 副本被你改过的 skill，关闭或删除时会让你选：**移到回收站并停用**，或 **保留为项目私有**。没选之前什么都不会改。
@@ -278,7 +280,7 @@ Orca → 设置 → 插件 → 找到开发插件 **Skill Loadout**。四个设�
 | `TRASH_NO_SKILL_MD` / 不能还原到技能库 | 这份改过的副本里没有 `SKILL.md`。文件仍在 `~/.orca-skill-library/.trash/<id>/`，请手动取回。 |
 | `TRASH_NOT_FOUND` / 回收站中已找不到该记录 | 该条目可能已被还原或永久删除；刷新回收站列表。 |
 | `SKILL_EXISTS` / 库中已存在同名 Skill | 还原时目标名称已在库中存在；选择「覆盖还原」或先处理库中的同名 Skill。 |
-| `SKILL_IS_GLOBAL` / 该 Skill 属于全局分类 | 全局分类里的 Skill 自动安装到所有项目和所有 Agent，不能在单个工作区里单独开关。 |
+| `SKILL_IS_GLOBAL` / 该 Skill 属于全局分类 | 全局分类里的 Skill 自动安装到所有项目和所有 Agent，不能在单个工作区里单独开关。想单独控制某一个，先把它从全局里单独关掉（卡片上的电源按钮，或 `global skill <名字> off`）。 |
 | `invalid_name` / `INVALID_NAME` / Skill 名称无效 | 名称不符合规则，或是保留名（`toString`、`CON`、`NUL.txt`、以 `.` 结尾等）。 |
 | `invalid_agent` / Agent 参数无效、`invalid_tag` / `INVALID_TAG` / 分类格式无效 | 检查传入的 Agent id 或分类格式（分类 1–32 字符，不能含逗号或换行，最多 20 个）。 |
 | `invalid_input` / `invalid_path` / 操作失败 | 请求参数或路径无效（例如下载 token 格式不对、路径含控制字符）；重新选择/填写后重试。 |

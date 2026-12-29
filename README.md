@@ -100,6 +100,7 @@ Skill Loadout works in both: the chats you have with an Orca Bot and the ones yo
 
 - Tag skills with categories and filter by them
 - Make a whole category **global**: every project, every agent
+- Turn **one skill** of a global category off (the power button on its card): the rest stays global, you can still switch it on for a single Bot or project, and **Restore global** brings it back
 - Name conflicts and broken links show up right on the card
 - The **health check** in the **⋯** menu finds problems and fixes what it can
 
@@ -237,6 +238,7 @@ orca-skill --workspace <path> disable my-skill --modified trash  # you edited it
 orca-skill install https://github.com/<owner>/<repo>          # scan a repo for skills
 orca-skill tags my-skill "01 Dev"                            # set categories
 orca-skill global set "01 Dev" on                            # make a category global
+orca-skill global skill my-skill off                         # all but this one ("on" to restore)
 orca-skill doctor --fix                                      # check and repair links
 orca-skill remove my-skill                                   # move to the recycle bin
 orca-skill trash restore <id>                                # bring it back

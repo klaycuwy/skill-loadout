@@ -12,7 +12,7 @@ The panel follows Orca's language: Chinese when Orca is set to Chinese, English 
 - 从 ＋ 进入「导入本地 skill」可取消忽略，地球旁的断链按钮可撤销该 skill 导入的全局链接
 - 每个 Bot、每个项目（worktree）各有一套开关，也可以只给指定的智能体启用。在 Bot 里 Claude Code、Codex、Antigravity 共用同一个 skill 文件夹，三者分不开
 - 查找框按名称、显示名、说明过滤库里的 skill
-- 按分类管理 skill，整类设为"全局"后对所有项目生效
+- 按分类管理 skill，整类设为"全局"后对所有项目生效；其中某一个可以单独关掉（卡片上的电源按钮），分类里其他的不变，随时能恢复全局
 - 面板右上角 ＋ 搜索 skills.sh 目录或从公开 GitHub 仓库检测并安装 skill（输入搜索词时会将关键词发送到 `skills.sh`）
 - 删除的 skill 进回收站，可以还原；你改过的副本在关闭或删除前会先问你怎么处理
 - 远程 Linux 服务器、Linux 本机和 Windows 本机 Workspace 都支持
@@ -83,7 +83,8 @@ The worker declares 23 panel requests (types in [`src/protocol.ts`](./src/protoc
 
 `skills.target`, `skills.list`, `skills.enable {names, workspaceId?}`,
 `skills.disable {names, modified?, workspaceId?}`, `skills.setAgents {name, agents, modified?, workspaceId?}`,
-`skills.resolveGlobal {name, modified, workspaceId?}`, `skills.discover`, `skills.local`, `skills.resync`,
+`skills.resolveGlobal {name, modified, workspaceId?}`,
+`skills.globalSkill {name, on, modified?, workspaceId?}`, `skills.discover`, `skills.local`, `skills.resync`,
 `skills.setGlobalCategory {category, global, workspaceId?}`, `skills.doctor {fix?, modified?, workspaceId?}`,
 `skills.setTags {name, tags, workspaceId?}`, `skills.remove {name, dryRun?, modified?, workspaceId?}`,
 `skills.trashList {workspaceId?}`, `skills.trashRestore {id, replace?, workspaceId?}`,

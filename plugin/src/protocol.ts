@@ -83,6 +83,8 @@ export type SkillItem = {
   enabled: boolean
   agents?: AgentId[]
   global?: boolean
+  /** Turned off globally on its own, whatever its categories say (`global` is then false). */
+  globalOff?: boolean
   globalTargets?: { id: string; agents: string[]; explicit: boolean }[]
   globalLinks?: Record<string, LinkInfo>
   links: Record<string, LinkInfo>
@@ -121,6 +123,8 @@ export type Discovery = OrcaSkillResult & { skills: LocalSkill[] }
 export type ListResult = OrcaSkillResult & {
   /** Version of the `orca-skill` that answered; tools older than 1.3.4 do not send it. */
   cliVersion?: string
+  /** The CLI knows `global skill <name> off|on`; absent from older ones. */
+  canGlobalOff?: boolean
   canDiscover?: boolean
   /** Skills with at least one stale mirror across registered workspaces or global targets. */
   staleMirrors?: string[]
@@ -213,6 +217,14 @@ export type ModifiedCopy = {
 export type GlobalResolveResult = OrcaSkillResult & {
   command: 'global'
   action: 'resolve'
+  settled: { action: 'trashed' | 'kept'; path: string; trashId?: string }[]
+}
+
+export type GlobalSkillResult = OrcaSkillResult & {
+  command: 'global'
+  action: 'skill'
+  /** What the library says when the command ended. */
+  off: boolean
   settled: { action: 'trashed' | 'kept'; path: string; trashId?: string }[]
 }
 
@@ -387,6 +399,11 @@ declare module 'orca' {
     'skills.resolveGlobal': {
       input: { name: string; modified: ModifiedChoice; workspaceId?: string }
       output: SkillsResponse<GlobalResolveResult>
+    }
+    /** Turns one skill of a global category off everywhere (`on: false`), or back on. */
+    'skills.globalSkill': {
+      input: { name: string; on: boolean; modified?: ModifiedChoice; workspaceId?: string }
+      output: SkillsResponse<GlobalSkillResult>
     }
     'skills.doctor': { input: { fix?: boolean; modified?: ModifiedChoice; workspaceId?: string } | undefined; output: SkillsResponse<DoctorResult> }
     'skills.resync': {

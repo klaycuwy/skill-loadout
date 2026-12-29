@@ -219,13 +219,32 @@ export const GLOBAL_DISABLE_CONFIRM = (): string =>
     'These skills will be removed from every Bot and project. Turn them on one by one when you need them.'
   )
 
-export function formatGlobalEnableConfirm(category: string, count: number, location?: Location): string {
+/** `off` of the category's `count` skills are turned off on their own and stay so. */
+export function formatGlobalEnableConfirm(category: string, count: number, location?: Location, off = 0): string {
   const local = location === 'local'
-  return L(
-    `${q(category)}里的 ${count} 个 skill 会安装到${local ? '本机' : '服务器'}上所有 Bot 和项目、所有 Agent，并从各处的单独设置中移除。`,
-    `The ${count} ${count === 1 ? 'skill' : 'skills'} in ${q(category)} will be installed in every Bot and project on ${local ? 'this computer' : 'the server'}, for every agent, replacing their separate settings.`
+  const installed = count - off
+  if (off > 0 && installed === 0) {
+    return L(
+      `${q(category)}里的 ${count} 个 skill 都单独关闭过，设为全局后仍保持关闭。`,
+      `Every skill in ${q(category)} is turned off on its own and stays off after it becomes global.`
+    )
+  }
+  const text = L(
+    `${q(category)}里的 ${installed} 个 skill 会安装到${local ? '本机' : '服务器'}上所有 Bot 和项目、所有 Agent，并从各处的单独设置中移除。`,
+    `The ${installed} ${installed === 1 ? 'skill' : 'skills'} in ${q(category)} will be installed in every Bot and project on ${local ? 'this computer' : 'the server'}, for every agent, replacing their separate settings.`
+  )
+  if (off === 0) return text
+  return text + L(
+    `另有 ${off} 个单独关闭过的保持关闭。`,
+    ` ${off} turned off on ${off === 1 ? 'its own stays' : 'their own stay'} off.`
   )
 }
+
+export const GLOBAL_OFF_TOOLTIP = (): string =>
+  L('只关闭这一个（分类里其他的不变）', 'Turn off only this one (the rest of the category stays)')
+export const GLOBAL_OFF_STATUS = (): string => L('已从全局单独关闭', 'Turned off globally')
+export const GLOBAL_RESTORE_LABEL = (): string => L('恢复全局', 'Restore global')
+export const GLOBAL_RESTORED_NOTICE = (): string => L('已恢复全局', 'Global again')
 
 export function formatAgentTooltip(label: string, on: boolean): string {
   return on ? L(`${label}：已安装，点击移除`, `${label}: on, click to remove`) : L(`${label}：点击安装`, `${label}: click to install`)
@@ -235,10 +254,17 @@ export function formatAllAgentsTooltip(allOn: boolean): string {
   return allOn ? L('从所有 Agent 移除', 'Remove from all agents') : L('给所有 Agent 安装', 'Install for all agents')
 }
 
-export function formatGlobalToggleTooltip(category: string, isGlobal: boolean): string {
-  return isGlobal
-    ? L(`${q(category)}已设为全局，点击取消全局`, `${q(category)} is global, click to undo`)
-    : L(`将${q(category)}设为全局（所有 Bot 和项目、所有 Agent）`, `Make ${q(category)} global (every Bot and project, every agent)`)
+export function formatGlobalToggleTooltip(category: string, isGlobal: boolean, off = 0): string {
+  if (isGlobal) {
+    return off > 0
+      ? L(`${q(category)}已设为全局（其中 ${off} 个已单独关闭），点击取消全局`, `${q(category)} is global (${off} turned off on ${off === 1 ? 'its' : 'their'} own), click to undo`)
+      : L(`${q(category)}已设为全局，点击取消全局`, `${q(category)} is global, click to undo`)
+  }
+  const kept = off > 0 ? L(`；${off} 个单独关闭的会保持关闭`, `; ${off} turned off on ${off === 1 ? 'its own stays' : 'their own stay'} off`) : ''
+  return L(
+    `将${q(category)}设为全局（所有 Bot 和项目、所有 Agent${kept}）`,
+    `Make ${q(category)} global (every Bot and project, every agent${kept})`
+  )
 }
 
 /** However many commits behind, an update always goes straight to the latest one. */

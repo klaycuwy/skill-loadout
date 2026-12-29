@@ -4876,3 +4876,234 @@ test('1.3.4: panel wording fits bots and projects', async () => {
   })
   controller.dispose()
 })
+
+// ---- 1.3.4: one skill of a global category turned off on its own ----
+
+const CATEGORY = '通用'
+const GLOBAL_COVERAGE = [
+  { id: 'claude', agents: ['Claude Code'], explicit: false },
+  { id: 'codebuddy', agents: ['CodeBuddy'], explicit: false },
+  { id: 'agents', agents: ['Codex', 'Antigravity'], explicit: false }
+]
+
+/** A library with one global category; `off` names the skills turned off on their own. */
+function offList(path: string, off: string[], extra: Partial<ListResult> = {}): ListResult {
+  const skills = ['alpha', 'beta', 'gamma'].map((name) =>
+    off.includes(name)
+      ? makeSkillFixture(path, LIB, name, { tags: [CATEGORY], agents: [], globalOff: true, globalTargets: [] })
+      : makeSkillFixture(path, LIB, name, { tags: [CATEGORY], global: true, globalTargets: GLOBAL_COVERAGE })
+  )
+  return makeListResultFixture(path, LIB, skills, { globalCategories: [CATEGORY], canGlobalOff: true, ...extra })
+}
+
+/** A panel over a fake CLI that remembers which skills are off. `answer` overrides one request. */
+async function offPanel(
+  options: {
+    off?: string[]
+    list?: Partial<ListResult>
+    answer?: (input: { name: string; on: boolean; modified?: string }) => unknown
+  } = {}
+) {
+  const off = new Set(options.off ?? [])
+  const calls: { name: string; on: boolean; modified?: string; workspaceId?: string }[] = []
+  let focused = remoteTarget
+  const bridge = createMockBridge({
+    requests: {
+      'skills.target': () => ({ ok: true, target: focused }),
+      'skills.list': () => ({ ok: true, target: focused, result: offList(focused.path, [...off], options.list) }),
+      'skills.globalSkill': (input) => {
+        const request = input as (typeof calls)[number]
+        calls.push(request)
+        const special = options.answer?.(request)
+        if (special !== undefined) return special
+        if (request.on) off.delete(request.name)
+        else off.add(request.name)
+        return { ok: true, target: focused, result: { ok: true, command: 'global', action: 'skill', off: !request.on, errors: [] } }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  const html = () => renderPanelHtml(controller.getState(), TEST_ASSETS)
+  /** The HTML of one skill's card, or '' when it is not shown. */
+  const card = (name: string) => html().split('<div class="skill-group">').find((part) => part.includes(`class="skill-card`) && part.includes(`data-skill="${name}"`)) ?? ''
+  return { controller, calls, card, html, off, focus: (target: TargetInfo) => { focused = target } }
+}
+
+test('global off: a healthy global card offers to turn off only that skill, in words', async () => {
+  const panel = await offPanel()
+  panel.controller.selectCategory(CATEGORY)
+  assert.ok(panel.card('beta').includes('data-action="global-off"'))
+  assert.ok(panel.card('beta').includes('只关闭这一个（分类里其他的不变）'))
+  await inEnglish(() => {
+    assert.ok(panel.card('beta').includes('Turn off only this one (the rest of the category stays)'))
+  })
+  panel.controller.dispose()
+})
+
+test('global off: an older CLI, a plain skill and an imported link get no such button', async () => {
+  const older = await offPanel({ list: { canGlobalOff: undefined } })
+  older.controller.selectCategory(CATEGORY)
+  assert.ok(older.card('beta') !== '' && !older.html().includes('data-action="global-off"'))
+  await older.controller.setSkillGlobal('beta', false)
+  assert.equal(older.calls.length, 0)
+  older.controller.dispose()
+
+  const solo = makeSkillFixture('/srv/w', LIB, 'solo', {
+    agents: [], tags: ['其他'], globalTargets: [{ id: 'codex', agents: ['Codex'], explicit: true }]
+  })
+  const plain = makeSkillFixture('/srv/w', LIB, 'plain', { agents: [], tags: ['其他'] })
+  const imported = await offPanel({ list: { skills: [solo, plain], globalCategories: [CATEGORY] } })
+  imported.controller.selectCategory('其他')
+  assert.ok(!imported.html().includes('data-action="global-off"'))
+  assert.ok(imported.html().includes('data-action="clear-global"'))
+  imported.controller.dispose()
+})
+
+test('global off: one click turns it off; the card says so, keeps agent switches and stays in 全部', async () => {
+  const panel = await offPanel()
+  panel.controller.selectCategory(CATEGORY)
+  await panel.controller.setSkillGlobal('beta', false)
+  assert.deepEqual(panel.calls, [{ name: 'beta', on: false, workspaceId: remoteTarget.workspaceId }])
+  const beta = panel.card('beta')
+  assert.ok(beta.includes('已从全局单独关闭'))
+  assert.ok(beta.includes('data-action="global-on"') && beta.includes('恢复全局'))
+  assert.ok(beta.includes('data-action="toggle-agent"'))
+  assert.ok(!beta.includes('data-action="global-off"'))
+  // The others stay as they were.
+  assert.ok(panel.card('alpha').includes('data-action="global-off"'))
+
+  panel.controller.selectCategory(null)
+  assert.ok(panel.card('beta').includes('已从全局单独关闭'), '全部 still shows it')
+  assert.equal(panel.card('alpha'), '', 'healthy global skills stay out of 全部, as before')
+  assert.ok(getSkillSections(panel.controller.getState()).disabled.some((s) => s.name === 'beta'))
+  await inEnglish(() => {
+    const card = panel.card('beta')
+    assert.ok(card.includes('Turned off globally'))
+    assert.ok(card.includes('Restore global'))
+    assert.ok(!CJK.test(card.replaceAll(CATEGORY, '')), card)
+  })
+  panel.controller.dispose()
+})
+
+test('global off: restoring sends on and keeps the skill listed, with a notice', async () => {
+  const panel = await offPanel({ off: ['beta'] })
+  await panel.controller.setSkillGlobal('beta', true)
+  assert.deepEqual(panel.calls, [{ name: 'beta', on: true, workspaceId: remoteTarget.workspaceId }])
+  // In 全部 it moves to the 全局 section (folded by default) instead of vanishing.
+  assert.deepEqual(getSkillSections(panel.controller.getState()).global.map((s) => s.name), ['beta'])
+  panel.controller.selectCategory(CATEGORY)
+  assert.ok(panel.card('beta').includes('已恢复全局'))
+  assert.ok(panel.card('beta').includes('data-action="global-off"'))
+  panel.controller.dispose()
+})
+
+test('global off: restore is offered only while the category is global', async () => {
+  const panel = await offPanel({ off: ['beta'], list: { globalCategories: [] } })
+  assert.ok(panel.card('beta') !== '')
+  assert.ok(!panel.html().includes('data-action="global-on"'))
+  assert.ok(!panel.card('beta').includes('已从全局单独关闭'))
+  panel.controller.dispose()
+})
+
+test('global off: a failure shows on the card, with the state read back from disk', async () => {
+  const panel = await offPanel({
+    answer: () => ({
+      ok: false, target: remoteTarget,
+      error: { code: 'IO_ERROR', message: 'EACCES: permission denied' },
+      result: { ok: false, off: false, errors: [{ code: 'IO_ERROR', message: 'EACCES: permission denied' }] }
+    })
+  })
+  panel.controller.selectCategory(CATEGORY)
+  await panel.controller.setSkillGlobal('beta', false)
+  assert.equal(panel.controller.getState().error?.skill, 'beta')
+  assert.ok(panel.html().includes('EACCES'))
+  assert.ok(panel.card('beta').includes('data-action="global-off"'), 'still global')
+  assert.equal(isPanelBusy(panel.controller.getState()), false)
+  panel.controller.dispose()
+})
+
+test('global off: an edited global copy asks first, then repeats with the choice', async () => {
+  const panel = await offPanel({
+    answer: (input) => input.modified ? undefined : {
+      ok: false, target: remoteTarget,
+      error: { code: 'MIRROR_MODIFIED', name: 'beta', message: 'edited' },
+      result: { ok: false, off: false, errors: [{ code: 'MIRROR_MODIFIED', name: 'beta', message: 'edited' }] }
+    }
+  })
+  panel.controller.selectCategory(CATEGORY)
+  await panel.controller.setSkillGlobal('beta', false)
+  assert.equal(panel.controller.getState().error, null)
+  const asked = panel.card('beta')
+  assert.ok(asked.includes('data-role="modified-choice"'))
+  assert.ok(asked.includes('保留在全局目录'))
+  await panel.controller.settleModified('keep')
+  assert.deepEqual(panel.calls.map((c) => [c.on, c.modified]), [[false, undefined], [false, 'keep']])
+  assert.ok(panel.card('beta').includes('已从全局单独关闭'))
+  assert.equal(panel.controller.getState().pendingModified, null)
+  panel.controller.dispose()
+})
+
+test('global off: buttons are disabled and a second click ignored while it runs', async () => {
+  let release = (_value: unknown) => {}
+  const panel = await offPanel({ answer: () => new Promise((resolve) => { release = resolve }) })
+  panel.controller.selectCategory(CATEGORY)
+  const running = panel.controller.setSkillGlobal('beta', false)
+  await flushMicrotasks()
+  assert.equal(isPanelBusy(panel.controller.getState()), true)
+  for (const name of ['alpha', 'beta']) {
+    assert.match(panel.card(name), /data-action="global-off"[^>]*disabled/)
+  }
+  await panel.controller.setSkillGlobal('alpha', false)
+  assert.equal(panel.calls.length, 1)
+  release({ ok: true, target: remoteTarget, result: { ok: true, off: true, errors: [] } })
+  await running
+  assert.equal(isPanelBusy(panel.controller.getState()), false)
+  panel.controller.dispose()
+})
+
+test('global off: an answer arriving after the workspace changed leaves nothing on the new one', async () => {
+  for (const answer of [
+    { ok: false, target: projectB, error: { code: 'MIRROR_MODIFIED', message: 'edited' } },
+    { ok: true, target: remoteTarget, result: { ok: true, off: true, errors: [] } }
+  ]) {
+    let release = (_value: unknown) => {}
+    const panel = await offPanel({ answer: () => new Promise((resolve) => { release = resolve }) })
+    panel.controller.selectCategory(CATEGORY)
+    const running = panel.controller.setSkillGlobal('beta', false)
+    await flushMicrotasks()
+    panel.focus(projectB)
+    release(answer.target === projectB ? answer : { ...answer, target: projectB })
+    await running
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+    const state = panel.controller.getState()
+    assert.equal(state.target?.workspaceId, projectB.workspaceId)
+    assert.equal(state.pendingModified, null)
+    assert.equal(state.pendingAction, null)
+    assert.equal(state.error, null)
+    assert.deepEqual(state.skillNotices, {})
+    panel.controller.dispose()
+  }
+})
+
+test('global off: the category tooltip and confirmation count the skills that stay off', async () => {
+  const on = await offPanel({ off: ['beta'] })
+  assert.ok(on.html().includes('「通用」已设为全局（其中 1 个已单独关闭），点击取消全局'))
+  await inEnglish(() => {
+    assert.ok(on.html().includes('&quot;通用&quot; is global (1 turned off on its own), click to undo'))
+  })
+  on.controller.dispose()
+
+  const off = await offPanel({ off: ['beta'], list: { globalCategories: [] } })
+  assert.ok(off.html().includes('1 个单独关闭的会保持关闭'))
+  off.controller.toggleGlobalCategoryConfirm(CATEGORY)
+  assert.ok(off.html().includes('「通用」里的 2 个 skill 会安装到'))
+  assert.ok(off.html().includes('另有 1 个单独关闭过的保持关闭'))
+  await inEnglish(() => {
+    const html = off.html()
+    assert.ok(html.includes('The 2 skills in &quot;通用&quot; will be installed'))
+    assert.ok(html.includes('1 turned off on its own stays off'))
+  })
+  off.controller.dispose()
+})

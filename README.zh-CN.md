@@ -95,6 +95,7 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 
 - 给 skill 打分类，按分类筛选；右键改名、拖动排序
 - 把整个分类设为**全局**：所有项目、所有智能体都能用
+- 全局分类里可以**单独关掉一个 skill**（点卡片上的电源按钮）：其他的照常全局，这个仍可只给某个 Bot 或项目打开，点**恢复全局**即可复原
 - 同名冲突、失效链接直接在卡片上提示
 - **⋯** 菜单里的**体检**检查问题，能自动修的一键修复
 
@@ -225,6 +226,7 @@ orca-skill --workspace <路径> disable my-skill --modified trash  # 副本被�
 orca-skill install https://github.com/<owner>/<repo>          # 检测仓库里的 skill
 orca-skill tags my-skill "01 开发协作"                        # 设置分类
 orca-skill global set "01 开发协作" on                        # 把分类设为全局
+orca-skill global skill my-skill off                         # 只关掉这一个（on 恢复）
 orca-skill doctor --fix                                      # 检查并修复链接
 orca-skill remove my-skill                                   # 移入回收站
 orca-skill trash restore <id>                                # 从回收站还原

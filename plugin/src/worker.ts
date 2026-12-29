@@ -13,6 +13,7 @@ import type {
   CheckUpdateResult,
   Discovery,
   GlobalResolveResult,
+  GlobalSkillResult,
   LocalResult,
   PluginActionResponse,
   ResyncResult,
@@ -111,6 +112,7 @@ function resultArrayFields(command: SkillCommand): readonly string[] {
       return ['workspaces']
     case 'global':
       if (command.action === 'resolve') return ['settled']
+      if (command.action === 'skill') return ['settled', 'linked', 'removed', 'conflicts', 'workspacesCleaned']
       return ['linked', 'removed', 'conflicts', 'workspacesCleaned']
     case 'install':
       return 'url' in command ? ['candidates'] : ['installed', 'failed']
@@ -445,6 +447,14 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
         if (!modified) throw new SkillSyncError('invalid_input', 'modified must be "trash" or "keep".')
         return { subcommand: 'global', action: 'resolve', name: validateSkillName(raw.name), modified }
       }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId) as Promise<SkillsResponse<GlobalResolveResult>>
+    )
+    orca.panels.handle('skills.globalSkill', (input, { signal }) =>
+      handle(() => {
+        const raw = (input ?? {}) as { name?: unknown; on?: unknown; modified?: unknown }
+        if (typeof raw.on !== 'boolean') throw new SkillSyncError('invalid_input', 'on must be a boolean.')
+        const modified = validateModifiedChoice(raw.modified)
+        return { subcommand: 'global', action: 'skill', name: validateSkillName(raw.name), off: !raw.on, modified }
+      }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId) as Promise<SkillsResponse<GlobalSkillResult>>
     )
     orca.panels.handle('skills.doctor', (input, { signal }) =>
       handle(

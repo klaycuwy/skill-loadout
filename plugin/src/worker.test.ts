@@ -970,6 +970,26 @@ test('the choice about edited copies reaches the CLI, and anything else is refus
   assert.equal(fake.commands.length, 6)
 })
 
+test('turning one skill off globally reaches the CLI as global skill, and bad input is refused', async () => {
+  const { fake, worker } = await start(answers(LIST))
+  await worker.request('skills.globalSkill', { name: 'alpha', on: false })
+  await worker.request('skills.globalSkill', { name: 'alpha', on: false, modified: 'keep' })
+  await worker.request('skills.globalSkill', { name: 'alpha', on: true })
+  assert.match(fake.commands[0]!, / global skill --workspace .* -- 'alpha' 'off'/)
+  assert.match(fake.commands[1]!, / global skill --modified keep .* -- 'alpha' 'off'/)
+  assert.match(fake.commands[2]!, / global skill --workspace .* -- 'alpha' 'on'/)
+  for (const input of [{ name: 'alpha' }, { name: 'alpha', on: 'yes' }, { name: '../x', on: false }, { name: 'alpha', on: false, modified: 'x; rm' }]) {
+    const bad = await worker.request('skills.globalSkill', input as never)
+    assert.equal(bad.ok, false, JSON.stringify(input))
+  }
+  assert.equal(fake.commands.length, 3)
+  const failed = { ok: false, command: 'global', action: 'skill', name: 'alpha', off: false, settled: [], linked: [], removed: [], conflicts: [], workspacesCleaned: [], errors: [] }
+  const touched = { ...failed, removed: [{ name: 'alpha' }] }
+  assert.equal(isUsableFailedResult({ subcommand: 'global', action: 'skill', name: 'alpha', off: true }, touched), true)
+  // Nothing touched (an edited copy, say): only the error goes to the panel.
+  assert.equal(isUsableFailedResult({ subcommand: 'global', action: 'skill', name: 'alpha', off: true }, { ok: false, errors: [] }), false)
+})
+
 test('a remove blocked only by an edited global copy still tells the panel which copy', () => {
   const blocked = {
     ok: false, command: 'remove', workspace: '/w', library: '/lib', name: 'a', dryRun: true, workspaces: [], trashedTo: null, errors: [],

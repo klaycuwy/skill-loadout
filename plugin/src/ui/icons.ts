@@ -152,3 +152,7 @@ export function iconEye(size = 15): string {
 export function iconMore(size = 15): string {
   return svg(size, '<circle cx="5" cy="13" r="1"/><circle cx="12" cy="13" r="1"/><circle cx="19" cy="13" r="1"/>')
 }
+
+export function iconPower(size = 13): string {
+  return svg(size, '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>')
+}

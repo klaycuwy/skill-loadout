@@ -8,6 +8,7 @@ import {
   type LocalAction,
   type LocalChoice,
   type GlobalResolveResult,
+  type GlobalSkillResult,
   type GlobalResult,
   type InstallResult,
   type InstallScanResult,
@@ -31,6 +32,7 @@ import {
   type UpdateResult
 } from '../protocol'
 import {
+  GLOBAL_RESTORED_NOTICE,
   computeNextAgents,
   formatInstallDone,
   formatSearchCandidateProblem,
@@ -1075,7 +1077,52 @@ export class PanelController {
     if (!pending || isPanelBusy(this.state)) return
     if (pending.scope === 'agents') await this.setSkillAgents(pending.name, pending.agents, false, 'all', choice)
     else if (pending.scope === 'missing') await this.disableMissing(pending.name, choice)
+    else if (pending.scope === 'globalOff') await this.setSkillGlobal(pending.name, false, choice)
     else await this.resolveGlobalCopies(pending.name, choice)
+  }
+
+  /** Turns one skill of a global category off everywhere, or back on. */
+  async setSkillGlobal(name: string, on: boolean, modified?: ModifiedChoice): Promise<void> {
+    if (isPanelBusy(this.state)) return
+    const { list } = this.state
+    if (!list?.canGlobalOff || !list.skills.some((s) => s.name === name)) return
+    const notices = { ...this.state.skillNotices }
+    delete notices[name]
+    this.patchState({
+      pendingAction: { kind: 'skillGlobal', skill: name },
+      pendingModified: null,
+      pendingDelete: null,
+      editingTags: null,
+      skillNotices: notices,
+      error: null
+    })
+    let response: SkillsResponse<GlobalSkillResult>
+    try {
+      response = (await this.bridge.plugin.request(
+        'skills.globalSkill',
+        { name, on, ...(modified ? { modified } : {}), ...this.workspaceGuard() },
+        { signal: this.signal, timeoutMs: 60_000 }
+      )) as SkillsResponse<GlobalSkillResult>
+    } catch (err) {
+      response = failure<GlobalSkillResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(response)) return
+    // The folders may have changed even when part of it failed, so always show the real state.
+    await this.fetchList()
+    if (this.signal.aborted || this.disposed) return
+    // An edited global copy: nothing was changed, the user decides what happens to it first.
+    const ask = !on && !modified && response.error?.code === 'MIRROR_MODIFIED'
+    this.patchState({
+      pendingAction: null,
+      ...(ask
+        ? { pendingModified: { scope: 'globalOff', name } }
+        : !response.ok && response.error
+          ? { error: { ...response.error, skill: name } }
+          // A healthy global skill leaves 全部; the notice keeps the card where it was clicked.
+          : on ? { skillNotices: { ...this.state.skillNotices, [name]: GLOBAL_RESTORED_NOTICE() } } : {})
+    })
+    this.drainQueuedRefresh()
   }
 
   private async resolveGlobalCopies(name: string, modified: ModifiedChoice): Promise<void> {

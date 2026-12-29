@@ -2,6 +2,7 @@ import { AGENT_IDS, type AgentDef, type AgentId, type DoctorResult, type SkillEr
 import type { PanelController } from './controller'
 import { L } from './i18n'
 import {
+  iconPower,
   iconAlertTriangle,
   iconBrand,
   iconChevronRight,
@@ -53,6 +54,9 @@ import {
   formatAllAgentsTooltip,
   formatDoctorIssue,
   formatGlobalEnableConfirm,
+  GLOBAL_OFF_STATUS,
+  GLOBAL_OFF_TOOLTIP,
+  GLOBAL_RESTORE_LABEL,
   formatGlobalToggleTooltip,
   formatRemoveConfirm,
   formatShortDescription,
@@ -80,6 +84,8 @@ import {
   categoryColorIndex
 } from './messages'
 import {
+  getGlobalOffCount,
+  isInGlobalCategory,
   canInstallCandidate,
   cliNoticeKey,
   getCategorySkillCount,
@@ -633,7 +639,7 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
       }
       const active = state.selectedTag === tag
       const isGlobal = globalSet.has(tag)
-      const globeTip = formatGlobalToggleTooltip(tag, isGlobal)
+      const globeTip = formatGlobalToggleTooltip(tag, isGlobal, getGlobalOffCount(state.list, tag))
       return `<div class="cat-chip cat-chip--has-globe ${colorClass}${active ? ' cat-chip--active' : ''}${isGlobal ? ' cat-chip--global' : ''}" data-category-chip="${escapeHtml(tag)}" draggable="${isBusy ? 'false' : 'true'}">
         <button type="button" class="cat-chip-label" data-action="select-tag" data-tag="${escapeHtml(tag)}" aria-pressed="${active ? 'true' : 'false'}" title="${escapeHtml(tag)}${L('（右键重命名，拖动排序）', ' (right-click to rename, drag to reorder)')}">
           ${active ? `<span class="cat-check">${iconCheck(11)}</span>` : '<span class="cat-dot" aria-hidden="true"></span>'}<span class="cat-chip-name">${escapeHtml(tag)}</span><span class="cat-chip-count">${count}</span>
@@ -652,7 +658,7 @@ function renderCategorySection(state: PanelState, isBusy: boolean): string {
     const { category, targetGlobal } = state.pendingGlobalConfirm
     const count = getCategorySkillCount(state.list, category)
     const msg = targetGlobal
-      ? formatGlobalEnableConfirm(category, count, state.target?.location)
+      ? formatGlobalEnableConfirm(category, count, state.target?.location, getGlobalOffCount(state.list, category))
       : GLOBAL_DISABLE_CONFIRM()
     const confirmLabel = targetGlobal ? L('确认设为全局', 'Make global') : L('确认取消全局', 'Undo global')
     const btnTone = targetGlobal ? 'dialog-btn--primary' : 'dialog-btn--warning'
@@ -817,7 +823,14 @@ function renderSkillCard(
     ).join('')
     const tip = isGlobal ? L('移除单独导入的全局链接，保留分类设置', 'Remove imported global links and keep category settings') :
       L('关闭此 skill 的全部全局链接', 'Turn off all global links for this skill')
+    // Only this skill: its category and the other skills in it stay global.
+    const offTip = GLOBAL_OFF_TOOLTIP()
+    const isTurning = state.pendingAction?.kind === 'skillGlobal' && state.pendingAction.skill === skill.name
+    const offButton = isGlobal && state.list?.canGlobalOff
+      ? `<button type="button" class="icon-btn icon-btn--sm" data-action="global-off" data-skill="${escapeHtml(skill.name)}" title="${offTip}" aria-label="${offTip}"${isBusy ? ' disabled' : ''}>${isTurning ? iconSpinner(12) : iconPower(13)}</button>`
+      : ''
     row1Right = `<div class="global-coverage" title="${L('全局', 'Global')}">${iconGlobe(13)}${logos}
+      ${offButton}
       ${coverage.some((t) => t.explicit) ? `<button class="icon-btn" data-action="clear-global" data-skill="${escapeHtml(skill.name)}" title="${tip}" aria-label="${tip}"${isBusy ? ' disabled' : ''}>${iconUnlink(13)}</button>` : ''}
     </div>` + row1Right
   }
@@ -872,6 +885,14 @@ function renderSkillCard(
     })
     .join('')
 
+  const offHtml = skill.globalOff && isInGlobalCategory(state.list, skill)
+    ? `<div class="skill-status"><span class="status-line status-line--neutral status-line--off">${iconGlobe(12)}<span>${GLOBAL_OFF_STATUS()}</span>${
+        state.list?.canGlobalOff
+          ? `<button type="button" class="status-action" data-action="global-on" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${state.pendingAction?.kind === 'skillGlobal' && state.pendingAction.skill === skill.name ? iconSpinner(11) : GLOBAL_RESTORE_LABEL()}</button>`
+          : ''
+      }</span></div>`
+    : ''
+
   const modifiedHtml = pendingModified
     ? renderModifiedChoice(
         skill.name,
@@ -879,7 +900,7 @@ function renderSkillCard(
         // version back, it does not turn anything off.
         pendingModified.scope === 'global' && (isGlobal || Boolean(skill.globalTargets?.length)) ? 'relink' : 'turn-off',
         isBusy,
-        pendingModified.scope === 'global'
+        pendingModified.scope === 'global' || pendingModified.scope === 'globalOff'
       )
     : ''
 
@@ -957,6 +978,7 @@ function renderSkillCard(
       ${summaryHtml}
       ${row3Html}
       ${row1Right}
+      ${offHtml}
       ${statusHtml}
       ${renderSkillCategoryPicker(skill, state, isBusy)}
       ${tagEditorHtml}
@@ -1215,8 +1237,8 @@ const FOCUS_FALLBACK: Record<string, readonly string[]> = {
   'tag-input': ['edit-tags'],
   'summary-input': ['edit-tags'],
   'cancel-delete': ['start-delete'],
-  'settle-modified': ['ask-modified', 'toggle-all-agents'],
-  'cancel-modified': ['ask-modified', 'toggle-all-agents', 'disable-missing'],
+  'settle-modified': ['ask-modified', 'global-off', 'toggle-all-agents'],
+  'cancel-modified': ['ask-modified', 'global-off', 'toggle-all-agents', 'disable-missing'],
   'clear-filter': ['filter-input']
 }
 
@@ -1522,6 +1544,10 @@ export function mountPanelView(
         break
       case 'local-import':
         void controller.updateLocal('import-local')
+        break
+      case 'global-off':
+      case 'global-on':
+        if (btn.dataset.skill) void controller.setSkillGlobal(btn.dataset.skill, action === 'global-on')
         break
       case 'clear-global':
         void controller.updateLocal('clear-global', btn.dataset.skill)

@@ -39,6 +39,7 @@ export type SkillCommand =
   | { subcommand: 'trash'; action: 'empty' }
   | { subcommand: 'global'; action: 'set'; category: string; global: boolean }
   | { subcommand: 'global'; action: 'resolve'; name: string; modified: ModifiedChoice }
+  | { subcommand: 'global'; action: 'skill'; name: string; off: boolean; modified?: ModifiedChoice }
   | { subcommand: 'install'; url: string }
   | { subcommand: 'install'; from: string; names: readonly string[]; replace?: boolean }
 
@@ -231,6 +232,8 @@ export function buildSkillArgv(command: SkillCommand, options: LocalBuildOptions
     else args.push('--', validateInstallUrl(command.url))
   } else if (command.subcommand === 'global' && command.action === 'resolve') {
     args.push('--', validateSkillName(command.name))
+  } else if (command.subcommand === 'global' && command.action === 'skill') {
+    args.push('--', validateSkillName(command.name), command.off ? 'off' : 'on')
   } else if (command.subcommand === 'global') {
     args.push('--', validateCategory(command.category), command.global ? 'on' : 'off')
   } else if (command.subcommand === 'resync' && command.names && command.names.length > 0) {
@@ -279,6 +282,8 @@ export function buildSkillCommand(command: SkillCommand, options: BuildOptions):
     else words.push('--', quoteValue(validateInstallUrl(command.url)))
   } else if (command.subcommand === 'global' && command.action === 'resolve') {
     words.push('--', quoteValue(validateSkillName(command.name)))
+  } else if (command.subcommand === 'global' && command.action === 'skill') {
+    words.push('--', quoteValue(validateSkillName(command.name)), quoteValue(command.off ? 'off' : 'on'))
   } else if (command.subcommand === 'global') {
     words.push(
       '--',
