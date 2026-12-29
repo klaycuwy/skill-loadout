@@ -26,6 +26,7 @@ import {
   getExpectedSkillDir,
   getLibrarySkillsDir,
   getTrashRoot,
+  isInGlobalCategory,
   isSkillGlobal,
   readLibraryMeta,
   writeLibraryMeta,
@@ -245,7 +246,8 @@ function adoptLocal(ctx, meta, row, index) {
   const previous = meta.skills[name] || {};
   const ids = new Set(previous.globalTargets || []);
   for (const s of placements) {
-    if (s.scope === 'global' && !(row.category && GLOBAL_TARGETS.some((t) => t.id === s.target))) ids.add(s.target);
+    // What a global category covers is not recorded as an imported link, also while the skill is turned off.
+    if (s.scope === 'global' && !(isInGlobalCategory(meta, name) && GLOBAL_TARGETS.some((t) => t.id === s.target))) ids.add(s.target);
   }
   const next = { ...meta, skills: { ...meta.skills, [name]: { ...previous, globalTargets: [...ids] } } };
   const projects = new Map();

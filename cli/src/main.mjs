@@ -153,14 +153,14 @@ export function runCli(argv) {
     opts.command === 'disable' ||
     opts.command === 'remove' ||
     (opts.command === 'doctor' && opts.fix) ||
-    (opts.command === 'global' && opts.positionals[0] === 'resolve');
+    (opts.command === 'global' && ['resolve', 'skill'].includes(opts.positionals[0]));
   if (!takesModified && opts.modified !== undefined) {
     const payload = {
       ok: false,
       command: opts.command,
       workspace: fallbackWorkspace,
       library,
-      errors: [makeError('USAGE_ERROR', '--modified is only valid with enable, disable, remove, doctor --fix and global resolve')],
+      errors: [makeError('USAGE_ERROR', '--modified is only valid with enable, disable, remove, doctor --fix, global resolve and global skill')],
     };
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;

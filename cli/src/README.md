@@ -43,7 +43,7 @@ node scripts/bundle-cli.mjs --check  # verify both generated bundles are up to d
 16. `commands/import.mjs` — `import` command, `isPathInside`, safe source scanning with limits and symlink guard.
 17. `commands/install.mjs` — Two-step GitHub `install` (`install <url>` / `install --from <token>`), `parseGithubUrl`, `resyncReplacedSkill`.
 18. `commands/doctor.mjs` — `doctor` / `doctor --fix` health checks and repairs.
-19. `commands/global.mjs` — `global`, `global set`, `global sync`, and `global resolve` commands.
+19. `commands/global.mjs` — `global`, `global set`, `global skill`, `global sync`, and `global resolve` commands.
 20. `commands/tags.mjs` — `tags` command.
 21. `commands/remove.mjs` — `remove` / `remove --dry-run` command (moves skill to trash and cleans links/records).
 22. `commands/trash.mjs` — `trash` (`list` / `restore` / `delete` / `empty`) commands.

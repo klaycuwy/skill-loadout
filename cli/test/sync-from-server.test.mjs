@@ -132,6 +132,40 @@ describe('scripts/sync-from-server.mjs applySyncedLibrary', () => {
     }
   });
 
+  test('a skill turned off globally: each side keeps its own setting unless --sync-global', () => {
+    const root = makeTempRoot('orca-skill-off-from-');
+    try {
+      const source = path.join(root, 'source-lib');
+      const target = path.join(root, 'target-lib');
+      const write = (lib, skills) => {
+        for (const name of Object.keys(skills)) createSkillDir(path.join(lib, 'skills'), name, `# ${name}\n`);
+        fs.writeFileSync(path.join(lib, 'meta.json'), JSON.stringify({ version: 1, globalCategories: ['g'], skills }));
+      };
+      // "off-there": off at the source only; "off-here": off at the target only, and the source has no
+      // entry for "no-entry", which is off at the target.
+      write(source, { 'off-there': { tags: ['g'], globalOff: true }, 'off-here': { tags: ['g'] }, fresh: { tags: ['g'], globalOff: true } });
+      createSkillDir(path.join(source, 'skills'), 'no-entry', '# no-entry\n');
+      write(target, { 'off-there': { tags: ['g'] }, 'off-here': { tags: ['old'], globalOff: true }, 'no-entry': { globalOff: true } });
+      const offIn = () => {
+        const { skills } = JSON.parse(fs.readFileSync(path.join(target, 'meta.json'), 'utf8'));
+        return Object.keys(skills).filter((n) => skills[n].globalOff === true).sort();
+      };
+      const before = fs.readFileSync(path.join(target, 'meta.json'), 'utf8');
+      const sync = (opts) => {
+        fs.writeFileSync(path.join(target, 'meta.json'), before);
+        applySyncedLibrary({ extractedDir: source, localLibrary: target, ...opts });
+        return offIn();
+      };
+
+      assert.deepEqual(sync({}), ['no-entry', 'off-here']);
+      assert.deepEqual(sync({ addOnly: true }), ['no-entry', 'off-here']);
+      assert.deepEqual(sync({ syncGlobal: true }), ['fresh', 'off-there']);
+      assert.deepEqual(sync({ syncGlobal: true, addOnly: true }), ['fresh', 'off-there']);
+    } finally {
+      cleanupDir(root);
+    }
+  });
+
   test('C-1: --add-only preserves modified local skill & meta, overwrite prints trash path, and .ps1 forwards -AddOnly', () => {
     const root = makeTempRoot('orca-skill-sync-c1-');
     try {

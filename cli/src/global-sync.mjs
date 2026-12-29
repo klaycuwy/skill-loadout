@@ -40,7 +40,7 @@ export function dropUnrelatedConflicts(errors, name) {
  * Synchronize global skills in the 3 global user-level directories and clean up
  * project-level enablement of now-global skills in registered workspaces.
  */
-export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = [], onlyName, ensureOnly = false } = {}) {
+export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = [], onlyName, ensureOnly = false, cleanWorkspaces = !onlyName } = {}) {
   const globalCategories = getGlobalCategoriesFromMeta(metaData);
   const candidates = onlyName ? [onlyName] : Array.from(readLibrarySkills(libraryRoot).keys());
   const desiredNames = candidates
@@ -226,8 +226,9 @@ export function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspac
   // own ~/.claude/skills/<name>); step 1 then reports a conflict and leaves it alone. Cleaning the
   // workspace anyway removed the library version there while nothing global replaced it, and the
   // skill could not be re-enabled per workspace either (SKILL_IS_GLOBAL) (v1.0.0 review A#5).
+  // With `onlyName` only that skill is a candidate, so `cleanWorkspaces` touches no other.
   const fullyGlobal = desiredNames.filter((name) =>
-    !onlyName && isSkillGlobal(metaData, name) && GLOBAL_TARGETS.every((gTarget) => inspectGlobalLink(homeDir, libraryRoot, gTarget, name).status === 'linked')
+    cleanWorkspaces && isSkillGlobal(metaData, name) && GLOBAL_TARGETS.every((gTarget) => inspectGlobalLink(homeDir, libraryRoot, gTarget, name).status === 'linked')
   );
   const homeReal = realpathOrNull(homeDir);
   if (fullyGlobal.length > 0) {

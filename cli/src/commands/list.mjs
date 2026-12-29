@@ -14,6 +14,7 @@ import {
   getGlobalCategoriesFromMeta,
   getSkillTagsFromMeta,
   isSkillGlobal,
+  isSkillGlobalOff,
   readLibraryMeta,
   readLibrarySkills,
 } from '../library.mjs';
@@ -138,6 +139,7 @@ export function cmdList({ workspace, library, home }) {
       enabled: agents.length > 0,
       agents,
       global: isSkillGlobal(metaRes.data, name),
+      ...(isSkillGlobalOff(metaRes.data, name) ? { globalOff: true } : {}),
       globalTargets: coverage.map((t) => ({ id: t.id, agents: t.agents, explicit: metaRes.data.skills[name]?.globalTargets?.includes(t.id) === true })),
       links,
       globalLinks,
@@ -198,6 +200,8 @@ export function cmdList({ workspace, library, home }) {
       agents: AGENTS,
       installedAgents: installedAgents(),
       globalCategories,
+      // Lets the panel show its turn-off button only for a CLI that knows `global skill`.
+      canGlobalOff: true,
       record: {
         path: rec.path,
         exists: rec.exists,

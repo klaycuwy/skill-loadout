@@ -392,7 +392,9 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           target: gTarget.key,
           ...modeFields,
           path: check.path,
-          message: `Global library ${check.mode} at ${check.path} is not in any global category`,
+          message: isSkillGlobalOff(metaData, d.name)
+            ? `Global library ${check.mode} at ${check.path} belongs to a skill that is turned off globally`
+            : `Global library ${check.mode} at ${check.path} is not in any global category`,
           fixable: true,
         });
       }

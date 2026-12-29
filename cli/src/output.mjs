@@ -35,6 +35,7 @@ export function formatUsageText() {
     '  global set <category> on|off                  Toggle a global category and sync',
     '  global sync                                   Reconcile global dirs and clean workspaces',
     '  global resolve <name> --modified trash|keep   Settle edited global copies of a skill',
+    '  global skill <name> off|on                    Turn one skill of a global category off, or back on',
     '  import <path> [--name <n>] [--replace]        Import a skill folder into the library',
     '  install <github-url>                          Download a GitHub repo/folder and list the skills in it',
     '  install --from <token> [--replace] -- <name...>  Install skills listed by the previous step',
@@ -134,10 +135,13 @@ function formatHuman(payload) {
     } else if (payload.action === 'resolve') {
       for (const s of payload.settled || []) lines.push(`${s.action}: ${s.path}`);
     } else {
+      for (const s of payload.settled || []) lines.push(`${s.action}: ${s.path}`);
       const header =
         payload.action === 'set' && payload.category !== undefined
           ? `global set "${payload.category}" ${payload.enabled ? 'on' : 'off'}`
-          : 'global sync';
+          : payload.action === 'skill'
+            ? `global skill "${payload.name}" ${payload.off ? 'off' : 'on'}`
+            : 'global sync';
       lines.push(
         `${header}: categories=[${cats}] linked=${(payload.linked || []).length} removed=${(payload.removed || []).length} conflicts=${(payload.conflicts || []).length} workspacesCleaned=${(payload.workspacesCleaned || []).length}`
       );

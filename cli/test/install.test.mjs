@@ -279,6 +279,26 @@ describe('orca-skill install command', () => {
     assert.equal(meta.skills.solo.source.repo, 'acme/one');
   });
 
+  it('reinstalling over a skill that is turned off globally keeps it off', () => {
+    makeRepo('one', { 'SKILL.md': skillMd('solo', 'from github') });
+    const home = path.join(root, 'home');
+    fs.mkdirSync(home);
+    const run = (args) => runCliJson(args, { library, home, env }).json;
+    const install = (...flags) => {
+      const scan = run(['install', 'github.com/acme/one']);
+      assert.equal(run(['install', '--from', scan.token, ...flags, '--', 'solo']).ok, true);
+    };
+    install();
+    run(['tags', 'solo', 'docs']);
+    run(['global', 'set', 'docs', 'on']);
+    assert.equal(run(['global', 'skill', 'solo', 'off']).ok, true);
+    install('--replace');
+    const listed = run(['list']).skills.find((s) => s.name === 'solo');
+    assert.equal(listed.globalOff, true);
+    assert.equal(run(['global', 'sync']).linked.length, 0);
+    assert.equal(fs.existsSync(path.join(home, '.claude/skills/solo')), false);
+  });
+
   it('rebuilds mirrors of a replaced skill in workspaces that enable it', () => {
     makeRepo('mir', { 'skills/m/SKILL.md': skillMd('m', 'new') });
     createSkillDir(path.join(library, 'skills'), 'm', skillMd('m', 'old'));

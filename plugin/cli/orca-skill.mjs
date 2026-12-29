@@ -125,6 +125,8 @@ const ALL_GLOBAL_TARGETS = [
 ];
 
 function globalTargetsFor(meta, name) {
+  // Turned off covers the imported links too. Their ids stay recorded, so that `on` restores them.
+  if (isSkillGlobalOff(meta, name)) return [];
   const ids = meta.skills[name]?.globalTargets;
   const category = isSkillGlobal(meta, name);
   return ALL_GLOBAL_TARGETS.filter((t) =>
@@ -1493,7 +1495,18 @@ function getGlobalCategoriesFromMeta(metaData) {
   return out;
 }
 
+/** Turned off globally on its own (`global skill <name> off`), whatever its categories say. */
+function isSkillGlobalOff(metaData, skillName) {
+  return metaData?.skills?.[skillName]?.globalOff === true;
+}
+
+/** Whether the skill is global: in a global category and not turned off on its own. */
 function isSkillGlobal(metaData, skillName) {
+  return !isSkillGlobalOff(metaData, skillName) && isInGlobalCategory(metaData, skillName);
+}
+
+/** The categories alone. Only for deciding what a category covers; everyone else asks isSkillGlobal. */
+function isInGlobalCategory(metaData, skillName) {
   const globalCats = getGlobalCategoriesFromMeta(metaData);
   if (globalCats.length === 0) return false;
   const gcSet = new Set(globalCats);
@@ -3389,7 +3402,7 @@ function dropUnrelatedConflicts(errors, name) {
  * Synchronize global skills in the 3 global user-level directories and clean up
  * project-level enablement of now-global skills in registered workspaces.
  */
-function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = [], onlyName, ensureOnly = false } = {}) {
+function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = [], onlyName, ensureOnly = false, cleanWorkspaces = !onlyName } = {}) {
   const globalCategories = getGlobalCategoriesFromMeta(metaData);
   const candidates = onlyName ? [onlyName] : Array.from(readLibrarySkills(libraryRoot).keys());
   const desiredNames = candidates
@@ -3575,8 +3588,9 @@ function syncGlobalSkills(libraryRoot, homeDir, metaData, { extraWorkspaces = []
   // own ~/.claude/skills/<name>); step 1 then reports a conflict and leaves it alone. Cleaning the
   // workspace anyway removed the library version there while nothing global replaced it, and the
   // skill could not be re-enabled per workspace either (SKILL_IS_GLOBAL) (v1.0.0 review A#5).
+  // With `onlyName` only that skill is a candidate, so `cleanWorkspaces` touches no other.
   const fullyGlobal = desiredNames.filter((name) =>
-    !onlyName && isSkillGlobal(metaData, name) && GLOBAL_TARGETS.every((gTarget) => inspectGlobalLink(homeDir, libraryRoot, gTarget, name).status === 'linked')
+    cleanWorkspaces && isSkillGlobal(metaData, name) && GLOBAL_TARGETS.every((gTarget) => inspectGlobalLink(homeDir, libraryRoot, gTarget, name).status === 'linked')
   );
   const homeReal = realpathOrNull(homeDir);
   if (fullyGlobal.length > 0) {
@@ -4105,7 +4119,8 @@ function adoptLocal(ctx, meta, row, index) {
   const previous = meta.skills[name] || {};
   const ids = new Set(previous.globalTargets || []);
   for (const s of placements) {
-    if (s.scope === 'global' && !(row.category && GLOBAL_TARGETS.some((t) => t.id === s.target))) ids.add(s.target);
+    // What a global category covers is not recorded as an imported link, also while the skill is turned off.
+    if (s.scope === 'global' && !(isInGlobalCategory(meta, name) && GLOBAL_TARGETS.some((t) => t.id === s.target))) ids.add(s.target);
   }
   const next = { ...meta, skills: { ...meta.skills, [name]: { ...previous, globalTargets: [...ids] } } };
   const projects = new Map();
@@ -4419,6 +4434,7 @@ function cmdList({ workspace, library, home }) {
       enabled: agents.length > 0,
       agents,
       global: isSkillGlobal(metaRes.data, name),
+      ...(isSkillGlobalOff(metaRes.data, name) ? { globalOff: true } : {}),
       globalTargets: coverage.map((t) => ({ id: t.id, agents: t.agents, explicit: metaRes.data.skills[name]?.globalTargets?.includes(t.id) === true })),
       links,
       globalLinks,
@@ -4479,6 +4495,8 @@ function cmdList({ workspace, library, home }) {
       agents: AGENTS,
       installedAgents: installedAgents(),
       globalCategories,
+      // Lets the panel show its turn-off button only for a CLI that knows `global skill`.
+      canGlobalOff: true,
       record: {
         path: rec.path,
         exists: rec.exists,
@@ -6494,7 +6512,9 @@ function scanGlobalDoctorIssues(library, home, metaData) {
           target: gTarget.key,
           ...modeFields,
           path: check.path,
-          message: `Global library ${check.mode} at ${check.path} is not in any global category`,
+          message: isSkillGlobalOff(metaData, d.name)
+            ? `Global library ${check.mode} at ${check.path} belongs to a skill that is turned off globally`
+            : `Global library ${check.mode} at ${check.path} is not in any global category`,
           fixable: true,
         });
       }
@@ -6980,6 +7000,12 @@ function cmdGlobal({ workspace, library, home, args, modified }) {
     };
   }
 
+  // `orca-skill global skill <name> off|on`: one skill of a global category, turned off everywhere
+  // or back to what its categories and imported links say.
+  if (sub === 'skill') {
+    return cmdGlobalSkill({ workspace, library, home, args, modified, metaData: metaRes.data });
+  }
+
   // `orca-skill global set <category> on|off`
   if (sub === 'set') {
     if (args.length !== 3) {
@@ -7118,9 +7144,117 @@ function cmdGlobal({ workspace, library, home, args, modified }) {
       library,
       home,
       globalCategories: getGlobalCategoriesFromMeta(metaRes.data),
-      errors: [makeError('USAGE_ERROR', `Unknown global subcommand "${sub}". Expected: global, global set <category> on|off, global sync, or global resolve <skill-name> --modified trash|keep`)],
+      errors: [makeError('USAGE_ERROR', `Unknown global subcommand "${sub}". Expected: global, global set <category> on|off, global skill <skill-name> off|on, global sync, or global resolve <skill-name> --modified trash|keep`)],
     },
   };
+}
+
+function cmdGlobalSkill({ workspace, library, home, args, modified, metaData }) {
+  const [, name, mode] = args;
+  const wasOff = isSkillGlobalOff(metaData, name);
+  const result = (errors, extra = {}, exitCode = chooseExitCode(errors)) => ({
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'global',
+      action: 'skill',
+      name: name || null,
+      // What meta.json says when the command ends.
+      off: wasOff,
+      workspace,
+      library,
+      home,
+      settled: [],
+      linked: [],
+      removed: [],
+      conflicts: [],
+      workspacesCleaned: [],
+      ...extra,
+      errors,
+    },
+  });
+
+  if (args.length !== 3 || !isValidSkillName(name) || (mode !== 'on' && mode !== 'off') || (mode === 'on' && modified)) {
+    const usage = 'Usage: global skill <skill-name> off|on (off takes --modified trash|keep)';
+    return result([makeError('USAGE_ERROR', usage)], {}, EXIT_CODES.USAGE);
+  }
+  if (!readLibrarySkills(library).has(name)) {
+    const missing = makeError('SKILL_NOT_FOUND', `Skill "${name}" is not in the library`, { name });
+    return result([missing], {}, EXIT_CODES.NOT_FOUND);
+  }
+
+  const off = mode === 'off';
+  const settled = [];
+  if (off) {
+    // Edited copies first: nothing is changed until the user has decided about every one of them.
+    // By the physical entry: global folders that are one folder hold one copy.
+    const edited = new Map();
+    for (const gTarget of ALL_GLOBAL_TARGETS) {
+      const info = inspectGlobalLink(home, library, gTarget, name);
+      if (info.userModified && !edited.has(physicalEntryPath(info.path))) {
+        edited.set(physicalEntryPath(info.path), { gTarget, path: info.path });
+      }
+    }
+    if (edited.size > 0 && !modified) {
+      return result(Array.from(edited.values(), (e) => mirrorModifiedError(name, e.path)));
+    }
+    const errors = [];
+    for (const { gTarget, path } of edited.values()) {
+      try {
+        settled.push(settleModifiedMirror(library, name, path, modified, { target: gTarget.key }));
+      } catch (err) {
+        errors.push(ioError(`Failed to ${modified} the edited copy at ${path}`, err, { name, path }));
+      }
+    }
+    if (errors.length > 0) {
+      syncGlobalSkills(library, home, metaData, { onlyName: name, ensureOnly: true });
+      return result(errors, { settled });
+    }
+  }
+  // Folders just kept are the user's own now; reporting them as conflicts would contradict them.
+  const kept = new Set(settled.filter((s) => s.action === 'kept').map((s) => physicalEntryPath(s.path)));
+  const notKept = (e) => !(e.code === 'LINK_CONFLICT' && kept.has(physicalEntryPath(e.path)));
+
+  const entry = { ...metaData.skills[name] };
+  if (off) entry.globalOff = true;
+  else delete entry.globalOff;
+  const skills = { ...metaData.skills, [name]: entry };
+  if (Object.keys(entry).length === 0) delete skills[name];
+  const nextData = { ...metaData, version: META_VERSION, skills };
+  const metaError = (err) =>
+    makeError('IO_ERROR', `Failed to write ${getMetaPath(library)}: ${err.message}`, { path: getMetaPath(library) });
+  try {
+    writeLibraryMeta(library, nextData);
+  } catch (err) {
+    // Trashed copies go back: the setting did not change.
+    if (settled.length > 0) syncGlobalSkills(library, home, metaData, { onlyName: name, ensureOnly: true });
+    return result([metaError(err)], { settled });
+  }
+
+  // Turning back on also cleans up this skill's now redundant copies in the workspaces.
+  const sync = syncGlobalSkills(library, home, nextData, { onlyName: name, cleanWorkspaces: !off });
+  const errors = sync.errors.filter(notKept);
+  const done = {
+    off,
+    settled,
+    linked: sync.linked,
+    removed: sync.removed,
+    conflicts: sync.conflicts.filter((c) => !kept.has(physicalEntryPath(c.path))),
+    workspacesCleaned: sync.workspacesCleaned,
+  };
+  // A copy that could not be removed still reaches the agents: go back to global, so that what the
+  // panel shows is what is on disk.
+  if (off && errors.some((e) => e.code !== 'LINK_CONFLICT')) {
+    try {
+      writeLibraryMeta(library, metaData);
+    } catch (err) {
+      return result([...errors, metaError(err)], done);
+    }
+    const back = syncGlobalSkills(library, home, metaData, { onlyName: name, ensureOnly: true });
+    errors.push(...back.errors.filter(notKept));
+    return result(errors, { ...done, off: wasOff });
+  }
+  return result(errors, done);
 }
 
 // ---------------------------------------------------------------------------
@@ -7770,6 +7904,12 @@ function cmdRemove({ workspace, library, home, name, dryRun, modified }) {
 // Trash command (list / restore / delete / empty)
 // ---------------------------------------------------------------------------
 
+/** A skill's meta entry with the turn-off setting as given. */
+function withGlobalOff(entry, off) {
+  const { globalOff, ...rest } = entry;
+  return off ? { ...rest, globalOff: true } : rest;
+}
+
 function cmdTrash({ workspace, library, home, args, replace }) {
   const action = args.length > 0 ? args[0] : 'list';
   const validActions = new Set(['list', 'restore', 'delete', 'empty']);
@@ -8173,7 +8313,8 @@ function cmdTrash({ workspace, library, home, args, replace }) {
       version: META_VERSION,
       skills: {
         ...metaRes.data.skills,
-        [targetName]: savedMeta,
+        // Replacing a skill keeps what is chosen for it now; restoring a deleted one, what it had.
+        [targetName]: destExists ? withGlobalOff(savedMeta, isSkillGlobalOff(metaRes.data, targetName)) : savedMeta,
       },
     };
     try {
@@ -8198,6 +8339,7 @@ function cmdTrash({ workspace, library, home, args, replace }) {
         skills: { ...metaRes.data.skills },
       };
       delete nextData.skills[targetName];
+      if (isSkillGlobalOff(metaRes.data, targetName)) nextData.skills[targetName] = { globalOff: true };
       try {
         writeLibraryMeta(library, nextData);
         latestMetaData = nextData;
@@ -8829,6 +8971,7 @@ function formatUsageText() {
     '  global set <category> on|off                  Toggle a global category and sync',
     '  global sync                                   Reconcile global dirs and clean workspaces',
     '  global resolve <name> --modified trash|keep   Settle edited global copies of a skill',
+    '  global skill <name> off|on                    Turn one skill of a global category off, or back on',
     '  import <path> [--name <n>] [--replace]        Import a skill folder into the library',
     '  install <github-url>                          Download a GitHub repo/folder and list the skills in it',
     '  install --from <token> [--replace] -- <name...>  Install skills listed by the previous step',
@@ -8928,10 +9071,13 @@ function formatHuman(payload) {
     } else if (payload.action === 'resolve') {
       for (const s of payload.settled || []) lines.push(`${s.action}: ${s.path}`);
     } else {
+      for (const s of payload.settled || []) lines.push(`${s.action}: ${s.path}`);
       const header =
         payload.action === 'set' && payload.category !== undefined
           ? `global set "${payload.category}" ${payload.enabled ? 'on' : 'off'}`
-          : 'global sync';
+          : payload.action === 'skill'
+            ? `global skill "${payload.name}" ${payload.off ? 'off' : 'on'}`
+            : 'global sync';
       lines.push(
         `${header}: categories=[${cats}] linked=${(payload.linked || []).length} removed=${(payload.removed || []).length} conflicts=${(payload.conflicts || []).length} workspacesCleaned=${(payload.workspacesCleaned || []).length}`
       );
@@ -9216,14 +9362,14 @@ export function runCli(argv) {
     opts.command === 'disable' ||
     opts.command === 'remove' ||
     (opts.command === 'doctor' && opts.fix) ||
-    (opts.command === 'global' && opts.positionals[0] === 'resolve');
+    (opts.command === 'global' && ['resolve', 'skill'].includes(opts.positionals[0]));
   if (!takesModified && opts.modified !== undefined) {
     const payload = {
       ok: false,
       command: opts.command,
       workspace: fallbackWorkspace,
       library,
-      errors: [makeError('USAGE_ERROR', '--modified is only valid with enable, disable, remove, doctor --fix and global resolve')],
+      errors: [makeError('USAGE_ERROR', '--modified is only valid with enable, disable, remove, doctor --fix, global resolve and global skill')],
     };
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;

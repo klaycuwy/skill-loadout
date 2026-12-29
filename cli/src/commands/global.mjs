@@ -4,6 +4,7 @@ import {
   getGlobalCategoriesFromMeta,
   getMetaPath,
   getSkillTagsFromMeta,
+  isSkillGlobalOff,
   readLibraryMeta,
   readLibrarySkills,
   validateSingleTag,
@@ -11,7 +12,7 @@ import {
 } from '../library.mjs';
 import { inspectGlobalLink, physicalEntryPath } from '../links.mjs';
 import { serializeLinkInfo, syncGlobalSkills } from '../global-sync.mjs';
-import { settleModifiedMirror } from '../modified.mjs';
+import { mirrorModifiedError, settleModifiedMirror } from '../modified.mjs';
 import { chooseExitCode } from './list.mjs';
 
 // ---------------------------------------------------------------------------
@@ -168,6 +169,12 @@ export function cmdGlobal({ workspace, library, home, args, modified }) {
     };
   }
 
+  // `orca-skill global skill <name> off|on`: one skill of a global category, turned off everywhere
+  // or back to what its categories and imported links say.
+  if (sub === 'skill') {
+    return cmdGlobalSkill({ workspace, library, home, args, modified, metaData: metaRes.data });
+  }
+
   // `orca-skill global set <category> on|off`
   if (sub === 'set') {
     if (args.length !== 3) {
@@ -306,7 +313,115 @@ export function cmdGlobal({ workspace, library, home, args, modified }) {
       library,
       home,
       globalCategories: getGlobalCategoriesFromMeta(metaRes.data),
-      errors: [makeError('USAGE_ERROR', `Unknown global subcommand "${sub}". Expected: global, global set <category> on|off, global sync, or global resolve <skill-name> --modified trash|keep`)],
+      errors: [makeError('USAGE_ERROR', `Unknown global subcommand "${sub}". Expected: global, global set <category> on|off, global skill <skill-name> off|on, global sync, or global resolve <skill-name> --modified trash|keep`)],
     },
   };
+}
+
+function cmdGlobalSkill({ workspace, library, home, args, modified, metaData }) {
+  const [, name, mode] = args;
+  const wasOff = isSkillGlobalOff(metaData, name);
+  const result = (errors, extra = {}, exitCode = chooseExitCode(errors)) => ({
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'global',
+      action: 'skill',
+      name: name || null,
+      // What meta.json says when the command ends.
+      off: wasOff,
+      workspace,
+      library,
+      home,
+      settled: [],
+      linked: [],
+      removed: [],
+      conflicts: [],
+      workspacesCleaned: [],
+      ...extra,
+      errors,
+    },
+  });
+
+  if (args.length !== 3 || !isValidSkillName(name) || (mode !== 'on' && mode !== 'off') || (mode === 'on' && modified)) {
+    const usage = 'Usage: global skill <skill-name> off|on (off takes --modified trash|keep)';
+    return result([makeError('USAGE_ERROR', usage)], {}, EXIT_CODES.USAGE);
+  }
+  if (!readLibrarySkills(library).has(name)) {
+    const missing = makeError('SKILL_NOT_FOUND', `Skill "${name}" is not in the library`, { name });
+    return result([missing], {}, EXIT_CODES.NOT_FOUND);
+  }
+
+  const off = mode === 'off';
+  const settled = [];
+  if (off) {
+    // Edited copies first: nothing is changed until the user has decided about every one of them.
+    // By the physical entry: global folders that are one folder hold one copy.
+    const edited = new Map();
+    for (const gTarget of ALL_GLOBAL_TARGETS) {
+      const info = inspectGlobalLink(home, library, gTarget, name);
+      if (info.userModified && !edited.has(physicalEntryPath(info.path))) {
+        edited.set(physicalEntryPath(info.path), { gTarget, path: info.path });
+      }
+    }
+    if (edited.size > 0 && !modified) {
+      return result(Array.from(edited.values(), (e) => mirrorModifiedError(name, e.path)));
+    }
+    const errors = [];
+    for (const { gTarget, path } of edited.values()) {
+      try {
+        settled.push(settleModifiedMirror(library, name, path, modified, { target: gTarget.key }));
+      } catch (err) {
+        errors.push(ioError(`Failed to ${modified} the edited copy at ${path}`, err, { name, path }));
+      }
+    }
+    if (errors.length > 0) {
+      syncGlobalSkills(library, home, metaData, { onlyName: name, ensureOnly: true });
+      return result(errors, { settled });
+    }
+  }
+  // Folders just kept are the user's own now; reporting them as conflicts would contradict them.
+  const kept = new Set(settled.filter((s) => s.action === 'kept').map((s) => physicalEntryPath(s.path)));
+  const notKept = (e) => !(e.code === 'LINK_CONFLICT' && kept.has(physicalEntryPath(e.path)));
+
+  const entry = { ...metaData.skills[name] };
+  if (off) entry.globalOff = true;
+  else delete entry.globalOff;
+  const skills = { ...metaData.skills, [name]: entry };
+  if (Object.keys(entry).length === 0) delete skills[name];
+  const nextData = { ...metaData, version: META_VERSION, skills };
+  const metaError = (err) =>
+    makeError('IO_ERROR', `Failed to write ${getMetaPath(library)}: ${err.message}`, { path: getMetaPath(library) });
+  try {
+    writeLibraryMeta(library, nextData);
+  } catch (err) {
+    // Trashed copies go back: the setting did not change.
+    if (settled.length > 0) syncGlobalSkills(library, home, metaData, { onlyName: name, ensureOnly: true });
+    return result([metaError(err)], { settled });
+  }
+
+  // Turning back on also cleans up this skill's now redundant copies in the workspaces.
+  const sync = syncGlobalSkills(library, home, nextData, { onlyName: name, cleanWorkspaces: !off });
+  const errors = sync.errors.filter(notKept);
+  const done = {
+    off,
+    settled,
+    linked: sync.linked,
+    removed: sync.removed,
+    conflicts: sync.conflicts.filter((c) => !kept.has(physicalEntryPath(c.path))),
+    workspacesCleaned: sync.workspacesCleaned,
+  };
+  // A copy that could not be removed still reaches the agents: go back to global, so that what the
+  // panel shows is what is on disk.
+  if (off && errors.some((e) => e.code !== 'LINK_CONFLICT')) {
+    try {
+      writeLibraryMeta(library, metaData);
+    } catch (err) {
+      return result([...errors, metaError(err)], done);
+    }
+    const back = syncGlobalSkills(library, home, metaData, { onlyName: name, ensureOnly: true });
+    errors.push(...back.errors.filter(notKept));
+    return result(errors, { ...done, off: wasOff });
+  }
+  return result(errors, done);
 }

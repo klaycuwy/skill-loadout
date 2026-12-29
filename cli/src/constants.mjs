@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveHomeDir } from './fs-utils.mjs';
-import { isSkillGlobal } from './library.mjs';
+import { isSkillGlobal, isSkillGlobalOff } from './library.mjs';
 
 // The bundle gets the version of plugin/orca-plugin.json (scripts/bundle-cli.mjs): that file is the
 // only place a release changes it. This value is what running cli/src directly reports.
@@ -119,6 +119,8 @@ export const ALL_GLOBAL_TARGETS = [
 ];
 
 export function globalTargetsFor(meta, name) {
+  // Turned off covers the imported links too. Their ids stay recorded, so that `on` restores them.
+  if (isSkillGlobalOff(meta, name)) return [];
   const ids = meta.skills[name]?.globalTargets;
   const category = isSkillGlobal(meta, name);
   return ALL_GLOBAL_TARGETS.filter((t) =>

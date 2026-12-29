@@ -11,6 +11,7 @@ import {
   renameDirSync,
 } from '../fs-utils.mjs';
 import {
+  isSkillGlobalOff,
   allocateTrashPath,
   getExpectedSkillDir,
   getLibrarySkillsDir,
@@ -37,6 +38,12 @@ import { chooseExitCode } from './list.mjs';
 // ---------------------------------------------------------------------------
 // Trash command (list / restore / delete / empty)
 // ---------------------------------------------------------------------------
+
+/** A skill's meta entry with the turn-off setting as given. */
+function withGlobalOff(entry, off) {
+  const { globalOff, ...rest } = entry;
+  return off ? { ...rest, globalOff: true } : rest;
+}
 
 export function cmdTrash({ workspace, library, home, args, replace }) {
   const action = args.length > 0 ? args[0] : 'list';
@@ -441,7 +448,8 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
       version: META_VERSION,
       skills: {
         ...metaRes.data.skills,
-        [targetName]: savedMeta,
+        // Replacing a skill keeps what is chosen for it now; restoring a deleted one, what it had.
+        [targetName]: destExists ? withGlobalOff(savedMeta, isSkillGlobalOff(metaRes.data, targetName)) : savedMeta,
       },
     };
     try {
@@ -466,6 +474,7 @@ export function cmdTrash({ workspace, library, home, args, replace }) {
         skills: { ...metaRes.data.skills },
       };
       delete nextData.skills[targetName];
+      if (isSkillGlobalOff(metaRes.data, targetName)) nextData.skills[targetName] = { globalOff: true };
       try {
         writeLibraryMeta(library, nextData);
         latestMetaData = nextData;

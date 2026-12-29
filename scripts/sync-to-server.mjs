@@ -54,6 +54,7 @@ Options:
   --add-only               Only add skills missing on the server; do not overwrite existing ones
   --prune                  Move server-only skills into server's .trash/ recycle bin
   --sync-global            Also copy local globalCategories into server meta.json and run global sync
+                           (skills turned off globally follow it too; without it they stay as they are)
   --dry-run                Preview changes on the server without modifying remote files
   -h, --help               Show this help
 
@@ -583,6 +584,15 @@ try {
         // Clear server tags/metadata when source no longer has an entry for this skill (v1.0.0 review C-5)
         delete mergedSkills[name];
       }
+    }
+    // "Turned off globally" goes with the global categories: without --sync-global the server
+    // keeps its own setting, with it the local one.
+    const offSource = opts.syncGlobal ? srcSkillsMeta : existingSkillsMeta;
+    for (const name of srcNames) {
+      const { globalOff, ...rest } = mergedSkills[name] || {};
+      if (offSource[name] && offSource[name].globalOff === true) mergedSkills[name] = { ...rest, globalOff: true };
+      else if (globalOff !== undefined && Object.keys(rest).length > 0) mergedSkills[name] = rest;
+      else if (globalOff !== undefined) delete mergedSkills[name];
     }
     if (opts.prune) {
       for (const name of pruned) delete mergedSkills[name];

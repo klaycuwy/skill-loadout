@@ -39,7 +39,7 @@ Source: `cli/src/` (bundled into `cli/orca-skill.mjs` via `node scripts/bundle-c
 ### Library Lock
 Records, `meta.json`, `workspaces.json` and git `info/exclude` are read, changed and written back, so two processes doing that at once would drop each other's updates. Every changing command therefore holds one lock per library, `<lib>/.orca-skill.lock` (JSON `{ pid, host, token, at }`, created with an exclusive open, which is atomic on Linux, macOS and Windows).
 
-- **Take the lock**: `enable`, `disable`, `tags`, `import`, `import-local`, `ignore-local`, `clear-global`, `resync`, `install --from`, `doctor --fix`, `remove`, `global set|sync|resolve`, `trash restore|delete|empty`, and the sync scripts while they change the library. A single lock means there is no lock order and no deadlock between locks; nested calls in one process share it.
+- **Take the lock**: `enable`, `disable`, `tags`, `import`, `import-local`, `ignore-local`, `clear-global`, `resync`, `install --from`, `doctor --fix`, `remove`, `global set|sync|resolve|skill`, `trash restore|delete|empty`, and the sync scripts while they change the library. A single lock means there is no lock order and no deadlock between locks; nested calls in one process share it.
 - **Never wait for it**: `list`, `doctor`, `discover`, `global`, `trash list`, `remove --dry-run`, and `install <url>` (the download). `list` tries for at most 250 ms when it has to register a new workspace, and otherwise leaves that to a later call.
 - **Timeout**: after `ORCA_SKILL_LOCK_TIMEOUT_MS` (10 s) the command fails with `LOCK_TIMEOUT` (exit `4`) and has changed nothing.
 - **Left-over locks** are removed automatically when their process no longer exists on this host, when they are older than 10 minutes, or when their content stays unreadable for 10 seconds.
@@ -60,6 +60,7 @@ Records, `meta.json`, `workspaces.json` and git `info/exclude` are read, changed
 - Written atomically via temp file + rename.
 - Missing file means no tags (`[]` for every skill) and no global categories (`[]`).
 - Missing `globalCategories` field defaults to `[]`. The `global` category flag is true when any tag is in `globalCategories`. Imported skills may also have per-skill `globalTargets`.
+- `skills[name].globalOff: true` (since 1.3.4) turns one skill off globally: it wins over both `globalCategories` and `globalTargets`, which stay recorded. It is kept through `tags`, a reinstall or `import` over the skill, delete and restore from the trash, and `import-local`; replacing a skill from the trash keeps the current setting. The sync scripts leave the destination's setting alone unless `--sync-global` is given, then it follows the source.
 - Unknown top-level keys and unknown per-skill keys are preserved on rewrite.
 
 ### Workspace Registry (`<lib>/workspaces.json`)
@@ -235,7 +236,7 @@ A mirror whose content was changed by hand (`status: "conflict"`, `userModified:
 - `--modified trash` moves the edited folder to `<lib>/.trash/<id>/` (`reason: "modified-mirror"`, `from` = where it was) and then does what was asked. `trash restore` puts it into the library.
 - `--modified keep` leaves the folder in place and removes only our marker. It becomes the project's own: agents still read it, and it is no longer managed, resynced, or in the way of `remove`.
 
-Valid with `enable`, `disable`, `remove`, `doctor --fix` and `global resolve`; anything else is a `USAGE_ERROR`. It only affects edited copies; foreign entries stay untouched as always.
+Valid with `enable`, `disable`, `remove`, `doctor --fix`, `global resolve` and `global skill <name> off`; anything else is a `USAGE_ERROR`. It only affects edited copies; foreign entries stay untouched as always.
 
 #### `enable <name...> [--agents <a,b,...>] [--modified trash|keep]`
 ```sh
@@ -258,12 +259,13 @@ orca-skill disable <name...> [--modified trash|keep] [--workspace <path>] [--jso
 ```
 Sets the agent set to `[]`: removes **only** symlinks whose target resolves to `<lib>/skills/<name>` (including legacy/dangling library symlinks) and **unmodified** managed mirror directories across all 4 project directories (`.claude/skills`, `.agents/skills`, `.agent/skills`, `.codebuddy/skills`). Leaves unmanaged real directories, regular files, and foreign symlinks untouched and reports them as `skipped_conflict` (`LINK_CONFLICT`). If any project directory holds a user-modified mirror and `--modified` is not given, **nothing** is changed for that skill: every link and the record stay as they were, `enabled` keeps its previous value, and each edited copy is reported as `MIRROR_MODIFIED` (exit `2`); other skills in the same call still proceed. Otherwise drops `<name>` from `.orca-skills.json` and updates git `info/exclude`. Never deletes anything inside `<lib>`. Idempotent.
 
-#### `global` / `global set <category> on|off` / `global sync` / `global resolve <name>`
+#### `global` / `global set <category> on|off` / `global sync` / `global resolve <name>` / `global skill <name> off|on`
 ```sh
 orca-skill global [--json | --frame <nonce>]
 orca-skill global set <category> on|off [--json | --frame <nonce>]
 orca-skill global sync [--json | --frame <nonce>]
 orca-skill global resolve <name> --modified trash|keep [--json | --frame <nonce>]
+orca-skill global skill <name> off|on [--modified trash|keep] [--json | --frame <nonce>]
 ```
 - `global` — inspects global categories and global link status for every global skill across `~/.claude/skills`, `~/.codebuddy/skills`, and `~/.agents/skills`, plus any foreign same-name `conflicts`.
 - `global set <category> on|off` — validates `<category>` with the same rules as `tags` (non-empty, 1–32 Unicode code points, no commas or control chars; else `INVALID_TAG`), updates `meta.json`'s `globalCategories` (preserving `skills` and unknown keys), and immediately runs `global sync`.
@@ -273,6 +275,11 @@ orca-skill global resolve <name> --modified trash|keep [--json | --frame <nonce>
   3. For every existing workspace in `<lib>/workspaces.json` (plus any extra workspace supplied by `doctor --fix`), removes project-level enablement (owned links/mirrors in all 4 project dirs + `.orca-skills.json` entry + git `info/exclude` refresh) for skills in global categories and reports them in `workspacesCleaned`. Only skills whose global entries are actually linked in **all three** global directories are cleaned — if any global folder has a conflicting foreign entry, the workspace enablement is kept. A workspace whose real path equals the home directory is skipped, because its project target folders are the global folders themselves.
 
 - `global resolve <name> --modified trash|keep` — settles the user-modified copies of one skill in the global directories (what `disable --modified` does inside a workspace), then runs `global sync`. After `trash`, a skill that is still global gets a fresh copy; after `keep`, the folder is a foreign entry. Returns `settled`, `linked` and `removed`. `--modified` is required.
+- `global skill <name> off|on` (since 1.3.4) — turns one skill off globally while its categories and the other skills in them stay as they are, or back on. `<name>` must be in the library (`SKILL_NOT_FOUND`, exit `3`).
+  - `off` removes this skill's managed links and mirrors from every global folder, including the imported (`globalTargets`) ones; foreign same-name folders are not touched. The skill can then be enabled per workspace like any other. An edited global copy stops the command before anything changes (`MIRROR_MODIFIED`, one per folder) unless `--modified trash|keep` is given. If a copy cannot be removed, the setting is taken back and the removed ones are restored, so `off` in the result is `false`.
+  - `on` clears the setting, restores the links the categories and `globalTargets` call for, and removes this skill's now redundant copies from registered workspaces (`workspacesCleaned`). `--modified` is a `USAGE_ERROR`.
+  - Returns `name`, `off` (what `meta.json` says afterwards), `settled`, `linked`, `removed`, `conflicts`, `workspacesCleaned`.
+  - `list` advertises the command with `canGlobalOff: true` (the panel hides its button without it) and marks skills that are turned off with `globalOff: true`; their `global` is `false` and `globalTargets` is empty.
 
 #### `import <path> [--name <name>] [--replace]`
 ```sh
@@ -637,6 +644,7 @@ The panel uses all supported agents when this field is absent or empty or when S
   ],
   "staleMirrors": [],
   "canDiscover": true,
+  "canGlobalOff": true,
   "trashCount": 0,
   "errors": []
 }
@@ -763,6 +771,26 @@ The panel uses all supported agents when this field is absent or empty or when S
   "settled": [{ "action": "trashed", "path": "/home/user/.agents/skills/common-a", "trashId": "common-a-20261214T141500Z" }],
   "linked": [{ "name": "common-a", "dir": "~/.agents/skills", "mode": "mirror", "hardlinked": false, "path": "/home/user/.agents/skills/common-a" }],
   "removed": [],
+  "errors": []
+}
+```
+
+### `global skill`
+```json
+{
+  "ok": true,
+  "command": "global",
+  "action": "skill",
+  "name": "common-a",
+  "off": true,
+  "workspace": "/abs/workspace",
+  "library": "/abs/library",
+  "home": "/home/user",
+  "settled": [],
+  "linked": [],
+  "removed": [{ "name": "common-a", "dir": "~/.claude/skills", "mode": "symlink", "path": "/home/user/.claude/skills/common-a" }],
+  "conflicts": [],
+  "workspacesCleaned": [],
   "errors": []
 }
 ```
