@@ -8,7 +8,7 @@ import {
   globalTargetsFor,
 } from '../constants.mjs';
 import { canonicalPath, cmpAscii, ioError, makeError, pathsEqual, unlinkSyncSafe } from '../fs-utils.mjs';
-import { getExpectedSkillDir, readLibraryMeta, readLibrarySkills } from '../library.mjs';
+import { getExpectedSkillDir, isSkillGlobalOff, readLibraryMeta, readLibrarySkills } from '../library.mjs';
 import { readRecord } from '../record.mjs';
 import { getTargetByDir, readWorkspaceRegistry, registerWorkspace } from '../registry.mjs';
 import { buildAndInstallMirror } from '../mirror.mjs';
