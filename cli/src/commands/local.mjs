@@ -101,7 +101,8 @@ function orcaBundledNames() {
 function discoverLocal({ home, workspace, library }, meta) {
   const groups = new Map();
   const bundled = orcaBundledNames();
-  const seen = new Set();
+  // entry path -> { scope, source } of what was found there (source null: not offered).
+  const seen = new Map();
   const libraryReal = canonicalPath(library);
   const skillsReal = canonicalPath(getLibrarySkillsDir(library));
   for (const [scope, root, targets] of [['global', home, ALL_GLOBAL_TARGETS], ['workspace', workspace, TARGETS]]) {
@@ -120,19 +121,32 @@ function discoverLocal({ home, workspace, library }, meta) {
         const linked = d.isSymbolicLink();
         if ((!linked && !d.isDirectory()) || name.startsWith('.') || !isValidSkillName(name)) continue;
         const entry = path.join(real, name);
-        if (seen.has(entry)) continue;
-        seen.add(entry);
+        const agents = t.agents.map((a) => a === 'Claude Code' ? 'Claude' : a);
+        const earlier = seen.get(entry);
+        if (earlier) {
+          // Two targets are one folder (a Bot's .claude/skills and .agents/skills): the one entry
+          // serves the agents of both, so it keeps a placement for each. Across scopes (a home
+          // folder opened as a workspace) the first find stands.
+          if (earlier.source && earlier.scope === scope) {
+            const first = earlier.source.placements.find((p) => p.entry === entry);
+            earlier.source.placements.push({ ...first, target: t.id, folder: t.key || t.dir, agents });
+            earlier.source.agents = [...new Set([...earlier.source.agents, ...agents])];
+          }
+          continue;
+        }
+        const found = { scope, source: null };
+        seen.set(entry, found);
         const dir = linked ? realpathOrNull(entry) : entry;
         if (!dir || isPathInside(libraryReal, dir) || isPathInside(skillsReal, dir) ||
             isPathInside(dir, libraryReal) || isPathInside(dir, skillsReal)) continue;
 
         // One content choice per physical tree. Keep each consumer separately
         // so a global alias never widens the workspace agent set, or vice versa.
-        const agents = t.agents.map((a) => a === 'Claude Code' ? 'Claude' : a);
         const placement = { scope, target: t.id, folder: t.key || t.dir, agents, entry, linked };
         const row = groups.get(name) || { name, sources: [] };
         const source = row.sources.find((s) => pathsEqual(s.path, dir));
         if (source) {
+          found.source = source;
           source.placements.push(placement);
           source.agents = [...new Set([...source.agents, ...agents])];
           if (!linked) {
@@ -167,10 +181,11 @@ function discoverLocal({ home, workspace, library }, meta) {
         } catch {
           row.blocked = 'invalid';
         }
-        row.sources.push({
+        found.source = {
           scope, target: t.id, folder: placement.folder, path: dir, agents,
           description, modified: stat.mtimeMs, placements: [placement],
-        });
+        };
+        row.sources.push(found.source);
         groups.set(name, row);
         if (marker.exists) row.blocked = 'marker';
       }
@@ -328,7 +343,8 @@ function adoptLocal(ctx, meta, row, index) {
     // Rename links before moving their referents. Undo then restores the real
     // folder first and the exact original relative links last. If every entry
     // is a link, its external target belongs to somebody else and stays put.
-    for (const link of placements.filter((p) => p.linked)) {
+    // A link reached through two targets (one folder) is one link: move it once.
+    for (const link of new Map(placements.filter((p) => p.linked).map((p) => [p.entry, p])).values()) {
       const backup = path.join(path.dirname(link.entry), '.link-' + token);
       move(link.entry, backup);
       cleanup.push(backup);

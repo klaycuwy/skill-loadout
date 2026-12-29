@@ -17,6 +17,8 @@ import { execFileSync } from 'node:child_process';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
+// The bundle gets the version of plugin/orca-plugin.json (scripts/bundle-cli.mjs): that file is the
+// only place a release changes it. This value is what running cli/src directly reports.
 export const CLI_VERSION = '1.3.3';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 2;
@@ -3143,6 +3145,18 @@ function isSharedFolder(baseDir, dir) {
  */
 function dirsForAgentsIn(baseDir, agents) {
   const dirs = new Set(dirsForAgents(agents));
+  // Antigravity reads `.agents/skills` as well as `.agent/skills`. When `.agents/skills` is one
+  // folder with a folder this set already uses (an Orca Bot), the skill is there already, and a
+  // copy in `.agent/skills` would make Antigravity load it twice.
+  if (dirs.has('.agent/skills')) {
+    const read = realpathOrNull(path.join(baseDir, '.agents/skills'));
+    const covered = read !== null && [...dirs].some((dir) => {
+      if (dir === '.agent/skills') return false;
+      const other = realpathOrNull(path.join(baseDir, dir));
+      return other !== null && pathsEqual(other, read);
+    });
+    if (covered) dirs.delete('.agent/skills');
+  }
   for (const dir of [...dirs]) {
     const primaryDir = findTargetDirAlias(baseDir, dir);
     if (primaryDir !== null) dirs.add(primaryDir);
@@ -3297,19 +3311,46 @@ function inspectGlobalLink(homeDir, libraryRoot, gTarget, skillName) {
   return inspectSymlinkLink(homeDir, libraryRoot, gTarget.relDir, skillName);
 }
 
+/** Folders `agents` would use in an ordinary project but not here, see dirsForAgentsIn. */
+function redundantDirsFor(baseDir, agents) {
+  const used = dirsForAgentsIn(baseDir, agents);
+  return dirsForAgents(agents).filter((dir) => !used.has(dir));
+}
+
+/**
+ * Second copies (made before 1.3.4) that may be deleted: our own, unedited, and only while the
+ * skill really is in the folder the agent reads instead.
+ */
+function redundantCopies(workspace, libraryRoot, skillName, agents) {
+  return redundantDirsFor(workspace, agents).flatMap((dir) => {
+    const info = inspectLink(workspace, libraryRoot, dir, skillName);
+    if (info.alias || !info.owned || info.userModified) return [];
+    const { status } = inspectLink(workspace, libraryRoot, '.agents/skills', skillName);
+    return status === 'linked' || status === 'broken' ? [{ dir, info }] : [];
+  });
+}
+
+/**
+ * Whether the disk gives agent `id` the skill: its folder holds our entry, or a copy of ours the
+ * user edited. A failed write, or a stranger's folder of the same name, does not count.
+ */
+function agentHasSkill(workspace, libraryRoot, skillName, id) {
+  // Antigravity reads either of its two folders.
+  const dirs = id === 'antigravity' ? ['.agent/skills', '.agents/skills'] : dirsForAgents([id]);
+  return dirs.some((dir) => {
+    let info = inspectLink(workspace, libraryRoot, dir, skillName);
+    if (info.alias) info = inspectLink(workspace, libraryRoot, info.aliasOf, skillName);
+    return Boolean(info.owned || info.userModified);
+  });
+}
+
 /**
  * Those of `agents` whose folder still holds an entry of ours. After a removal that only partly
  * worked (a file was open), this is what the project record must say, so that it matches the disk
  * and the same command can simply be run again.
  */
 function agentsStillLinked(workspace, libraryRoot, skillName, agents) {
-  const left = new Set(
-    TARGETS.filter((target) => {
-      const info = inspectLink(workspace, libraryRoot, target, skillName);
-      return info.alias ? info.status === 'linked' : info.owned || info.userModified;
-    }).map((target) => target.dir)
-  );
-  return normalizeAgents(agents.filter((id) => dirsForAgents([id]).every((dir) => left.has(dir))));
+  return normalizeAgents(agents.filter((id) => agentHasSkill(workspace, libraryRoot, skillName, id)));
 }
 
 /**
@@ -3920,7 +3961,8 @@ function orcaBundledNames() {
 function discoverLocal({ home, workspace, library }, meta) {
   const groups = new Map();
   const bundled = orcaBundledNames();
-  const seen = new Set();
+  // entry path -> { scope, source } of what was found there (source null: not offered).
+  const seen = new Map();
   const libraryReal = canonicalPath(library);
   const skillsReal = canonicalPath(getLibrarySkillsDir(library));
   for (const [scope, root, targets] of [['global', home, ALL_GLOBAL_TARGETS], ['workspace', workspace, TARGETS]]) {
@@ -3939,19 +3981,32 @@ function discoverLocal({ home, workspace, library }, meta) {
         const linked = d.isSymbolicLink();
         if ((!linked && !d.isDirectory()) || name.startsWith('.') || !isValidSkillName(name)) continue;
         const entry = path.join(real, name);
-        if (seen.has(entry)) continue;
-        seen.add(entry);
+        const agents = t.agents.map((a) => a === 'Claude Code' ? 'Claude' : a);
+        const earlier = seen.get(entry);
+        if (earlier) {
+          // Two targets are one folder (a Bot's .claude/skills and .agents/skills): the one entry
+          // serves the agents of both, so it keeps a placement for each. Across scopes (a home
+          // folder opened as a workspace) the first find stands.
+          if (earlier.source && earlier.scope === scope) {
+            const first = earlier.source.placements.find((p) => p.entry === entry);
+            earlier.source.placements.push({ ...first, target: t.id, folder: t.key || t.dir, agents });
+            earlier.source.agents = [...new Set([...earlier.source.agents, ...agents])];
+          }
+          continue;
+        }
+        const found = { scope, source: null };
+        seen.set(entry, found);
         const dir = linked ? realpathOrNull(entry) : entry;
         if (!dir || isPathInside(libraryReal, dir) || isPathInside(skillsReal, dir) ||
             isPathInside(dir, libraryReal) || isPathInside(dir, skillsReal)) continue;
 
         // One content choice per physical tree. Keep each consumer separately
         // so a global alias never widens the workspace agent set, or vice versa.
-        const agents = t.agents.map((a) => a === 'Claude Code' ? 'Claude' : a);
         const placement = { scope, target: t.id, folder: t.key || t.dir, agents, entry, linked };
         const row = groups.get(name) || { name, sources: [] };
         const source = row.sources.find((s) => pathsEqual(s.path, dir));
         if (source) {
+          found.source = source;
           source.placements.push(placement);
           source.agents = [...new Set([...source.agents, ...agents])];
           if (!linked) {
@@ -3986,10 +4041,11 @@ function discoverLocal({ home, workspace, library }, meta) {
         } catch {
           row.blocked = 'invalid';
         }
-        row.sources.push({
+        found.source = {
           scope, target: t.id, folder: placement.folder, path: dir, agents,
           description, modified: stat.mtimeMs, placements: [placement],
-        });
+        };
+        row.sources.push(found.source);
         groups.set(name, row);
         if (marker.exists) row.blocked = 'marker';
       }
@@ -4147,7 +4203,8 @@ function adoptLocal(ctx, meta, row, index) {
     // Rename links before moving their referents. Undo then restores the real
     // folder first and the exact original relative links last. If every entry
     // is a link, its external target belongs to somebody else and stays put.
-    for (const link of placements.filter((p) => p.linked)) {
+    // A link reached through two targets (one folder) is one link: move it once.
+    for (const link of new Map(placements.filter((p) => p.linked).map((p) => [p.entry, p])).values()) {
       const backup = path.join(path.dirname(link.entry), '.link-' + token);
       move(link.entry, backup);
       cleanup.push(backup);
@@ -4262,6 +4319,7 @@ function cmdList({ workspace, library, home }) {
       payload: {
         ok: false,
         command: 'list',
+        cliVersion: CLI_VERSION,
         workspace,
         library,
         targets: TARGETS,
@@ -4282,6 +4340,7 @@ function cmdList({ workspace, library, home }) {
       payload: {
         ok: false,
         command: 'list',
+        cliVersion: CLI_VERSION,
         workspace,
         library,
         targets: TARGETS,
@@ -4331,6 +4390,8 @@ function cmdList({ workspace, library, home }) {
         staleMirrorSet.add(name);
       }
     }
+    // A second copy left by an older version is cleaned up by the same automatic resync.
+    if (redundantCopies(workspace, library, name, agents).length > 0) staleMirrorSet.add(name);
     const globalLinks = {};
     const coverage = globalTargetsFor(metaRes.data, name);
     for (const gTarget of coverage.length ? coverage : GLOBAL_TARGETS) {
@@ -4374,6 +4435,7 @@ function cmdList({ workspace, library, home }) {
       if (!otherRec.ok) continue;
       for (const [name, wsAgents] of Object.entries(otherRec.record.enabled)) {
         if (!libSkills.has(name) || staleMirrorSet.has(name)) continue;
+        if (redundantCopies(ws, library, name, wsAgents).length > 0) staleMirrorSet.add(name);
         for (const dir of dirsForAgentsIn(ws, wsAgents)) {
           const target = getTargetByDir(dir);
           if (!target || effectiveTargetMode(ws, dir, target.mode) !== 'mirror') continue;
@@ -4410,6 +4472,7 @@ function cmdList({ workspace, library, home }) {
     payload: {
       ok: true,
       command: 'list',
+      cliVersion: CLI_VERSION,
       workspace,
       library,
       targets: TARGETS,
@@ -4548,6 +4611,8 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
   const results = [];
   const seen = new Set();
   let mutatedRecord = false;
+  // What puts the disk back, per skill, should the record not be writable.
+  const undo = new Map();
 
   for (const name of names) {
     if (seen.has(name)) continue;
@@ -4593,8 +4658,12 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
 
     const expectedTarget = canonicalPath(getExpectedSkillDir(library, name));
     const links = {};
+    const undoSteps = [];
+    undo.set(name, { agents: prevAgents, steps: undoSteps });
     let skillHadError = false;
     let removalFailed = false;
+    // Folders where writing this skill failed: what is not on disk there is not recorded as on.
+    const writeFailed = new Set();
 
     // Pre-inspect existing targets before mutating any of them. Targets that were initially missing are re-inspected in-loop in case an alias folder becomes live.
     const preInspected = new Map(TARGETS.map((t) => [t.dir, inspectLink(workspace, library, t, name)]));
@@ -4609,7 +4678,9 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
       for (const target of TARGETS) {
         const info = preInspected.get(target.dir);
         // An alias folder shows its primary folder's edited copy; that one is decided on its own.
-        if (info.userModified && !info.alias && !desiredDirs.has(target.dir)) {
+        // (A second copy that is not wanted any more is left alone: its agent stays on.)
+        if (info.userModified && !info.alias && !desiredDirs.has(target.dir) &&
+            !redundantDirsFor(workspace, agents).includes(target.dir)) {
           undecided.add(target.dir);
           skillHadError = true;
           errors.push(mirrorModifiedError(name, info.path));
@@ -4654,10 +4725,12 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
           try {
             if (mode === 'mirror') {
               const created = buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+              undoSteps.push(() => removeManagedEntry(info.path, { isMirror: true }));
               links[target.dir] = serializeLinkInfo(created, 'created');
             } else {
               fs.mkdirSync(targetDirAbs, { recursive: true });
               fs.symlinkSync(expectedTarget, info.path, 'dir');
+              undoSteps.push(() => removeManagedEntry(info.path, { isMirror: false }));
               links[target.dir] = serializeLinkInfo(
                 { status: 'linked', owned: true, mode: 'symlink', path: info.path, target: expectedTarget },
                 'created'
@@ -4665,6 +4738,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
             }
           } catch (err) {
             skillHadError = true;
+            writeFailed.add(target.dir);
             const isConflict = err && (err.code === 'EEXIST' || err.code === 'ENOTDIR');
             const code = isConflict ? 'LINK_CONFLICT' : 'IO_ERROR';
             errors.push(
@@ -4688,6 +4762,7 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
             links[target.dir] = serializeLinkInfo(synced, 'created');
           } catch (err) {
             skillHadError = true;
+            writeFailed.add(target.dir);
             errors.push(
               ioError(`Failed to sync mirror for ${name} at ${info.path}`, err, {
                 name,
@@ -4723,12 +4798,20 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
           continue;
         }
 
+        // A second copy goes only once the folder the agent reads has the skill.
+        if (redundantDirsFor(workspace, agents).includes(target.dir) &&
+            inspectLink(workspace, library, '.agents/skills', name).status !== 'linked') {
+          links[target.dir] = serializeLinkInfo(info, 'unchanged');
+          continue;
+        }
+
         if (info.owned && !info.userModified && (info.status === 'linked' || info.status === 'broken')) {
           try {
             removeManagedEntry(info.path, {
               isMirror: mode === 'mirror',
               legacySymlink: Boolean(info.legacySymlink),
             });
+            undoSteps.push(() => restoreEntry(info, targetDirAbs, name, expectedTarget));
             links[target.dir] = serializeLinkInfo(
               { status: 'missing', owned: false, mode, path: info.path },
               'removed'
@@ -4744,6 +4827,11 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
             );
             links[target.dir] = serializeLinkInfo(info, 'error');
           }
+          continue;
+        }
+
+        if (info.userModified && redundantDirsFor(workspace, agents).includes(target.dir)) {
+          links[target.dir] = serializeLinkInfo(info, 'unchanged');
           continue;
         }
 
@@ -4767,26 +4855,27 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
       links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name), 'shared');
     }
 
-    // A folder that could not be cleared (a file in it is open) is still in use: its agents stay on.
+    // The record says what is on disk: an agent whose folder could not be written stays off, and one
+    // whose folder could not be cleared (a file in it is open) stays on. (A stranger's folder of the
+    // same name is different: the agent stays chosen and the card reports the conflict.)
+    if (writeFailed.size > 0) agents = dropFailedAgents(workspace, library, name, agents, writeFailed);
     if (removalFailed) agents = normalizeAgents([...agents, ...agentsStillLinked(workspace, library, name, prevAgents)]);
-    enabledMap[name] = [...agents];
+    if (agents.length > 0) enabledMap[name] = [...agents];
+    else delete enabledMap[name];
     mutatedRecord = true;
-    results.push({ name, ok: !skillHadError, enabled: true, agents: [...agents], links });
+    results.push({ name, ok: !skillHadError, enabled: agents.length > 0, agents: [...agents], links });
   }
 
-  let savedRecord = {
-    path: rec.path,
-    exists: rec.exists,
-    version: rec.record.version,
-    enabled: normalizeEnabledMap(enabledMap),
-  };
+  // Until the write succeeds, the record is what it was.
+  let savedRecord = oldRecord(rec);
   let gitExclude = { updated: false, path: null, entries: [] };
 
   if (mutatedRecord) {
     try {
-      savedRecord = writeRecord(workspace, enabledMap);
+      if (recordChanged(rec, enabledMap)) savedRecord = writeRecord(workspace, enabledMap);
     } catch (err) {
       errors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
+      rollBack({ workspace, library, results, undo, record: rec.record.enabled, errors });
     }
     try {
       registerWorkspace(library, workspace);
@@ -4815,6 +4904,64 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
       errors,
     },
   };
+}
+
+function dropFailedAgents(workspace, library, name, agents, writeFailed) {
+  // Antigravity reads through .agents/skills unless it has its own folder in this set.
+  const ownFolder = dirsForAgentsIn(workspace, agents).has('.agent/skills');
+  return normalizeAgents(agents.filter((id) => {
+    const reads = id === 'antigravity' && !ownFolder ? 'codex' : id;
+    return ![...dirsForAgentsIn(workspace, [reads])].some((dir) => writeFailed.has(dir)) ||
+      agentHasSkill(workspace, library, name, id);
+  }));
+}
+
+function oldRecord(rec) {
+  return {
+    path: rec.path,
+    exists: rec.exists,
+    version: rec.record.version,
+    enabled: normalizeEnabledMap(rec.record.enabled),
+  };
+}
+
+function recordChanged(rec, enabledMap) {
+  return rec.diskVersion === 1 ||
+    JSON.stringify(normalizeEnabledMap(enabledMap)) !== JSON.stringify(normalizeEnabledMap(rec.record.enabled));
+}
+
+/** Make an entry that was just removed again (from the library, so as new as it gets). */
+function restoreEntry(info, targetDirAbs, name, expectedTarget) {
+  if (info.mode === 'mirror') buildAndInstallMirror(targetDirAbs, name, expectedTarget);
+  else fs.symlinkSync(expectedTarget, info.path, 'dir');
+}
+
+/**
+ * The record could not be written: put back what this command changed for the skills whose state the
+ * record was to change, and report them as they were. An edited copy that was already moved to the
+ * recycle bin or handed to the project (--modified) stays there.
+ */
+function rollBack({ workspace, library, results, undo, record, errors }) {
+  for (const result of results) {
+    const entry = undo.get(result.name);
+    if (!entry) continue;
+    const before = normalizeAgents(record[result.name] || []);
+    for (const step of [...entry.steps].reverse()) {
+      try {
+        step();
+      } catch (err) {
+        errors.push(ioError(`Failed to undo a change to ${result.name}`, err, { name: result.name }));
+      }
+    }
+    result.ok = false;
+    result.enabled = before.length > 0;
+    result.agents = before;
+    for (const target of TARGETS) {
+      if (result.links[target.dir]) {
+        result.links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, result.name));
+      }
+    }
+  }
 }
 
 /** Apply --modified to one edited project copy; returns the link entry and an error, if any. */
@@ -4870,6 +5017,7 @@ function cmdDisable({ workspace, library, names, modified }) {
   const errors = [];
   const results = [];
   const seen = new Set();
+  const undo = new Map();
   let processedAnyValid = false;
 
   for (const name of names) {
@@ -4912,6 +5060,8 @@ function cmdDisable({ workspace, library, names, modified }) {
       results.push({ name, ok: false, wasEnabled, enabled: wasEnabled, agents: prevAgents, links });
       continue;
     }
+    const undoSteps = [];
+    undo.set(name, { agents: prevAgents, steps: undoSteps });
     // An entry of ours that could not be removed is still in use: keep it recorded so the panel shows
     // it as on and the user can retry.
     let ownEntryLeft = false;
@@ -4939,6 +5089,8 @@ function cmdDisable({ workspace, library, names, modified }) {
             isMirror: info.mode === 'mirror',
             legacySymlink: Boolean(info.legacySymlink),
           });
+          const dirAbs = path.join(workspace, target.dir);
+          undoSteps.push(() => restoreEntry(info, dirAbs, name, canonicalPath(getExpectedSkillDir(library, name))));
           links[target.dir] = serializeLinkInfo(
             { status: 'missing', owned: false, mode: info.mode, path: info.path },
             'removed'
@@ -4996,20 +5148,16 @@ function cmdDisable({ workspace, library, names, modified }) {
     results.push({ name, ok: !skillHadError, wasEnabled, enabled: false, agents: [], links });
   }
 
-  let savedRecord = {
-    path: rec.path,
-    exists: rec.exists,
-    version: rec.record.version,
-    enabled: normalizeEnabledMap(enabledMap),
-  };
+  let savedRecord = oldRecord(rec);
   let gitExclude = { updated: false, path: null, entries: [] };
 
   if (processedAnyValid) {
     if (rec.exists || initialCount !== Object.keys(enabledMap).length) {
       try {
-        savedRecord = writeRecord(workspace, enabledMap);
+        if (recordChanged(rec, enabledMap)) savedRecord = writeRecord(workspace, enabledMap);
       } catch (err) {
         errors.push(makeError('IO_ERROR', `Failed to write ${rec.path}: ${err.message}`, { path: rec.path }));
+        rollBack({ workspace, library, results, undo, record: rec.record.enabled, errors });
       }
       try {
         registerWorkspace(library, workspace);
@@ -6472,6 +6620,16 @@ function cmdDoctor({ workspace, library, home, fix, modified }) {
         }
         fixed.push(entry);
       }
+      for (const item of resynced.removed) {
+        fixed.push({
+          action: 'removed_link',
+          name: staleName,
+          target: item.target,
+          mode: item.mode,
+          path: item.path,
+          ...(pathsEqual(item.workspace, workspace) ? {} : { scope: 'workspace', workspace: item.workspace }),
+        });
+      }
       for (const err of resynced.errors) {
         if (err.code !== 'LINK_CONFLICT') {
           runtimeErrors.push(err);
@@ -6570,6 +6728,15 @@ function cmdDoctor({ workspace, library, home, fix, modified }) {
             });
           } catch (err) {
             runtimeErrors.push(ioError(`Failed to sync mirror ${issue.path}`, err, { name: issue.name, path: issue.path }));
+          }
+        } else if (targetMode === 'symlink' && info.owned) {
+          // Our own link that leads nowhere: make it anew.
+          try {
+            unlinkSyncSafe(issue.path);
+            fs.symlinkSync(expectedTarget, issue.path, 'dir');
+            fixed.push({ action: 'recreated_link', name: issue.name, target: issue.target, mode: 'symlink', path: issue.path });
+          } catch (err) {
+            runtimeErrors.push(ioError(`Failed to repair ${issue.path}`, err, { name: issue.name, path: issue.path }));
           }
         }
       } else if (issue.type === 'unrecorded_link' || issue.type === 'broken_link') {
@@ -8114,6 +8281,7 @@ function resyncSkillMirrors(
 ) {
   const errors = [];
   const rebuilt = [];
+  const removed = [];
 
   let resolvedWorkspaces = workspaces;
   if (!resolvedWorkspaces) {
@@ -8231,6 +8399,16 @@ function resyncSkillMirrors(
     }
   }
 
+  // Second copies (see redundantCopies), removed after the rebuilds.
+  const extra = [];
+  for (const ws of allWorkspaces) {
+    const rec = readRecord(ws);
+    if (!rec.ok) continue;
+    for (const { dir, info } of redundantCopies(ws, library, name, rec.record.enabled[name] || [])) {
+      extra.push({ workspace: ws, dir, info });
+    }
+  }
+
   // Global folders that are one physical folder hold one entry: deal with it once.
   const globalSeen = new Set();
   for (const gTarget of globalTargetsFor(resolvedMeta, name)) {
@@ -8326,6 +8504,16 @@ function resyncSkillMirrors(
     }
   }
 
+  for (const { workspace, dir, info } of extra) {
+    try {
+      removeManagedEntry(info.path, { isMirror: true, legacySymlink: Boolean(info.legacySymlink) });
+      removed.push({ workspace, target: dir, mode: info.mode, path: info.path });
+      workspacesToExclude.add(workspace);
+    } catch (err) {
+      errors.push(ioError(`Failed to remove the second copy of "${name}" at ${info.path}`, err, { name, path: info.path }));
+    }
+  }
+
   for (const ws of workspacesToExclude) {
     try {
       updateGitExclude(ws, library);
@@ -8334,7 +8522,7 @@ function resyncSkillMirrors(
     }
   }
 
-  return { rebuilt, errors };
+  return { rebuilt, removed, errors };
 }
 
 /**
@@ -8363,6 +8551,10 @@ function findStaleMirrorSkills({
     if (!rec.ok) continue;
     for (const [name, agents] of Object.entries(rec.record.enabled)) {
       if (!libSkills.has(name) || stale.has(name)) continue;
+      if (redundantCopies(ws, library, name, agents).length > 0) {
+        stale.add(name);
+        continue;
+      }
       for (const dir of dirsForAgentsIn(ws, agents)) {
         const target = getTargetByDir(dir);
         if (!target || effectiveTargetMode(ws, dir, target.mode) !== 'mirror') continue;
@@ -8445,7 +8637,7 @@ function cmdResync({ workspace, library, home, names, stale = false }) {
       workspaces,
     });
     errors.push(...res.errors);
-    if (!stale || res.rebuilt.length > 0) {
+    if (!stale || res.rebuilt.length > 0 || res.removed.length > 0) {
       synced.push(name);
     }
   }

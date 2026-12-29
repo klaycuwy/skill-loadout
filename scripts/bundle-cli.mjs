@@ -380,7 +380,15 @@ export function bundleCli({ srcDir = defaultSrcDir, files = SOURCE_FILES, verify
 
   sections.push(bodies.join('\n\n'))
 
-  return sections.join('\n\n') + '\n'
+  return withManifestVersion(sections.join('\n\n') + '\n')
+}
+
+/** The one place the version number is written is the plugin manifest; the CLI takes it from there. */
+function withManifestVersion(text) {
+  const line = /^export const CLI_VERSION = '[^']*';$/m
+  if (!line.test(text)) return text
+  const { version } = JSON.parse(fs.readFileSync(path.join(repoRoot, 'plugin', 'orca-plugin.json'), 'utf8'))
+  return text.replace(line, `export const CLI_VERSION = '${version}';`)
 }
 
 function main() {

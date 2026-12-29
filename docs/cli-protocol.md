@@ -103,6 +103,7 @@ Canonical agent order: `claude`, `antigravity`, `codebuddy`, `codex` (panel labe
   - `codex` → `.agents/skills`
   - `antigravity` → `.agents/skills` if `codex` is also in the set, otherwise `.agent/skills` (Antigravity-only)
 - Exactly one of `.agents/skills` / `.agent/skills` holds a skill at any time so Antigravity never sees duplicates.
+- **Shared folders**: when `.agents/skills` is the same physical folder as another folder the set uses (an Orca Bot: `.claude/skills` and `.agents/skills` both link to `<bot>/skills`), Antigravity already reads the skill there, so `.agent/skills` is not used (since 1.3.4). A second copy left by an older version is removed by the next `enable`, by `resync` (`list` counts it in `staleMirrors`) and by `doctor --fix`, only while it is unedited and the shared entry exists; an edited one is left alone.
 
 ### Target Skill Directories
 
@@ -247,6 +248,7 @@ Sets the **exact** agent set for each `<name>` (default: all four agents for bac
   - Non-desired directories: removes **our** owned symlinks/unmodified mirrors (e.g. moving `.agent/skills/<name>` → `.agents/skills/<name>` when adding `codex`), asks about user-modified mirrors, and ignores unmanaged foreign entries (`action: "unchanged"`).
   - A user-modified mirror in a non-desired directory without `--modified`: reports `MIRROR_MODIFIED` (exit `2`), leaves the folder, still adds newly requested agents, and keeps the previously enabled agents in the record, so the record never says "off" for a folder that still has files in it. `--modified` never applies to a directory that stays desired.
   - Aliased target folders (same physical folder as another target, e.g. `.agents/skills -> .claude/skills`) are managed only through the primary folder and report `action: "shared"`; see "Target Folder Aliases".
+  - **The record follows the disk** (since 1.3.4): an agent whose folder could not be written is not recorded, so `results[].enabled` / `agents` and `record` show only what worked (`errors` says what did not). If `.orca-skills.json` itself cannot be written, the links this command made or removed are put back and `results` / `record` report the previous state (`disable` behaves the same). A stranger's file or folder of the same name is not such a failure: the agent stays chosen and `LINK_CONFLICT` reports it.
 
 Updates `.orca-skills.json` (written as v2), registers the workspace in `<lib>/workspaces.json`, and updates git `info/exclude`. Idempotent.
 
@@ -356,7 +358,7 @@ Operates on `<lib>/.trash/`. Entry ids must match the skill-name character rules
 ```sh
 orca-skill resync [--stale] [name...] [--workspace <path>] [--json | --frame <nonce>]
 ```
-Rebuilds/repairs mirrors and links for the named skills (default: all valid library skills, or with `--stale` only skills with stale mirrors) in every registered workspace that enables them and in all active global targets (global categories and explicit `globalTargets`). Runs in two phases per skill: every workspace and global target is inspected before any mirror is rebuilt (mirrors from v1.2.1 and older may still share files with each other). With `--stale`, only stale mirrors (`mirror out of date` / `mirror missing files` / `mirror shares files with the library`) are rebuilt and `synced` lists only skills that had at least one mirror rebuilt (plus `"stale": true` in JSON output); user-modified mirrors are left untouched and reported as `LINK_CONFLICT`. `doctor --fix` also refreshes stale mirrors across all registered workspaces and global targets using the same two-phase helper. Invalid names return `INVALID_NAME` (exit `1`); names missing from the library report `SKILL_NOT_FOUND` (exit `3`). Returns `synced` and `errors`.
+Rebuilds/repairs mirrors and links for the named skills (default: all valid library skills, or with `--stale` only skills with stale mirrors) in every registered workspace that enables them and in all active global targets (global categories and explicit `globalTargets`). Runs in two phases per skill: every workspace and global target is inspected before any mirror is rebuilt (mirrors from v1.2.1 and older may still share files with each other). With `--stale`, only stale mirrors (`mirror out of date` / `mirror missing files` / `mirror shares files with the library`) are rebuilt and `synced` lists only skills that had at least one mirror rebuilt (plus `"stale": true` in JSON output); user-modified mirrors are left untouched and reported as `LINK_CONFLICT`. `doctor --fix` also refreshes stale mirrors across all registered workspaces and global targets using the same two-phase helper. Invalid names return `INVALID_NAME` (exit `1`); names missing from the library report `SKILL_NOT_FOUND` (exit `3`). Also removes second copies in `.agent/skills` of shared-folder workspaces (see Directory Resolution); those names are listed in `synced` too. Returns `synced` and `errors`.
 
 ---
 
@@ -562,6 +564,8 @@ interface LinkInfo {
 
 ### `list`
 
+`cliVersion` (since 1.3.4) is the version of the CLI that answered; it is the version of the plugin it was built with (`plugin/orca-plugin.json`, injected by `scripts/bundle-cli.mjs`; running `cli/src` directly reports `0.0.0-src`). The panel shows an update notice when it is older than the plugin, or missing. The bundled CLI of a local Windows workspace is always current.
+
 `installedAgents` is an optional array of agent IDs in canonical order. The CLI checks the workspace host’s home directories and PATH without launching commands. Claude Code, CodeBuddy and Codex match `~/.claude`, `~/.codebuddy` and `~/.codex` respectively or the corresponding command without the dot. Antigravity matches [`agy`](https://antigravity.google/docs/cheatsheet/) or [`~/.gemini/config/skills` or the legacy `~/.gemini/antigravity` directory](https://antigravity.google/docs/skills/).
 
 The panel uses all supported agents when this field is absent or empty or when Show all agents is on. Detection leaves `agents`, global categories and CLI defaults unchanged. Codex still shares `.agents/skills` with Antigravity, so the panel ignores implied Antigravity access when Antigravity is hidden. Turning off Codex then removes that shared link. Standalone Antigravity links remain visible for removal.
@@ -569,6 +573,7 @@ The panel uses all supported agents when this field is absent or empty or when S
 {
   "ok": true,
   "command": "list",
+  "cliVersion": "1.3.4",
   "workspace": "/abs/workspace",
   "library": "/abs/library",
   "targets": [

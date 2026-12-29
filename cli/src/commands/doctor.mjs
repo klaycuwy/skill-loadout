@@ -7,7 +7,7 @@ import {
   TARGETS,
   globalTargetsFor,
 } from '../constants.mjs';
-import { canonicalPath, cmpAscii, ioError, makeError, pathsEqual } from '../fs-utils.mjs';
+import { canonicalPath, cmpAscii, ioError, makeError, pathsEqual, unlinkSyncSafe } from '../fs-utils.mjs';
 import { getExpectedSkillDir, readLibraryMeta, readLibrarySkills } from '../library.mjs';
 import { readRecord } from '../record.mjs';
 import { getTargetByDir, readWorkspaceRegistry, registerWorkspace } from '../registry.mjs';
@@ -518,6 +518,16 @@ export function cmdDoctor({ workspace, library, home, fix, modified }) {
         }
         fixed.push(entry);
       }
+      for (const item of resynced.removed) {
+        fixed.push({
+          action: 'removed_link',
+          name: staleName,
+          target: item.target,
+          mode: item.mode,
+          path: item.path,
+          ...(pathsEqual(item.workspace, workspace) ? {} : { scope: 'workspace', workspace: item.workspace }),
+        });
+      }
       for (const err of resynced.errors) {
         if (err.code !== 'LINK_CONFLICT') {
           runtimeErrors.push(err);
@@ -616,6 +626,15 @@ export function cmdDoctor({ workspace, library, home, fix, modified }) {
             });
           } catch (err) {
             runtimeErrors.push(ioError(`Failed to sync mirror ${issue.path}`, err, { name: issue.name, path: issue.path }));
+          }
+        } else if (targetMode === 'symlink' && info.owned) {
+          // Our own link that leads nowhere: make it anew.
+          try {
+            unlinkSyncSafe(issue.path);
+            fs.symlinkSync(expectedTarget, issue.path, 'dir');
+            fixed.push({ action: 'recreated_link', name: issue.name, target: issue.target, mode: 'symlink', path: issue.path });
+          } catch (err) {
+            runtimeErrors.push(ioError(`Failed to repair ${issue.path}`, err, { name: issue.name, path: issue.path }));
           }
         }
       } else if (issue.type === 'unrecorded_link' || issue.type === 'broken_link') {

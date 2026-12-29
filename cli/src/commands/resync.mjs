@@ -21,6 +21,8 @@ import {
   inspectGlobalLink,
   inspectLink,
   isStaleMirrorInfo,
+  redundantCopies,
+  removeManagedEntry,
 } from '../links.mjs';
 import { updateGitExclude } from '../git-exclude.mjs';
 import { chooseExitCode } from './list.mjs';
@@ -59,6 +61,7 @@ export function resyncSkillMirrors(
 ) {
   const errors = [];
   const rebuilt = [];
+  const removed = [];
 
   let resolvedWorkspaces = workspaces;
   if (!resolvedWorkspaces) {
@@ -176,6 +179,16 @@ export function resyncSkillMirrors(
     }
   }
 
+  // Second copies (see redundantCopies), removed after the rebuilds.
+  const extra = [];
+  for (const ws of allWorkspaces) {
+    const rec = readRecord(ws);
+    if (!rec.ok) continue;
+    for (const { dir, info } of redundantCopies(ws, library, name, rec.record.enabled[name] || [])) {
+      extra.push({ workspace: ws, dir, info });
+    }
+  }
+
   // Global folders that are one physical folder hold one entry: deal with it once.
   const globalSeen = new Set();
   for (const gTarget of globalTargetsFor(resolvedMeta, name)) {
@@ -271,6 +284,16 @@ export function resyncSkillMirrors(
     }
   }
 
+  for (const { workspace, dir, info } of extra) {
+    try {
+      removeManagedEntry(info.path, { isMirror: true, legacySymlink: Boolean(info.legacySymlink) });
+      removed.push({ workspace, target: dir, mode: info.mode, path: info.path });
+      workspacesToExclude.add(workspace);
+    } catch (err) {
+      errors.push(ioError(`Failed to remove the second copy of "${name}" at ${info.path}`, err, { name, path: info.path }));
+    }
+  }
+
   for (const ws of workspacesToExclude) {
     try {
       updateGitExclude(ws, library);
@@ -279,7 +302,7 @@ export function resyncSkillMirrors(
     }
   }
 
-  return { rebuilt, errors };
+  return { rebuilt, removed, errors };
 }
 
 /**
@@ -308,6 +331,10 @@ export function findStaleMirrorSkills({
     if (!rec.ok) continue;
     for (const [name, agents] of Object.entries(rec.record.enabled)) {
       if (!libSkills.has(name) || stale.has(name)) continue;
+      if (redundantCopies(ws, library, name, agents).length > 0) {
+        stale.add(name);
+        continue;
+      }
       for (const dir of dirsForAgentsIn(ws, agents)) {
         const target = getTargetByDir(dir);
         if (!target || effectiveTargetMode(ws, dir, target.mode) !== 'mirror') continue;
@@ -390,7 +417,7 @@ export function cmdResync({ workspace, library, home, names, stale = false }) {
       workspaces,
     });
     errors.push(...res.errors);
-    if (!stale || res.rebuilt.length > 0) {
+    if (!stale || res.rebuilt.length > 0 || res.removed.length > 0) {
       synced.push(name);
     }
   }

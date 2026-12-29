@@ -801,6 +801,18 @@ export function isSharedFolder(baseDir, dir) {
  */
 export function dirsForAgentsIn(baseDir, agents) {
   const dirs = new Set(dirsForAgents(agents));
+  // Antigravity reads `.agents/skills` as well as `.agent/skills`. When `.agents/skills` is one
+  // folder with a folder this set already uses (an Orca Bot), the skill is there already, and a
+  // copy in `.agent/skills` would make Antigravity load it twice.
+  if (dirs.has('.agent/skills')) {
+    const read = realpathOrNull(path.join(baseDir, '.agents/skills'));
+    const covered = read !== null && [...dirs].some((dir) => {
+      if (dir === '.agent/skills') return false;
+      const other = realpathOrNull(path.join(baseDir, dir));
+      return other !== null && pathsEqual(other, read);
+    });
+    if (covered) dirs.delete('.agent/skills');
+  }
   for (const dir of [...dirs]) {
     const primaryDir = findTargetDirAlias(baseDir, dir);
     if (primaryDir !== null) dirs.add(primaryDir);
@@ -955,19 +967,46 @@ export function inspectGlobalLink(homeDir, libraryRoot, gTarget, skillName) {
   return inspectSymlinkLink(homeDir, libraryRoot, gTarget.relDir, skillName);
 }
 
+/** Folders `agents` would use in an ordinary project but not here, see dirsForAgentsIn. */
+export function redundantDirsFor(baseDir, agents) {
+  const used = dirsForAgentsIn(baseDir, agents);
+  return dirsForAgents(agents).filter((dir) => !used.has(dir));
+}
+
+/**
+ * Second copies (made before 1.3.4) that may be deleted: our own, unedited, and only while the
+ * skill really is in the folder the agent reads instead.
+ */
+export function redundantCopies(workspace, libraryRoot, skillName, agents) {
+  return redundantDirsFor(workspace, agents).flatMap((dir) => {
+    const info = inspectLink(workspace, libraryRoot, dir, skillName);
+    if (info.alias || !info.owned || info.userModified) return [];
+    const { status } = inspectLink(workspace, libraryRoot, '.agents/skills', skillName);
+    return status === 'linked' || status === 'broken' ? [{ dir, info }] : [];
+  });
+}
+
+/**
+ * Whether the disk gives agent `id` the skill: its folder holds our entry, or a copy of ours the
+ * user edited. A failed write, or a stranger's folder of the same name, does not count.
+ */
+export function agentHasSkill(workspace, libraryRoot, skillName, id) {
+  // Antigravity reads either of its two folders.
+  const dirs = id === 'antigravity' ? ['.agent/skills', '.agents/skills'] : dirsForAgents([id]);
+  return dirs.some((dir) => {
+    let info = inspectLink(workspace, libraryRoot, dir, skillName);
+    if (info.alias) info = inspectLink(workspace, libraryRoot, info.aliasOf, skillName);
+    return Boolean(info.owned || info.userModified);
+  });
+}
+
 /**
  * Those of `agents` whose folder still holds an entry of ours. After a removal that only partly
  * worked (a file was open), this is what the project record must say, so that it matches the disk
  * and the same command can simply be run again.
  */
 export function agentsStillLinked(workspace, libraryRoot, skillName, agents) {
-  const left = new Set(
-    TARGETS.filter((target) => {
-      const info = inspectLink(workspace, libraryRoot, target, skillName);
-      return info.alias ? info.status === 'linked' : info.owned || info.userModified;
-    }).map((target) => target.dir)
-  );
-  return normalizeAgents(agents.filter((id) => dirsForAgents([id]).every((dir) => left.has(dir))));
+  return normalizeAgents(agents.filter((id) => agentHasSkill(workspace, libraryRoot, skillName, id)));
 }
 
 /**

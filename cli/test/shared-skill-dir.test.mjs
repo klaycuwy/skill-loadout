@@ -147,7 +147,8 @@ describe('folders that are one physical folder (bot layout)', () => {
     const back = run(['enable', 'alpha', '--agents', 'claude,antigravity']);
     assert.equal(back.status, 0, JSON.stringify(back.json.errors));
     assertMirror(path.join(shared, 'alpha'));
-    assertMirror(path.join(ws, '.agent/skills/alpha'));
+    // Antigravity reads the shared folder through .agents/skills: its own copy would be a second one.
+    assert.equal(fs.existsSync(path.join(ws, '.agent/skills/alpha')), false);
     assert.equal(doctor().healthy, true);
   });
 

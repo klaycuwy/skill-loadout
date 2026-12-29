@@ -1,5 +1,6 @@
 import {
   AGENTS,
+  CLI_VERSION,
   EXIT_CODES,
   GLOBAL_TARGETS,
   TARGETS,
@@ -19,7 +20,14 @@ import {
 import { acquireLibraryLock, releaseLibraryLock } from '../lock.mjs';
 import { readRecord } from '../record.mjs';
 import { getTargetByDir, readWorkspaceRegistry, registerWorkspace } from '../registry.mjs';
-import { dirsForAgentsIn, effectiveTargetMode, inspectGlobalLink, inspectLink, isStaleMirrorInfo } from '../links.mjs';
+import {
+  dirsForAgentsIn,
+  effectiveTargetMode,
+  inspectGlobalLink,
+  inspectLink,
+  isStaleMirrorInfo,
+  redundantCopies,
+} from '../links.mjs';
 import { serializeLinkInfo } from '../global-sync.mjs';
 
 export function cmdList({ workspace, library, home }) {
@@ -30,6 +38,7 @@ export function cmdList({ workspace, library, home }) {
       payload: {
         ok: false,
         command: 'list',
+        cliVersion: CLI_VERSION,
         workspace,
         library,
         targets: TARGETS,
@@ -50,6 +59,7 @@ export function cmdList({ workspace, library, home }) {
       payload: {
         ok: false,
         command: 'list',
+        cliVersion: CLI_VERSION,
         workspace,
         library,
         targets: TARGETS,
@@ -99,6 +109,8 @@ export function cmdList({ workspace, library, home }) {
         staleMirrorSet.add(name);
       }
     }
+    // A second copy left by an older version is cleaned up by the same automatic resync.
+    if (redundantCopies(workspace, library, name, agents).length > 0) staleMirrorSet.add(name);
     const globalLinks = {};
     const coverage = globalTargetsFor(metaRes.data, name);
     for (const gTarget of coverage.length ? coverage : GLOBAL_TARGETS) {
@@ -142,6 +154,7 @@ export function cmdList({ workspace, library, home }) {
       if (!otherRec.ok) continue;
       for (const [name, wsAgents] of Object.entries(otherRec.record.enabled)) {
         if (!libSkills.has(name) || staleMirrorSet.has(name)) continue;
+        if (redundantCopies(ws, library, name, wsAgents).length > 0) staleMirrorSet.add(name);
         for (const dir of dirsForAgentsIn(ws, wsAgents)) {
           const target = getTargetByDir(dir);
           if (!target || effectiveTargetMode(ws, dir, target.mode) !== 'mirror') continue;
@@ -178,6 +191,7 @@ export function cmdList({ workspace, library, home }) {
     payload: {
       ok: true,
       command: 'list',
+      cliVersion: CLI_VERSION,
       workspace,
       library,
       targets: TARGETS,
