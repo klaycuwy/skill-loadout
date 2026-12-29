@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "skill-loadout",
   "name": "Skill Loadout",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "Works in Orca Bot chats and project chats. Turn shared skills on or off for each Bot or project, for Claude Code, Codex, Antigravity and CodeBuddy at once.",
   "license": "MIT",
   "author": {
