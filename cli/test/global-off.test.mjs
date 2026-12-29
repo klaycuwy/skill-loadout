@@ -277,18 +277,63 @@ describe('global skill off / on', () => {
     assert.deepEqual(globalDirs('beta'), []);
   });
 
-  it('import-local of a copy found in a global folder keeps the skill off', () => {
+  const importLocal = (name, more = {}) => {
+    const row = ok(['discover']).skills.find((s) => s.name === name);
+    return { row, res: run(['import-local', '--', JSON.stringify({ name, revision: row.revision, ...more })]) };
+  };
+  const read = (file) => fs.readFileSync(file, 'utf8');
+
+  it('refuses to import a copy from a global folder while the skill is off, and leaves it there', () => {
     globalOn();
     ok(['global', 'skill', 'beta', 'off']);
-    createSkillDir(path.join(home, '.claude/skills'), 'beta', MD('beta'));
-    const row = ok(['discover']).skills.find((s) => s.name === 'beta');
-    ok(['import-local', '--', JSON.stringify({ name: 'beta', revision: row.revision })]);
+    for (const dir of ['.agents/skills', '.codex/skills']) createSkillDir(path.join(home, dir), 'beta', MD('beta') + 'mine\n');
+    const before = read(path.join(library, 'skills/beta/SKILL.md'));
+    for (const main of [undefined, 0]) {
+      const { row, res } = importLocal('beta', main === undefined ? {} : { main });
+      assert.equal(row.blocked, 'global-off');
+      assert.deepEqual(row.sources.map((s) => s.blocked), ['global-off', 'global-off']);
+      assert.equal(res.ok, false);
+      assert.match(res.errors[0].message, /turned off globally/);
+    }
+    for (const dir of ['.agents/skills', '.codex/skills']) assert.equal(read(path.join(home, dir, 'beta/SKILL.md')), MD('beta') + 'mine\n');
+    assert.equal(read(path.join(library, 'skills/beta/SKILL.md')), before);
+    assert.equal(entry('beta').globalTargets, undefined);
+    assert.deepEqual(ok(['trash', 'list']).items, []);
+    // Back on, the copy can be dealt with as before.
+    assert.equal(run(['global', 'skill', 'beta', 'on']).errors[0].code, 'LINK_CONFLICT');
+    assert.equal(ok(['discover']).skills.find((s) => s.name === 'beta').blocked, 'category');
+  });
+
+  it('imports the project copy of a turned-off skill without moving the global one', () => {
+    globalOn();
+    ok(['global', 'skill', 'beta', 'off']);
+    createSkillDir(path.join(home, '.codex/skills'), 'beta', MD('beta') + 'global\n');
+    createSkillDir(path.join(ws, '.claude/skills'), 'beta', MD('beta') + 'project\n');
+    const globalIndex = ok(['discover']).skills.find((s) => s.name === 'beta').sources.findIndex((s) => s.scope === 'global');
+    assert.equal(importLocal('beta', { main: globalIndex }).res.ok, false);
+    const { row, res } = importLocal('beta');
+    assert.equal(row.blocked, undefined);
+    assert.equal(row.differs, false, 'the global copy is not one of the choices');
+    assert.equal(res.ok, true, JSON.stringify(res.errors));
+    assert.equal(read(path.join(home, '.codex/skills/beta/SKILL.md')), MD('beta') + 'global\n');
+    assert.equal(read(path.join(library, 'skills/beta/SKILL.md')), MD('beta') + 'project\n');
+    assert.deepEqual(record().beta, ['claude']);
+    assert.equal(read(path.join(ws, '.claude/skills/beta/SKILL.md')), MD('beta') + 'project\n');
     assert.equal(entry('beta').globalOff, true);
-    assert.deepEqual(globalDirs('beta'), []);
-    // The copy belongs to the category again after a restore, not to an explicit link of its own.
-    ok(['global', 'skill', 'beta', 'on']);
-    ok(['global', 'set', CAT, 'off']);
-    assert.deepEqual(globalDirs('beta'), []);
+    assert.equal(entry('beta').globalTargets?.length ?? 0, 0);
+  });
+
+  it('a project link to a global copy counts as the global copy', () => {
+    globalOn();
+    ok(['global', 'skill', 'beta', 'off']);
+    createSkillDir(path.join(home, '.claude/skills'), 'beta', MD('beta') + 'global\n');
+    fs.mkdirSync(path.join(ws, '.claude/skills'), { recursive: true });
+    linkDir(path.join(home, '.claude/skills/beta'), path.join(ws, '.claude/skills/beta'));
+    const { row, res } = importLocal('beta');
+    assert.equal(row.blocked, 'global-off');
+    assert.equal(res.ok, false);
+    assert.equal(read(path.join(home, '.claude/skills/beta/SKILL.md')), MD('beta') + 'global\n');
+    assert.equal(fs.lstatSync(path.join(ws, '.claude/skills/beta')).isSymbolicLink(), true);
   });
 
   it('a Bot folder shared by Claude and Codex gets one copy and is cleaned on restore', () => {

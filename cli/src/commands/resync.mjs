@@ -285,6 +285,8 @@ export function resyncSkillMirrors(
   }
 
   for (const { workspace, dir, info } of extra) {
+    // Listed before the rebuilds: one that failed leaves this copy as the only readable one.
+    if (inspectLink(workspace, library, '.agents/skills', name).status !== 'linked') continue;
     try {
       removeManagedEntry(info.path, { isMirror: true, legacySymlink: Boolean(info.legacySymlink) });
       removed.push({ workspace, target: dir, mode: info.mode, path: info.path });

@@ -140,6 +140,22 @@ describe('1.3.4 fixes', () => {
     assert.match(fs.readFileSync(edited, 'utf8'), /mine/);
   });
 
+  it('#2 a resync whose rebuild fails keeps the second copy', () => {
+    const real = botLayout();
+    run(['enable', '--agents', 'claude,antigravity', '--', 'alpha']);
+    fs.cpSync(path.join(real, 'alpha'), path.join(ws, '.agent/skills/alpha'), { recursive: true });
+    fs.writeFileSync(path.join(library, 'skills/alpha/SKILL.md'), MD('alpha') + 'newer\n');
+    fs.rmSync(path.join(real, 'alpha/SKILL.md'));
+
+    const res = run(['resync', '--stale'], failing(['/skills/alpha']));
+    assert.equal(res.ok, false);
+    assert.equal(has('.agent/skills'), true, 'the only readable copy stays');
+    assert.equal(run(['doctor', '--fix']).ok, true);
+    assert.equal(run(['resync', '--stale']).ok, true);
+    assert.equal(has('skills'), true);
+    assert.equal(has('.agent/skills'), false, 'and goes once the folder that is read has the skill');
+  });
+
   it('#2 an ordinary project still uses .agent/skills for Antigravity next to Claude', () => {
     run(['enable', 'alpha', '--agents', 'claude,antigravity']);
     assert.equal(has('.claude/skills'), true);

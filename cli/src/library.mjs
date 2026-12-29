@@ -441,11 +441,7 @@ export function isSkillGlobalOff(metaData, skillName) {
 
 /** Whether the skill is global: in a global category and not turned off on its own. */
 export function isSkillGlobal(metaData, skillName) {
-  return !isSkillGlobalOff(metaData, skillName) && isInGlobalCategory(metaData, skillName);
-}
-
-/** The categories alone. Only for deciding what a category covers; everyone else asks isSkillGlobal. */
-export function isInGlobalCategory(metaData, skillName) {
+  if (isSkillGlobalOff(metaData, skillName)) return false;
   const globalCats = getGlobalCategoriesFromMeta(metaData);
   if (globalCats.length === 0) return false;
   const gcSet = new Set(globalCats);

@@ -1502,11 +1502,7 @@ function isSkillGlobalOff(metaData, skillName) {
 
 /** Whether the skill is global: in a global category and not turned off on its own. */
 function isSkillGlobal(metaData, skillName) {
-  return !isSkillGlobalOff(metaData, skillName) && isInGlobalCategory(metaData, skillName);
-}
-
-/** The categories alone. Only for deciding what a category covers; everyone else asks isSkillGlobal. */
-function isInGlobalCategory(metaData, skillName) {
+  if (isSkillGlobalOff(metaData, skillName)) return false;
   const globalCats = getGlobalCategoriesFromMeta(metaData);
   if (globalCats.length === 0) return false;
   const gcSet = new Set(globalCats);
@@ -4086,10 +4082,19 @@ function discoverLocal({ home, workspace, library }, meta) {
         }
       }
       sources.sort((a, b) => b.modified - a.modified);
-      row.differs = new Set(sources.map((s) => s.hash)).size > 1;
+      // Turned off globally: importing would move a global original with nothing put back in its
+      // place. A copy a global folder reaches, directly or through a link, stays where it is.
+      if (isSkillGlobalOff(meta, name)) {
+        for (const source of sources) {
+          if (source.placements.some((p) => p.scope === 'global')) source.blocked = 'global-off';
+        }
+      }
+      const usable = sources.filter((s) => !s.blocked);
+      if (!usable.length) row.blocked = 'global-off';
+      row.differs = new Set(usable.map((s) => s.hash)).size > 1;
       row.category = !!existing && isSkillGlobal(meta, name);
       row.libraryStatus = !existing ? 'missing' :
-        sources.every((s) => s.hash === row.libraryHash) ? 'same' : 'different';
+        usable.every((s) => s.hash === row.libraryHash) ? 'same' : 'different';
       if (row.category && row.libraryStatus === 'different') row.blocked = 'category';
     } catch {
       row.blocked = 'invalid';
@@ -4109,8 +4114,11 @@ function adoptLocal(ctx, meta, row, index) {
   const { name, sources } = row;
   const main = sources[index];
   if (row.blocked === 'orca') throw new Error('Bundled skill maintained by Orca');
+  if (row.blocked === 'global-off' || main?.blocked === 'global-off') {
+    throw new Error(`"${name}" is turned off globally: make it global again (global skill ${name} on) before importing from a global folder`);
+  }
   if (row.blocked || !Number.isInteger(index) || !main || main.ignored) throw new Error('Unavailable source');
-  const active = sources.filter((s) => !s.ignored);
+  const active = sources.filter((s) => !s.ignored && !s.blocked);
   const placements = active.flatMap((s) => s.placements);
   const dest = getExpectedSkillDir(library, name);
   const plan = localTree(main.path);
@@ -4119,8 +4127,7 @@ function adoptLocal(ctx, meta, row, index) {
   const previous = meta.skills[name] || {};
   const ids = new Set(previous.globalTargets || []);
   for (const s of placements) {
-    // What a global category covers is not recorded as an imported link, also while the skill is turned off.
-    if (s.scope === 'global' && !(isInGlobalCategory(meta, name) && GLOBAL_TARGETS.some((t) => t.id === s.target))) ids.add(s.target);
+    if (s.scope === 'global' && !(row.category && GLOBAL_TARGETS.some((t) => t.id === s.target))) ids.add(s.target);
   }
   const next = { ...meta, skills: { ...meta.skills, [name]: { ...previous, globalTargets: [...ids] } } };
   const projects = new Map();
@@ -4313,7 +4320,7 @@ function cmdLocal(ctx, command, args) {
           }
           writeLibraryMeta(library, meta);
         } else {
-          trashed = adoptLocal(ctx, meta, row, choice.main ?? row.sources.findIndex((s) => !s.ignored));
+          trashed = adoptLocal(ctx, meta, row, choice.main ?? row.sources.findIndex((s) => !s.ignored && !s.blocked));
         }
       }
       payload.results.push({ name, ok: true, trashed });
@@ -8647,6 +8654,8 @@ function resyncSkillMirrors(
   }
 
   for (const { workspace, dir, info } of extra) {
+    // Listed before the rebuilds: one that failed leaves this copy as the only readable one.
+    if (inspectLink(workspace, library, '.agents/skills', name).status !== 'linked') continue;
     try {
       removeManagedEntry(info.path, { isMirror: true, legacySymlink: Boolean(info.legacySymlink) });
       removed.push({ workspace, target: dir, mode: info.mode, path: info.path });
