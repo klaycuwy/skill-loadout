@@ -168,6 +168,10 @@ export type PanelState = {
   localSkills: import('../protocol').LocalSkill[]
   localOpen: boolean
   localDismissed: boolean
+  /** Tool version of the list just fetched for this target; null until one arrives (never from the cache). */
+  cliCheck: { version: string | null } | null
+  /** Machines whose "tool is older than the plugin" notice was closed. */
+  cliNoticeDismissed: string[]
   localPicked: string[]
   localMain: Record<string, number>
   install: InstallUiState | null
@@ -229,6 +233,8 @@ export function createInitialState(): PanelState {
     localSkills: [],
     localOpen: false,
     localDismissed: false,
+    cliCheck: null,
+    cliNoticeDismissed: [],
     localPicked: [],
     localMain: {},
     install: null,
@@ -254,6 +260,11 @@ export function createInitialState(): PanelState {
 
 export function isPanelBusy(state: PanelState): boolean {
   return state.pendingAction !== null
+}
+
+/** One tool per machine: closing the version notice for a server closes it for all it holds. */
+export function cliNoticeKey(target: TargetInfo): string {
+  return target.location === 'local' ? 'local' : `remote:${target.environment ?? ''}`
 }
 
 export function getTrashBadgeCount(state: PanelState): number {

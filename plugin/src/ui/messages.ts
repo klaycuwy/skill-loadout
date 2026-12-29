@@ -53,7 +53,7 @@ export const CODEBUDDY_CURRENT_SESSION_HINT = (): string =>
 
 export const INSTALL_URL_PLACEHOLDER = (): string =>
   L('搜索 skills.sh，或粘贴 GitHub 链接', 'Search skills.sh, or paste a GitHub link')
-export const INSTALL_TOOLTIP = (): string => L('从 GitHub 安装', 'Install from GitHub')
+export const INSTALL_TOOLTIP = (): string => L('搜索 skills.sh 或从 GitHub 安装', 'Search skills.sh or install from GitHub')
 export const SEARCH_EMPTY_TEXT = (): string => L('skills.sh 上没有找到', 'Nothing on skills.sh')
 export const SEARCH_ERROR_TEXT = (): string =>
   L('skills.sh 暂时连不上，可以直接粘贴 GitHub 链接', 'skills.sh is not answering; paste a GitHub link instead')
@@ -204,26 +204,26 @@ export function formatSearchCandidateProblem(
 }
 
 export const GLOBAL_INSTALLED_TEXT = (location?: Location): string =>
-  L(`已安装到${location === 'local' ? '本机' : '服务器'}所有项目、所有 Agent`, 'Installed in every project, for every agent')
+  L(`已安装到${location === 'local' ? '本机' : '服务器'}所有 Bot 和项目、所有 Agent`, 'Installed in every Bot and project, for every agent')
 export const PANEL_TITLE = 'Skill Loadout'
-export const SECTION_GLOBAL = (): string => L('全局 · 所有项目', 'Global · all projects')
-export const SECTION_ENABLED = (): string => L('本 Workspace · 已启用', 'This workspace · on')
-export const SECTION_DISABLED = (): string => L('本 Workspace · 未启用', 'This workspace · off')
+export const SECTION_GLOBAL = (): string => L('全局 · 所有 Bot 和项目', 'Global · everywhere')
+export const SECTION_ENABLED = (): string => L('当前 Bot / 项目 · 已启用', 'This Bot / project · on')
+export const SECTION_DISABLED = (): string => L('当前 Bot / 项目 · 未启用', 'This Bot / project · off')
 export const ENABLED_SECTION_TIP = (): string =>
-  L('当前 Workspace 里至少有一个 Agent 已打开', 'On for at least one agent in this workspace')
+  L('当前 Bot / 项目里至少有一个 Agent 已打开', 'On for at least one agent in this Bot or project')
 export const DISABLED_SECTION_TIP = (): string =>
-  L('当前 Workspace 里还没有 Agent 打开；点亮 logo 即可启用', 'Off for every agent here; tap a logo to turn it on')
+  L('当前 Bot / 项目里还没有 Agent 打开；点亮 logo 即可启用', 'Off for every agent here; tap a logo to turn it on')
 export const GLOBAL_DISABLE_CONFIRM = (): string =>
   L(
-    '取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。',
-    'These skills will be removed from every project. Turn them on per project when you need them.'
+    '取消全局后，这些 skill 会从所有 Bot 和项目中移除，需要时再单独开启。',
+    'These skills will be removed from every Bot and project. Turn them on one by one when you need them.'
   )
 
 export function formatGlobalEnableConfirm(category: string, count: number, location?: Location): string {
   const local = location === 'local'
   return L(
-    `${q(category)}里的 ${count} 个 skill 会安装到${local ? '本机' : '服务器'}上所有项目、所有 Agent，并从各项目里的单独设置中移除。`,
-    `The ${count} ${count === 1 ? 'skill' : 'skills'} in ${q(category)} will be installed in every project on ${local ? 'this computer' : 'the server'}, for every agent, replacing their per-project settings.`
+    `${q(category)}里的 ${count} 个 skill 会安装到${local ? '本机' : '服务器'}上所有 Bot 和项目、所有 Agent，并从各处的单独设置中移除。`,
+    `The ${count} ${count === 1 ? 'skill' : 'skills'} in ${q(category)} will be installed in every Bot and project on ${local ? 'this computer' : 'the server'}, for every agent, replacing their separate settings.`
   )
 }
 
@@ -238,7 +238,7 @@ export function formatAllAgentsTooltip(allOn: boolean): string {
 export function formatGlobalToggleTooltip(category: string, isGlobal: boolean): string {
   return isGlobal
     ? L(`${q(category)}已设为全局，点击取消全局`, `${q(category)} is global, click to undo`)
-    : L(`将${q(category)}设为全局（所有项目、所有 Agent）`, `Make ${q(category)} global (every project, every agent)`)
+    : L(`将${q(category)}设为全局（所有 Bot 和项目、所有 Agent）`, `Make ${q(category)} global (every Bot and project, every agent)`)
 }
 
 /** However many commits behind, an update always goes straight to the latest one. */
@@ -267,6 +267,15 @@ export function targetLabel(dir: string, targets?: TargetDef[]): string {
   const found = targets?.find((t) => t.dir === dir)
   if (found && found.agents.length > 0) return found.agents.join('/')
   return dir
+}
+
+/**
+ * The label of a folder together with every folder that is the same physical one (`aliasOf`, as in
+ * Orca's bot folders), so a problem there is not reported as Claude's alone.
+ */
+export function sharedTargetLabel(dir: string, links: Record<string, LinkInfo>, targets?: TargetDef[]): string {
+  const dirs = [dir, ...Object.keys(links).filter((other) => links[other]?.aliasOf === dir)]
+  return [...new Set(dirs.flatMap((d) => targetLabel(d, targets).split('/')))].join('/')
 }
 
 export function formatTargetLine(target: TargetInfo): string {
@@ -345,11 +354,17 @@ export function summarizeSkillStatus(
     const of = links[dir]?.aliasOf
     if (of) expected.add(of)
   }
+  // The CLI makes no `.agent/skills` copy when `.agents/skills` (which Antigravity reads too) is the
+  // same folder as one that gets the skill anyway, so its absence is not a missing link.
+  const agentsDir = links['.agents/skills']
+  if (agentsDir && expected.has(agentsDir.aliasOf ?? '.agents/skills') && (links['.agent/skills']?.status ?? 'missing') === 'missing') {
+    expected.delete('.agent/skills')
+  }
   const entries = orderedDirs
     .filter((dir) => !links[dir]?.aliasOf)
     .map((dir) => ({
       dir,
-      label: targetLabel(dir, targets),
+      label: sharedTargetLabel(dir, links, targets),
       info: links[dir]
     }))
 
@@ -357,9 +372,8 @@ export function summarizeSkillStatus(
   const edited = entries.filter((e) => e.info?.userModified)
   const editedInUse = edited.filter((e) => expected.has(e.dir)).map((e) => e.label)
   const editedLeft = edited.filter((e) => !expected.has(e.dir)).map((e) => e.label)
-  const conflicts = entries
-    .filter((e) => e.info?.status === 'conflict' && !e.info.userModified && !e.info.possibleLeftover)
-    .map((e) => e.label)
+  const conflicting = entries.filter((e) => e.info?.status === 'conflict' && !e.info.userModified && !e.info.possibleLeftover)
+  const conflicts = conflicting.map((e) => e.label)
   const unfinished = entries.filter((e) => e.info?.possibleLeftover).map((e) => e.info!.path)
   const broken = entries.filter((e) => e.info?.status === 'broken').map((e) => e.label)
   const missing = entries
@@ -377,7 +391,13 @@ export function summarizeSkillStatus(
     parts.push(L(`${joinNames(editedInUse)} 的副本被你改过，不再随库更新`, `${joinNames(editedInUse)}: you edited this copy, so it no longer follows the library`))
   }
   if (conflicts.length > 0) {
-    parts.push(L(`${joinNames(conflicts)} 有同名文件冲突（已保留原样）`, `${joinNames(conflicts)}: name conflict (left as is)`))
+    const paths = joinNames(conflicting.map((e) => e.info!.path))
+    parts.push(
+      L(
+        `${joinNames(conflicts)} 有同名文件冲突（已保留原样）：${paths}。把它移走或改名后再打开开关`,
+        `${joinNames(conflicts)}: name conflict, left as is: ${paths}. Move or rename it, then switch on again`
+      )
+    )
   }
   if (unfinished.length > 0) parts.push(formatPossibleLeftover(unfinished))
   if (broken.length > 0) {
@@ -413,7 +433,12 @@ export function summarizeGlobalLinks(
       parts.push(L(`${dir} 的副本被你改过，不再随库更新`, `${dir}: you edited this copy, so it no longer follows the library`))
       resolvable = true
     } else if (info.status === 'conflict') {
-      parts.push(L(`${dir} 里已有同名 skill，未覆盖`, `${dir} already has a skill with this name; not replaced`))
+      parts.push(
+        L(
+          `${dir} 里已有同名 skill，未覆盖：${info.path}。把它移走或改名后，用 ⋯ 里的体检修复`,
+          `${dir} already has a skill with this name, not replaced: ${info.path}. Move or rename it, then run Health check in ⋯`
+        )
+      )
     } else if (info.status === 'broken') {
       parts.push(L(`${dir} 链接已失效`, `${dir}: link broken`))
     } else if (info.status === 'missing') {
@@ -430,12 +455,12 @@ export function summarizeMissingEntry(
 ): string {
   // An alias folder (`aliasOf`) shows the entry of another folder; that one is listed once, as itself.
   const dirs = (targets.length > 0 ? targets.map((t) => t.dir) : Object.keys(links)).filter((d) => !links[d]?.aliasOf)
-  const broken = dirs.filter((d) => links[d]?.status === 'broken').map((d) => targetLabel(d, targets))
-  const linked = dirs.filter((d) => links[d]?.status === 'linked').map((d) => targetLabel(d, targets))
-  const conflicts = dirs
-    .filter((d) => links[d]?.status === 'conflict' && !links[d]?.userModified)
-    .map((d) => targetLabel(d, targets))
-  const edited = dirs.filter((d) => links[d]?.userModified).map((d) => targetLabel(d, targets))
+  const label = (d: string) => sharedTargetLabel(d, links, targets)
+  const broken = dirs.filter((d) => links[d]?.status === 'broken').map(label)
+  const linked = dirs.filter((d) => links[d]?.status === 'linked').map(label)
+  const conflicting = dirs.filter((d) => links[d]?.status === 'conflict' && !links[d]?.userModified)
+  const conflicts = conflicting.map(label)
+  const edited = dirs.filter((d) => links[d]?.userModified).map(label)
 
   const parts: string[] = []
   if (edited.length > 0) {
@@ -444,9 +469,15 @@ export function summarizeMissingEntry(
   if (broken.length > 0) parts.push(L(`${joinNames(broken)} 存在失效链接`, `${joinNames(broken)}: broken link`))
   if (linked.length > 0) parts.push(L(`${joinNames(linked)} 仍有链接`, `${joinNames(linked)}: still linked`))
   if (conflicts.length > 0) {
-    parts.push(L(`${joinNames(conflicts)} 有同名文件冲突（不会删除）`, `${joinNames(conflicts)}: name conflict (will not be deleted)`))
+    const paths = joinNames(conflicting.map((d) => links[d]!.path))
+    parts.push(
+      L(
+        `${joinNames(conflicts)} 有同名文件冲突（不会删除）：${paths}。不需要的话请手动移走`,
+        `${joinNames(conflicts)}: name conflict, will not be deleted: ${paths}. Move it away yourself if you do not need it`
+      )
+    )
   }
-  return joinClauses(parts) || L('仅 Workspace 记录中残留', 'Only left in the workspace record')
+  return joinClauses(parts) || L('只剩记录里的残留', 'Only left in the record')
 }
 
 /** The user has to decide about such a folder: a copy they keep on purpose can look the same. */
@@ -469,21 +500,23 @@ export function formatToggleConflict(
       .map(([dir]) => dir)
   const settled = [
     ...dirsWith('trashed').map((dir) => L(`${dir} 里改过的副本已移到回收站`, `Your edited copy in ${dir} is in the recycle bin`)),
-    ...dirsWith('kept').map((dir) => L(`${dir} 里的文件夹已归项目所有，插件不再管理`, `The folder in ${dir} now belongs to the project; Skill Loadout no longer manages it`))
+    ...dirsWith('kept').map((dir) => L(`${dir} 里的文件夹原样保留，插件不再管理`, `The folder in ${dir} stays as it is; Skill Loadout no longer manages it`))
   ]
   if (settled.length > 0) return joinClauses(settled)
 
   // Edited copies are left out: the card's status line and the choice below it cover them.
   const leftovers = Object.values(entry.links).filter((info) => info.possibleLeftover && !info.aliasOf)
   if (leftovers.length > 0) return formatPossibleLeftover(leftovers.map((info) => info.path))
-  const conflictDirs = Object.entries(entry.links)
-    .filter(([, info]) => !info.aliasOf && !info.userModified && (info.status === 'conflict' || info.action === 'conflict' || info.action === 'skipped_conflict'))
-    .map(([dir]) => L(`${targetLabel(dir, targets)}（${dir}）`, `${targetLabel(dir, targets)} (${dir})`))
+  const conflicting = Object.entries(entry.links).filter(
+    ([, info]) => !info.aliasOf && !info.userModified && (info.status === 'conflict' || info.action === 'conflict' || info.action === 'skipped_conflict')
+  )
 
-  if (conflictDirs.length > 0) {
+  if (conflicting.length > 0) {
+    const names = joinNames(conflicting.map(([dir]) => sharedTargetLabel(dir, entry.links, targets)))
+    const paths = joinNames(conflicting.map(([, info]) => info.path))
     return L(
-      `${joinNames(conflictDirs)} 已存在同名文件或文件夹，已保留原样未覆盖。`,
-      `${joinNames(conflictDirs)} already has a file or folder with this name; left as is.`
+      `${names} 已存在同名文件或文件夹，已保留原样未覆盖：${paths}。把它移走或改名后再打开开关。`,
+      `${names} already has a file or folder with this name; left as is: ${paths}. Move or rename it, then switch on again.`
     )
   }
 
@@ -505,20 +538,70 @@ const ISSUE_TYPE_LABELS: Record<string, [zh: string, en: string]> = {
 
 export function formatDoctorIssue(
   issue: DoctorResult['issues'][number],
-  targets: TargetDef[]
+  targets: TargetDef[],
+  links: Record<string, LinkInfo> = {}
 ): string {
   const label: [string, string] | undefined = issue.userModified
     ? ['副本被你改过（要你来选）', 'You edited this copy (your choice is needed)']
     : ISSUE_TYPE_LABELS[issue.type]
   const kind = label ? L(label[0], label[1]) : issue.type
-  const where = issue.target ? ` [${targetLabel(issue.target, targets)}]` : ''
+  const dir = issue.target ? (links[issue.target]?.aliasOf ?? issue.target) : ''
+  const where = dir ? ` [${sharedTargetLabel(dir, links, targets)}]` : ''
   if (issue.possibleLeftover && issue.path) return `${issue.name}${where}${L('：', ': ')}${formatPossibleLeftover([issue.path])}`
-  return L(`${kind}：${issue.name}${where}`, `${kind}: ${issue.name}${where}`)
+  const text = L(`${kind}：${issue.name}${where}`, `${kind}: ${issue.name}${where}`)
+  if (issue.type !== 'conflict' || issue.userModified || !issue.path) return text
+  return L(`${text}：${issue.path}。把它移走或改名后再修复`, `${text}: ${issue.path}. Move or rename it, then fix again`)
+}
+
+/** The same command as docs/INSTALL.md (a test keeps the two equal). */
+export const CLI_UPDATE_COMMAND = 'cd ~/skill-loadout && git pull && bash scripts/install-server.sh'
+
+/**
+ * How to bring the sync tool up to date for `target`, and on which machine. On local Windows the
+ * plugin runs its own bundled copy, so only a custom `Local CLI path` can be old there.
+ */
+export function cliUpdateAdvice(target?: Partial<TargetInfo> | null): { text: string; command: string | null } {
+  if (target?.location === 'local' && isWindowsFolder(target.path ?? '')) {
+    return {
+      text: L(
+        '清空插件设置里的 Local CLI path，即可改用插件自带的最新版本。',
+        'Clear Local CLI path in the plugin settings to use the version that ships with the plugin.'
+      ),
+      command: null
+    }
+  }
+  const name = target?.environmentName
+  return {
+    text:
+      target?.location === 'local'
+        ? L('在存放这个 Bot / 项目的电脑上运行：', 'Run this on the computer that holds this Bot or project:')
+        : name
+          ? L(`在服务器 ${name} 上运行：`, `Run this on server ${name}:`)
+          : L('在服务器上运行：', 'Run this on the server:'),
+    command: CLI_UPDATE_COMMAND
+  }
+}
+
+function isWindowsFolder(path: string): boolean {
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path)
+}
+
+/** Whether the tool's version is behind the plugin's; a tool too old to report one counts as behind. */
+export function isCliOutdated(cli: string | null, plugin: string): boolean {
+  if (!cli) return true
+  const parts = (v: string) => v.split(/[.+-]/).slice(0, 3).map((n) => Number(n) || 0)
+  const [a, b] = [parts(cli), parts(plugin)]
+  for (let i = 0; i < 3; i += 1) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0)
+  }
+  return false
 }
 
 export type FormattedError = {
   title: string
   message: string
+  /** A command the user can copy, shown under the message. */
+  command?: string
   showDetails: boolean
   detailsText?: string
 }
@@ -556,7 +639,7 @@ function busyFileOf(message: string): string | null {
   return file.startsWith('a file in ') ? '' : file
 }
 
-export function formatSkillError(error: SkillError, location?: Location): FormattedError {
+export function formatSkillError(error: SkillError, location?: Location, target?: TargetInfo | null): FormattedError {
   const local = location === 'local'
   const busyFile = busyFileOf(error.message)
   switch (busyFile === null ? error.code : 'FILE_IN_USE') {
@@ -571,17 +654,18 @@ export function formatSkillError(error: SkillError, location?: Location): Format
       }
     case 'UNKNOWN_COMMAND':
     // An older tool knows the command but not a flag added to it later.
-    case 'UNKNOWN_FLAG':
+    case 'UNKNOWN_FLAG': {
+      const advice = cliUpdateAdvice(target ?? (location ? { location } : null))
       return {
         title: local
           ? L('本机的同步工具版本太旧', 'The sync tool is too old')
           : L('服务器上的同步工具版本太旧', 'The server’s sync tool is too old'),
-        message: local
-          ? L('本机的 orca-skill 不支持这个操作，请按 docs/INSTALL.md 更新后再试。', 'orca-skill on this computer does not support this. Update it as described in docs/INSTALL.md, then try again.')
-          : L('服务器上的 orca-skill 不支持这个操作，请按 docs/INSTALL.md 更新服务器端后再试。', 'orca-skill on the server does not support this. Update it as described in docs/INSTALL.md, then try again.'),
+        message: L(`现有的 orca-skill 不支持这个操作，请更新后再试。${advice.text}`, `This orca-skill does not support this. Update it, then try again. ${advice.text}`),
+        ...(advice.command ? { command: advice.command } : {}),
         showDetails: true,
         detailsText: error.output || error.message
       }
+    }
     case 'INVALID_URL':
       return {
         title: L('链接无法识别', 'Link not recognized'),
@@ -641,14 +725,14 @@ export function formatSkillError(error: SkillError, location?: Location): Format
       }
     case 'no_focused_workspace':
       return {
-        title: L('未选中 Workspace', 'No workspace selected'),
-        message: L('请先在 Orca 中打开或选中一个 Workspace，然后再点「刷新」。', 'Open or select a workspace in Orca, then click Refresh.'),
+        title: L('未选中 Bot 或项目', 'No Bot or project selected'),
+        message: L('请先在 Orca 中打开一个 Bot 或项目，然后再点「刷新」。', 'Open a Bot or project in Orca, then click Refresh.'),
         showDetails: false
       }
     case 'workspace_path_unknown':
       return {
-        title: L('找不到 Workspace 的文件夹', 'Workspace folder not found'),
-        message: L('服务器没有告诉我这个 Workspace 在哪个文件夹。如果是刚建好的 Workspace，稍等几秒再点「刷新」。', 'The server did not say which folder this workspace is in. If it was just created, wait a few seconds and click Refresh.'),
+        title: L('找不到当前 Bot / 项目的文件夹', 'Folder not found'),
+        message: L('服务器没有告诉我这个 Bot / 项目在哪个文件夹。如果是刚建好的，稍等几秒再点「刷新」。', 'The server did not say which folder this Bot or project is in. If it was just created, wait a few seconds and click Refresh.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -677,7 +761,7 @@ export function formatSkillError(error: SkillError, location?: Location): Format
     case 'node_not_found':
       return {
         title: L('本机未找到 Node.js', 'Node.js not found on this computer'),
-        message: L('本机 Windows 工作区需要 Node.js 20+ 运行 orca-skill。请安装 Node.js 并重启 Orca 后重试。', 'Local Windows workspaces need Node.js 20+ to run orca-skill. Install Node.js, restart Orca and try again.'),
+        message: L('在 Windows 本机使用需要 Node.js 20+ 运行 orca-skill。请安装 Node.js 并重启 Orca 后重试。', 'On this Windows computer orca-skill needs Node.js 20+. Install Node.js, restart Orca and try again.'),
         showDetails: Boolean(error.output || error.message),
         detailsText: error.output || error.message
       }
@@ -711,8 +795,8 @@ export function formatSkillError(error: SkillError, location?: Location): Format
       }
     case 'unsupported_workspace':
       return {
-        title: L(`不支持的 Workspace (${error.code})`, `Unsupported workspace (${error.code})`),
-        message: L(`Skill Loadout 支持本机工作区以及 Linux 远程服务器工作区，暂不支持远程 Windows 服务器。${error.message}`, `Skill Loadout supports local workspaces and remote Linux server workspaces, not remote Windows servers. ${error.message}`),
+        title: L(`不支持的 Bot / 项目 (${error.code})`, `Unsupported Bot or project (${error.code})`),
+        message: L(`Skill Loadout 支持本机和远程 Linux 服务器上的 Bot 与项目，暂不支持远程 Windows 服务器。${error.message}`, `Skill Loadout supports Bots and projects on this computer and on remote Linux servers, not on remote Windows servers. ${error.message}`),
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -735,7 +819,7 @@ export function formatSkillError(error: SkillError, location?: Location): Format
     case 'MIRROR_MODIFIED':
       return {
         title: L('副本被你改过，没有动它', 'You edited this copy, so it was left alone'),
-        message: L('请在对应的 skill 上选择：移到回收站并停用，或保留为项目私有。', 'Choose on the skill itself: move it to the recycle bin and turn it off, or keep it as the project’s own.'),
+        message: L('请在对应的 skill 上选择：移到回收站并停用，或原地保留（插件不再管理）。', 'Choose on the skill itself: move it to the recycle bin and turn it off, or keep it here, unmanaged.'),
         showDetails: true,
         detailsText: error.output || error.message
       }
@@ -767,16 +851,25 @@ export function formatSkillError(error: SkillError, location?: Location): Format
         showDetails: true,
         detailsText: error.output || error.message
       }
+    case 'WORKSPACE_CHANGED_PARTIAL':
+      return {
+        title: L('Bot / 项目已切换', 'Switched Bot or project'),
+        message: L(
+          '分类改名只改了一部分：有些 skill 已经是新分类名，其余还是旧名。请核对列表，把剩下的再改一次。',
+          'The category was only partly renamed: some skills have the new name, the rest the old one. Check the list and rename the remaining ones again.'
+        ),
+        showDetails: false
+      }
     case 'WORKSPACE_CHANGED':
       return {
-        title: L('Workspace 已切换', 'Workspace changed'),
-        message: L('列表已刷新为当前 Workspace，刚才的操作没有执行，请再点一次。', 'The list now shows the current workspace. Your last action did not run; click it again.'),
+        title: L('Bot / 项目已切换', 'Switched Bot or project'),
+        message: L('列表已刷新为当前 Bot / 项目，刚才的操作没有执行，请再点一次。', 'The list now shows the current Bot or project. Your last action did not run; click it again.'),
         showDetails: false
       }
     case 'SKILL_IS_GLOBAL':
       return {
         title: L('该 Skill 属于全局分类', 'This skill is in a global category'),
-        message: L('全局分类里的 Skill 已自动安装到所有项目和所有 Agent，不能在单个项目里单独开关。', 'Skills in a global category are installed in every project for every agent and cannot be switched per project.'),
+        message: L('全局分类里的 Skill 已自动安装到所有 Bot、项目和 Agent，不能单独开关。', 'Skills in a global category are installed in every Bot and project for every agent and cannot be switched one by one.'),
         showDetails: false
       }
     // The panel only shows this after reloading the list, so the stale card is already gone.
@@ -1006,7 +1099,7 @@ export function formatModifiedCopies(copies: readonly ModifiedCopy[]): string[] 
 }
 
 /** Wording of the two outcomes for edited copies; what "trash" leads to depends on the change that asked. */
-export function modifiedChoiceTexts(kind: 'turn-off' | 'relink' | 'delete'): {
+export function modifiedChoiceTexts(kind: 'turn-off' | 'relink' | 'delete', global = false): {
   trash: string
   keep: string
   explain: string
@@ -1018,8 +1111,10 @@ export function modifiedChoiceTexts(kind: 'turn-off' | 'relink' | 'delete'): {
   }[kind]
   const keep =
     kind === 'delete'
-      ? L('副本保留为项目私有，删除 skill', 'Keep copies in the project, delete skill')
-      : L('保留为项目私有', 'Keep as the project’s own')
+      ? L('副本原地保留，删除 skill', 'Keep copies, delete skill')
+      : global
+        ? L('保留在全局目录（插件不再管理）', 'Keep in global folder (unmanaged)')
+        : L('原地保留（插件不再管理）', 'Keep here (unmanaged)')
   return {
     trash,
     keep,
@@ -1049,24 +1144,24 @@ export function formatRemoveConfirm(
   if (affected.length === 0) {
     if (isGlobal) {
       return L(
-        `删除 ${name}？它正在全局启用，删除后所有项目都不能再用，并移到${bin} ${trash}。`,
-        `Delete ${name}? It is on globally, so every project loses it. It moves to ${bin} ${trash}.`
+        `删除 ${name}？它正在全局启用，删除后所有 Bot 和项目都不能再用，并移到${bin} ${trash}。`,
+        `Delete ${name}? It is on globally, so every Bot and project loses it. It moves to ${bin} ${trash}.`
       )
     }
     return L(
-      `删除 ${name}？当前没有 Workspace 启用它，将移到${bin} ${trash}。`,
-      `Delete ${name}? No workspace has it on. It moves to ${bin} ${trash}.`
+      `删除 ${name}？当前没有 Bot 或项目启用它，将移到${bin} ${trash}。`,
+      `Delete ${name}? No Bot or project has it on. It moves to ${bin} ${trash}.`
     )
   }
   const names = affected.map((w) => folderNameOf(w.path))
   if (isGlobal) {
     return L(
-      `删除 ${name}？它正在全局启用，还在 ${affected.length} 个 Workspace 中单独启用（${joinNames(names)}）。删除后所有项目都不能再用，并移到${bin} ${trash}。`,
-      `Delete ${name}? It is on globally and also in ${affected.length} ${affected.length === 1 ? 'workspace' : 'workspaces'} (${joinNames(names)}). Every project loses it, and it moves to ${bin} ${trash}.`
+      `删除 ${name}？它正在全局启用，还在 ${affected.length} 个 Bot / 项目中单独启用（${joinNames(names)}）。删除后所有 Bot 和项目都不能再用，并移到${bin} ${trash}。`,
+      `Delete ${name}? It is on globally and also in ${affected.length} ${affected.length === 1 ? 'Bot or project' : 'Bots and projects'} (${joinNames(names)}). Every Bot and project loses it, and it moves to ${bin} ${trash}.`
     )
   }
   return L(
-    `删除 ${name}？它会从 ${affected.length} 个 Workspace 中移除（${joinNames(names)}），并移到${bin} ${trash}。`,
-    `Delete ${name}? It is removed from ${affected.length} ${affected.length === 1 ? 'workspace' : 'workspaces'} (${joinNames(names)}) and moves to ${bin} ${trash}.`
+    `删除 ${name}？它会从 ${affected.length} 个 Bot / 项目中移除（${joinNames(names)}），并移到${bin} ${trash}。`,
+    `Delete ${name}? It is removed from ${affected.length} ${affected.length === 1 ? 'Bot or project' : 'Bots and projects'} (${joinNames(names)}) and moves to ${bin} ${trash}.`
   )
 }

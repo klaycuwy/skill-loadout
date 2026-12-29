@@ -1366,6 +1366,28 @@ button:focus-visible, input:focus-visible {
   margin-top: 2px;
 }
 
+/* A command to run on another machine: wraps instead of scrolling in a narrow panel. */
+.command-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--orca-border);
+  border-radius: var(--ss-radius-sm);
+  background: var(--orca-card);
+}
+
+.command-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--orca-foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 /* Confirmation / Dialog buttons (only place text buttons appear) */
 .dialog-btn {
   display: inline-flex;
@@ -1963,6 +1985,12 @@ button:focus-visible, input:focus-visible {
   align-items: flex-start;
   padding: 5px 8px;
   border-radius: var(--ss-radius-sm);
+}
+
+/* A conflict names the folder in the way; long paths must wrap. */
+.status-line > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .status-action {

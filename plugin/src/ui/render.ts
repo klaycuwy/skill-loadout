@@ -1,4 +1,4 @@
-import { AGENT_IDS, type AgentDef, type AgentId, type DoctorResult, type SkillError, type SkillItem } from '../protocol'
+import { AGENT_IDS, type AgentDef, type AgentId, type DoctorResult, type SkillError, type SkillItem, type TargetInfo } from '../protocol'
 import type { PanelController } from './controller'
 import { L } from './i18n'
 import {
@@ -11,6 +11,7 @@ import {
   iconMore,
   iconCheck,
   iconClose,
+  iconCopy,
   iconDownload,
   iconGlobe,
   iconLayers,
@@ -57,6 +58,8 @@ import {
   formatShortDescription,
   formatSkillError,
   formatTargetLine,
+  cliUpdateAdvice,
+  isCliOutdated,
   formatTrashButtonTooltip,
   formatTrashedAt,
   formatUpdateTooltip,
@@ -78,6 +81,7 @@ import {
 } from './messages'
 import {
   canInstallCandidate,
+  cliNoticeKey,
   getCategorySkillCount,
   getInstallOverwrites,
   getOrderedTagCounts,
@@ -114,8 +118,57 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;')
 }
 
-function renderErrorCallout(error: SkillError, location: Location): string {
-  const formatted = formatSkillError(error, location)
+/**
+ * Copies the command next to the button. It is selected first, so that where the frame may not write
+ * the clipboard it can still be copied by hand.
+ */
+function copyCommand(button: HTMLElement): void {
+  const code = button.parentElement?.querySelector('code')
+  const doc = button.ownerDocument
+  if (!code) return
+  const range = doc.createRange()
+  range.selectNodeContents(code)
+  const selection = doc.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  const done = (): void => {
+    button.innerHTML = iconCheck(13)
+  }
+  const fallback = (): void => {
+    if (doc.execCommand('copy')) done()
+  }
+  const clipboard = doc.defaultView?.navigator.clipboard
+  if (clipboard) void clipboard.writeText(code.textContent ?? '').then(done, fallback)
+  else fallback()
+}
+
+/** A command to run elsewhere: shown in full, selectable, with a copy button. */
+function renderCommandBox(command: string): string {
+  const copy = L('复制命令', 'Copy the command')
+  return `<div class="command-box"><code class="command-text">${escapeHtml(command)}</code><button type="button" class="icon-btn icon-btn--sm" data-action="copy-command" title="${copy}" aria-label="${copy}">${iconCopy(13)}</button></div>`
+}
+
+/** Told only from a fresh list: the plugin updates itself, the tool on that machine does not. */
+function renderCliNotice(state: PanelState): string {
+  const { cliCheck, pluginInfo, target } = state
+  const plugin = pluginInfo?.version
+  if (!cliCheck || !plugin || !target || !isCliOutdated(cliCheck.version, plugin)) return ''
+  if (state.cliNoticeDismissed.includes(cliNoticeKey(target))) return ''
+  const advice = cliUpdateAdvice(target)
+  const have = cliCheck.version ?? L('更早版本', 'an older one')
+  const close = L('关闭', 'Close')
+  return `<aside class="cli-notice callout callout--warning" role="status">
+    <div class="callout-header">
+      <div class="callout-title">${L('同步工具版本较旧', 'The sync tool is out of date')}</div>
+      <button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-cli-notice" title="${close}" aria-label="${close}">${iconClose(13)}</button>
+    </div>
+    <p class="callout-body">${escapeHtml(L(`插件是 ${plugin}，orca-skill 是 ${have}，新功能和修复不会全部生效。${advice.text}`, `The plugin is ${plugin} but orca-skill is ${have}, so some fixes and features do not work. ${advice.text}`))}</p>
+    ${advice.command ? renderCommandBox(advice.command) : ''}
+  </aside>`
+}
+
+function renderErrorCallout(error: SkillError, location: Location, target?: TargetInfo | null): string {
+  const formatted = formatSkillError(error, location, target)
   const details =
     formatted.showDetails && formatted.detailsText
       ? `<details class="details-box"><summary>${L('详细信息', 'Details')}</summary><pre class="details-pre">${escapeHtml(formatted.detailsText)}</pre></details>`
@@ -123,6 +176,7 @@ function renderErrorCallout(error: SkillError, location: Location): string {
   return `<section class="callout callout--danger" role="alert">
     <div class="callout-title">${escapeHtml(formatted.title)}</div>
     <p class="callout-body">${escapeHtml(formatted.message)}</p>
+    ${formatted.command ? renderCommandBox(formatted.command) : ''}
     ${details}
   </section>`
 }
@@ -143,9 +197,10 @@ function renderChoiceButtons(
 function renderModifiedChoice(
   name: string,
   kind: 'turn-off' | 'relink',
-  isBusy: boolean
+  isBusy: boolean,
+  global: boolean
 ): string {
-  const texts = modifiedChoiceTexts(kind)
+  const texts = modifiedChoiceTexts(kind, global)
   return `<section class="callout callout--warning" data-role="modified-choice" role="alert">
     <div class="callout-title">${L('这里的副本被你改过，怎么处理？', 'You edited this copy. What should happen to it?')}</div>
     <p class="callout-body">${escapeHtml(texts.explain)}</p>
@@ -158,15 +213,18 @@ function renderModifiedChoice(
 
 function renderDoctorBanner(
   doctor: DoctorResult,
-  targets: NonNullable<PanelState['list']>['targets'],
+  list: PanelState['list'],
   isBusy: boolean
 ): string {
+  const targets = list?.targets ?? []
+  // The folders of each skill, to name every agent that shares the one with a problem.
+  const linksOf = new Map([...(list?.skills ?? []), ...(list?.missingFromLibrary ?? [])].map((s) => [s.name, s.links]))
   const dismissBtn = `<button type="button" class="icon-btn icon-btn--sm" data-action="dismiss-doctor" title="${L('关闭体检结果', 'Close check results')}" aria-label="${L('关闭体检结果', 'Close check results')}">${iconClose(13)}</button>`
   if (doctor.healthy && doctor.issues.length === 0) {
     const body =
       doctor.fixed.length > 0
-        ? L(`已自动修复 ${doctor.fixed.length} 项问题，当前 Workspace 状态正常。`, `Fixed ${doctor.fixed.length} ${doctor.fixed.length === 1 ? 'problem' : 'problems'}. This workspace is in good shape.`)
-        : L('当前 Workspace 的 Skill 链接状态正常，没有发现问题。', 'All skill links in this workspace are fine.')
+        ? L(`已自动修复 ${doctor.fixed.length} 项问题，当前 Bot / 项目状态正常。`, `Fixed ${doctor.fixed.length} ${doctor.fixed.length === 1 ? 'problem' : 'problems'}. This Bot / project is in good shape.`)
+        : L('当前 Bot / 项目的 Skill 链接状态正常，没有发现问题。', 'All skill links of this Bot / project are fine.')
     return `<section class="callout callout--success" role="status">
       <div class="callout-header">
         <div class="callout-title">${L('体检通过', 'Check passed')}</div>
@@ -188,7 +246,7 @@ function renderDoctorBanner(
       <div class="callout-actions">${renderChoiceButtons('doctor-modified', '', texts, isBusy)}</div>`
     : ''
   const items = doctor.issues
-    .map((issue) => `<li>${escapeHtml(formatDoctorIssue(issue, targets))}</li>`)
+    .map((issue) => `<li>${escapeHtml(formatDoctorIssue(issue, targets, linksOf.get(issue.name)))}</li>`)
     .join('')
   const fixBtn = hasFixable
     ? `<button type="button" class="icon-btn icon-btn--sm icon-btn--accent" data-action="doctor-fix" title="${L('自动修复可修复的问题', 'Fix what can be fixed')}" aria-label="${L('修复', 'Fix')}"${isBusy ? ' disabled' : ''}>${iconWrench(13)}</button>`
@@ -224,7 +282,7 @@ function renderLocalSkills(state: PanelState, assets: AgentAssets): string {
   const groups = ['global', 'workspace'].map((scope) => {
     const items = rows.filter((r) => r.sources.some((s) => s.scope === 'global') === (scope === 'global'))
     if (!items.length) return ''
-    return `<h4>${scope === 'global' ? L('全局', 'Global') : L('本 Workspace', 'This workspace')}</h4>` + items.map((r) => {
+    return `<h4>${scope === 'global' ? L('全局', 'Global') : L('当前 Bot / 项目', 'This Bot / project')}</h4>` + items.map((r) => {
       const selectedMain = state.localMain[r.name]
       const main = typeof selectedMain === 'number' ? selectedMain : Math.max(0, r.sources.findIndex((s) => !s.ignored))
       const source = r.sources[main]!
@@ -245,9 +303,9 @@ function renderLocalSkills(state: PanelState, assets: AgentAssets): string {
       else if (r.blocked === 'category') warnings.push(L('全局分类已覆盖此 skill，请先更新库里的版本。', 'A global category covers this skill. Update the library version first.'))
       else if (r.blocked) warnings.push(L('目录或管理标记异常，请先检查来源。', 'Check the source folder and ownership marker before importing.'))
       else {
-        if (r.differs) warnings.push(L('内容不同，点击来源选择主版本。其他未忽略的副本会进入回收站。', 'Copies differ. Select a source to keep. Other non-ignored copies go to the trash.'))
-        if (r.category) warnings.push(L('全局分类已覆盖，同版冗余副本会进入回收站。', 'Already covered globally. Redundant copies go to the trash.'))
-        else if (r.libraryHash && source.hash !== r.libraryHash) warnings.push(L('库里已有同名 skill，内容不同。导入会把库里旧版放进回收站。', 'Different library version. Import moves the old version to the trash.'))
+        if (r.differs) warnings.push(L('内容不同，点击来源选择主版本。其他未忽略的副本会进入回收站。', 'Copies differ. Select a source to keep. Other non-ignored copies go to the recycle bin.'))
+        if (r.category) warnings.push(L('全局分类已覆盖，同版冗余副本会进入回收站。', 'Already covered globally. Redundant copies go to the recycle bin.'))
+        else if (r.libraryHash && source.hash !== r.libraryHash) warnings.push(L('库里已有同名 skill，内容不同。导入会把库里旧版放进回收站。', 'Different library version. Import moves the old version to the recycle bin.'))
       }
       const ignored = r.sources.some((s) => s.ignored)
       const tip = ignored ? L('取消忽略', 'Unignore') : L('忽略', 'Ignore')
@@ -288,7 +346,7 @@ function renderInstallBox(state: PanelState): string {
     <button type="button" class="icon-btn icon-btn--sm" data-action="close-install" title="${L('关闭', 'Close')}" aria-label="${L('关闭', 'Close')}"${scanning || installing || searchInstalling ? ' disabled' : ''}>${iconClose(13)}</button>
   </div>`
 
-  const errorHtml = install.error ? renderErrorCallout(install.error, state.target?.location) : ''
+  const errorHtml = install.error ? renderErrorCallout(install.error, state.target?.location, state.target) : ''
 
   const confirm = install.quickConfirm
   const confirmHtml = confirm
@@ -439,7 +497,7 @@ function renderTrashBox(state: PanelState): string {
     </div>
   </div>`
 
-  const errorHtml = trash.error ? renderErrorCallout(trash.error, state.target?.location) : ''
+  const errorHtml = trash.error ? renderErrorCallout(trash.error, state.target?.location, state.target) : ''
 
   let confirmHtml = ''
   if (trash.confirm?.kind === 'empty') {
@@ -815,7 +873,14 @@ function renderSkillCard(
     .join('')
 
   const modifiedHtml = pendingModified
-    ? renderModifiedChoice(skill.name, pendingModified.scope === 'global' && isGlobal ? 'relink' : 'turn-off', isBusy)
+    ? renderModifiedChoice(
+        skill.name,
+        // Covered globally by a category or by its own imported links: settling it puts the library
+        // version back, it does not turn anything off.
+        pendingModified.scope === 'global' && (isGlobal || Boolean(skill.globalTargets?.length)) ? 'relink' : 'turn-off',
+        isBusy,
+        pendingModified.scope === 'global'
+      )
     : ''
 
   let tagEditorHtml = ''
@@ -980,7 +1045,7 @@ function renderFooter(state: PanelState): string {
       <p class="callout-body" style="color:var(--orca-muted-foreground)">${L('插件会自动重新加载；如果几秒后界面没有变化，请关闭再打开这个面板。', 'The plugin reloads by itself. If nothing changes in a few seconds, close and reopen this panel.')}</p>
     </section>`
   } else if (state.updateState.kind === 'error') {
-    updateStatusHtml = renderErrorCallout(state.updateState.error, state.target?.location)
+    updateStatusHtml = renderErrorCallout(state.updateState.error, state.target?.location, state.target)
   }
 
   return `<footer class="panel-footer">
@@ -1007,14 +1072,14 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
 
   const targetRow = state.target
     ? `<div class="target-row">
-        <span class="target-label">${L('Workspace：', 'Workspace:\u00a0')}</span><span class="target-name" title="${escapeHtml(state.target.name || L('未命名 Workspace', 'Untitled workspace'))}">${escapeHtml(state.target.name || L('未命名 Workspace', 'Untitled workspace'))}</span>
+        <span class="target-label">${L('当前：', 'Current:\u00a0')}</span><span class="target-name" title="${escapeHtml(state.target.name || L('未命名', 'Untitled'))}">${escapeHtml(state.target.name || L('未命名', 'Untitled'))}</span>
         <span class="location-chip location-chip--${state.target.location === 'local' ? 'local' : 'remote'}" title="${escapeHtml(formatTargetLine(state.target))}"><span class="status-dot" aria-hidden="true"></span><span class="location-text">${escapeHtml(formatTargetLine(state.target))}</span></span>
       </div>`
     : ''
 
-  const errorHtml = state.error ? renderErrorCallout(state.error, state.target?.location) : ''
+  const errorHtml = state.error ? renderErrorCallout(state.error, state.target?.location, state.target) : ''
   const doctorHtml = state.doctor
-    ? renderDoctorBanner(state.doctor, state.list?.targets ?? [], isBusy)
+    ? renderDoctorBanner(state.doctor, state.list, isBusy)
     : ''
 
   let bodyHtml = ''
@@ -1023,8 +1088,8 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
       const skillsDir = libraryDir(state.list.library, 'skills')
       const emptyDesc =
         state.target?.location === 'local'
-          ? L(`点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到本机的 ${skillsDir} 目录（或运行同步脚本从服务器拉取），再点刷新。`, `Click ＋ at the top right to install from GitHub, or put skills in ${skillsDir} on this computer (or pull them from the server with the sync script), then refresh.`)
-          : L(`点右上角的 ＋ 从 GitHub 安装；也可以把 Skill 放到服务器的 ${skillsDir} 目录中，再点刷新。`, `Click ＋ at the top right to install from GitHub, or put skills in ${skillsDir} on the server, then refresh.`)
+          ? L(`点右上角的 ＋ 搜索 skills.sh 或从 GitHub 安装；也可以把 Skill 放到本机的 ${skillsDir} 目录（或运行同步脚本从服务器拉取），再点刷新。`, `Click ＋ at the top right to search skills.sh or install from GitHub, or put skills in ${skillsDir} on this computer (or pull them from the server with the sync script), then refresh.`)
+          : L(`点右上角的 ＋ 搜索 skills.sh 或从 GitHub 安装；也可以把 Skill 放到服务器的 ${skillsDir} 目录中，再点刷新。`, `Click ＋ at the top right to search skills.sh or install from GitHub, or put skills in ${skillsDir} on the server, then refresh.`)
       bodyHtml = `<section class="empty-state">
         <span class="empty-state-icon">${iconPackage(22)}</span>
         <div class="empty-state-title">${L('Skill 仓库为空', 'The skill library is empty')}</div>
@@ -1089,6 +1154,7 @@ export function renderPanelHtml(state: PanelState, assets: AgentAssets): string 
       </div>
       ${targetRow}
     </header>
+    ${renderCliNotice(state)}
     ${renderLocalSkills(state, assets)}
     ${renderInstallBox(state)}
     ${renderInstallNotice(state)}
@@ -1437,6 +1503,12 @@ export function mountPanelView(
         if (skill) void controller.disableMissing(skill)
         break
       }
+      case 'dismiss-cli-notice':
+        controller.dismissCliNotice()
+        break
+      case 'copy-command':
+        copyCommand(btn)
+        break
       case 'local-open':
       case 'local-close':
       case 'local-dismiss':

@@ -51,6 +51,7 @@ import {
   defaultInstallSelection,
   getInstallOverwrites,
   getSkillActiveAgents,
+  cliNoticeKey,
   getVisibleSkills,
   getOrderedTagCounts,
   hasSearchableQuery,
@@ -187,6 +188,8 @@ export class PanelController {
   private readonly abortController = new AbortController()
   /** Workspace the current list belongs to; sent with changes so the worker can refuse stale ones. */
   private listWorkspaceId: string | null = null
+  /** Workspaces whose local-skills banner was closed, remembered each on its own. */
+  private readonly localDismissedIn = new Set<string>()
   /** Skills the shown `installNotice` is about. */
   private installNoticeSkills: string[] = []
   /** Last list seen per workspace id, shown at once when that workspace is focused again. */
@@ -407,6 +410,37 @@ export class PanelController {
     void this.bridge.storage?.set(LIST_CACHE_STORAGE_KEY, { entries }).catch(() => undefined)
   }
 
+  /**
+   * Boxes, forms and notes that belong to the workspace shown so far. They are dropped when another
+   * one is shown, so that nothing answered there can be sent to the new one.
+   */
+  private resetWorkspaceTransientState(): Partial<PanelState> {
+    this.cancelInstallSearch()
+    return {
+      localSkills: [],
+      localOpen: false,
+      localMain: {},
+      localPicked: [],
+      doctor: null,
+      skillNotices: {},
+      editingTags: null,
+      categoryMenu: null,
+      skillCategoryMenu: null,
+      renamingCategory: null,
+      expandedSkills: [],
+      pendingDelete: null,
+      pendingModified: null,
+      moreMenuOpen: false,
+      pendingGlobalConfirm: null,
+      install: null,
+      trash: null,
+      trashNotice: null,
+      installNotice: null,
+      cliCheck: null,
+      coupledHint: { ...this.state.coupledHint, skill: null }
+    }
+  }
+
   /** Shows `target` at once, from the cache when it has been listed before, then reloads it. */
   private showWorkspace(target: TargetInfo): void {
     // A workspace is known now: no more "no workspace focused" retries are needed.
@@ -420,27 +454,11 @@ export class PanelController {
         ? { ...target, environment: known.environment, environmentName: known.environmentName }
         : target
     this.patchState({
+      ...this.resetWorkspaceTransientState(),
       target: shown,
-      localSkills: [],
-      localOpen: false,
-      localMain: {},
-      localPicked: [],
       list: this.listCache.get(target.workspaceId) ?? null,
       error: null,
-      doctor: null,
-      skillNotices: {},
-      editingTags: null,
-      categoryMenu: null,
-      skillCategoryMenu: null,
-      renamingCategory: null,
-      expandedSkills: [],
-      pendingDelete: null,
-      pendingModified: null,
-      moreMenuOpen: false,
-      pendingGlobalConfirm: null,
-      trash: null,
-      trashNotice: null,
-      installNotice: null
+      localDismissed: this.localDismissedIn.has(target.workspaceId)
     })
     void this.refreshList({ restart: true, background: true })
   }
@@ -475,11 +493,11 @@ export class PanelController {
 
     const nextTarget = response.target !== undefined ? response.target : this.state.target
     this.listWorkspaceId = nextTarget?.workspaceId ?? null
-    // A reload can also be what finds out that another project is focused now; the note about an
-    // install belongs to the one it was made from.
-    if (this.state.installNotice !== null && nextTarget?.workspaceId !== this.state.target?.workspaceId) {
-      this.patchState({ installNotice: null })
+    // A reload can also be what finds out that another Bot or project is focused now.
+    if (this.state.target && nextTarget?.workspaceId !== this.state.target.workspaceId) {
+      this.patchState(this.resetWorkspaceTransientState())
     }
+    this.patchState({ localDismissed: this.localDismissedIn.has(nextTarget?.workspaceId ?? '') })
 
     if (response.result) {
       this.rememberList(nextTarget?.workspaceId, response.result)
@@ -563,6 +581,9 @@ export class PanelController {
       }
     }
 
+    // Only a list just fetched says which tool is installed; a cached one may predate an update.
+    if (response.result) this.patchState({ cliCheck: { version: response.result.cliVersion ?? null } })
+
     // Older host CLIs have no discovery command. Keep their list usable.
     if (response.result?.canDiscover) {
       let discovery: SkillsResponse<Discovery>
@@ -573,10 +594,14 @@ export class PanelController {
       }
       if (signal.aborted || this.signal.aborted || this.disposed) return
       const localSkills = discovery.result?.skills ?? []
+      const moved = discovery.error?.code === 'WORKSPACE_CHANGED'
+      // The focus moved between the list and this call: load what is focused now (it only reloads
+      // when the id really differs, so this cannot loop). Otherwise the list's own error stays.
+      if (moved) this.pendingFocusCheck = true
       this.patchState({
         localSkills, localMain: {}, localPicked: [],
         localOpen: this.state.localOpen && localSkills.length > 0,
-        error: discovery.error ?? null
+        error: this.state.error ?? (moved ? null : (discovery.error ?? null))
       })
     } else {
       this.patchState({ localSkills: [], localOpen: false })
@@ -720,7 +745,7 @@ export class PanelController {
       response.error?.code === 'WORKSPACE_CHANGED' ||
       (response.target != null && response.target.workspaceId !== this.listWorkspaceId)
     if (!changed) return false
-    this.patchState({ pendingAction: null, trash: null })
+    this.patchState({ ...this.resetWorkspaceTransientState(), pendingAction: null })
     await this.refreshList()
     if (!this.signal.aborted && !this.disposed && response.error?.code === 'WORKSPACE_CHANGED') {
       this.patchState({ error: response.error })
@@ -840,6 +865,8 @@ export class PanelController {
     })
 
     let firstError: SkillsResponse['error'] | null = null
+    // Requests that already changed something, to say so if a focus switch stops the rest.
+    let written = 0
     try {
       // Enable the new global category BEFORE moving skills so global symlinks are never dropped.
       if (wasGlobal && !targetAlreadyGlobal) {
@@ -851,6 +878,8 @@ export class PanelController {
         if (this.signal.aborted || this.disposed) return
         if (!res.ok && res.error && res.error.code !== 'LINK_CONFLICT') {
           firstError = res.error
+        } else {
+          written += 1
         }
       }
 
@@ -871,6 +900,7 @@ export class PanelController {
             firstError = res.error
             break
           }
+          written += 1
         }
       }
 
@@ -890,6 +920,11 @@ export class PanelController {
     }
 
     if (this.signal.aborted || this.disposed) return
+
+    if (firstError?.code === 'WORKSPACE_CHANGED') {
+      this.patchState(this.resetWorkspaceTransientState())
+      if (written > 0) firstError = { code: 'WORKSPACE_CHANGED_PARTIAL', message: firstError.message }
+    }
 
     if (!firstError) {
       const visibleTags = getOrderedTagCounts(list, this.state.categoryOrder).map((c) => c.tag)
@@ -955,11 +990,26 @@ export class PanelController {
       if (response.error && response.error.code !== 'LINK_CONFLICT') {
         this.patchState({ error: response.error })
       }
+    } else if (isUncertainFailure(response.error)) {
+      await this.showRealState(response.error)
+      return
     } else if (response.error) {
       this.patchState({ error: response.error })
     }
 
     this.patchState({ pendingAction: null })
+    this.drainQueuedRefresh()
+  }
+
+  /**
+   * A change that timed out or lost its connection may or may not have happened: read what the
+   * folders really hold (instead of guessing the old state), then show the error.
+   */
+  private async showRealState(error: SkillError | undefined): Promise<void> {
+    await this.fetchList()
+    if (this.signal.aborted || this.disposed) return
+    // fetchList sets its own error, so ours goes on afterwards.
+    this.patchState({ pendingAction: null, ...(error ? { error } : {}) })
     this.drainQueuedRefresh()
   }
 
@@ -971,6 +1021,11 @@ export class PanelController {
     } catch {
       // Keep automatic detection when storage is unavailable.
     }
+  }
+
+  dismissCliNotice(): void {
+    if (!this.state.target) return
+    this.patchState({ cliNoticeDismissed: [...this.state.cliNoticeDismissed, cliNoticeKey(this.state.target)] })
   }
 
   toggleShowAllAgents(): void {
@@ -1096,6 +1151,10 @@ export class PanelController {
     }
     if (this.signal.aborted || this.disposed) return
     if (await this.recoverFromWorkspaceChange(response)) return
+    if (!response.result && isUncertainFailure(response.error)) {
+      await this.showRealState(response.error)
+      return
+    }
 
     let nextState = this.state
     if (response.target !== undefined) {
@@ -1153,6 +1212,10 @@ export class PanelController {
     }
     if (this.signal.aborted || this.disposed) return
     if (await this.recoverFromWorkspaceChange(response)) return
+    if (!response.result && isUncertainFailure(response.error)) {
+      await this.showRealState(response.error)
+      return
+    }
 
     let nextState = this.state
     if (response.result) {
@@ -1446,7 +1509,10 @@ export class PanelController {
     const { localPicked, localMain } = this.state
     if (action === 'local-open') this.patchState({ localOpen: true, install: null, trash: null, installNotice: null })
     if (action === 'local-close') this.patchState({ localOpen: false })
-    if (action === 'local-dismiss') this.patchState({ localDismissed: true })
+    if (action === 'local-dismiss') {
+      this.localDismissedIn.add(this.state.target?.workspaceId ?? '')
+      this.patchState({ localDismissed: true })
+    }
     if (action === 'local-main') this.patchState({ localMain: { ...localMain, [name]: index } })
     if (action === 'local-pick') this.patchState({
       localPicked: localPicked.includes(name) ? localPicked.filter((n) => n !== name) : [...localPicked, name]

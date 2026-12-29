@@ -31,6 +31,8 @@ import {
   computeNextAgents,
   formatAgentTooltip,
   formatAllAgentsTooltip,
+  formatDoctorIssue,
+  formatToggleConflict,
   formatGlobalEnableConfirm,
   formatGlobalToggleTooltip,
   formatInstallCount,
@@ -267,7 +269,7 @@ test('pure helpers: computeNextAgents, parseTagInput, collectTagCounts, and form
   assert.equal(formatTargetLine(remoteTarget), '服务器 my-server')
   assert.equal(
     formatGlobalEnableConfirm('00 通用辅助', 4),
-    '「00 通用辅助」里的 4 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。'
+    '「00 通用辅助」里的 4 个 skill 会安装到服务器上所有 Bot 和项目、所有 Agent，并从各处的单独设置中移除。'
   )
   assert.match(
     formatRemoveConfirm('alpha', {
@@ -281,7 +283,7 @@ test('pure helpers: computeNextAgents, parseTagInput, collectTagCounts, and form
       trashedTo: null,
       errors: []
     }),
-    /删除 alpha？它会从 1 个 Workspace 中移除（proj-a）/
+    /删除 alpha？它会从 1 个 Bot \/ 项目中移除（proj-a）/
   )
 })
 
@@ -366,7 +368,7 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assertCleanHtml(html)
   assert.ok(html.includes('<h1 class="panel-title">Skill Loadout</h1>'))
   assert.ok(!html.includes('技能装配'))
-  assert.ok(html.includes('<span class="target-label">Workspace：</span>'))
+  assert.ok(html.includes('<span class="target-label">当前：</span>'))
   assert.ok(!html.includes('Skill 同步'))
   assert.ok(html.includes('data-action="refresh" title="刷新" aria-label="刷新"'))
   // Health check lives in the ⋯ menu, with its name spelled out
@@ -391,9 +393,9 @@ test('renders header, remote/local target, real agent logo buttons, all-agents i
   assert.match(PANEL_STYLES, /\.card-actions\s*\{[^}]*opacity:\s*0;/)
   assert.match(PANEL_STYLES, /\.skill-card--open \.card-actions\s*\{[^}]*opacity:\s*1/)
   // Only workspace skills here: enabled and not-enabled sections, no global section header
-  assert.ok(html.includes('<span>本 Workspace · 已启用</span>'))
-  assert.ok(html.includes('<span>本 Workspace · 未启用</span>'))
-  assert.ok(!html.includes('<span>全局 · 所有项目</span>'))
+  assert.ok(html.includes('<span>当前 Bot / 项目 · 已启用</span>'))
+  assert.ok(html.includes('<span>当前 Bot / 项目 · 未启用</span>'))
+  assert.ok(!html.includes('<span>全局 · 所有 Bot 和项目</span>'))
   // Tooltips on agent buttons and all-agents icon button
   assert.ok(html.includes('title="Claude：已安装，点击移除"'))
   assert.ok(html.includes('title="Claude：点击安装"'))
@@ -820,11 +822,11 @@ test('renders global skills in their own neutral section, with globalLinks warni
   controller.toggleSection('global')
   const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
   // Scope is shown by a section header (tooltip explains it), not by a coloured badge per card
-  assert.ok(html.includes('aria-expanded="true" title="已安装到服务器所有项目、所有 Agent"'))
-  assert.ok(html.includes('<span>全局 · 所有项目</span>'))
-  assert.ok(!html.includes('<span>本 Workspace · 已启用</span>'))
+  assert.ok(html.includes('aria-expanded="true" title="已安装到服务器所有 Bot 和项目、所有 Agent"'))
+  assert.ok(html.includes('<span>全局 · 所有 Bot 和项目</span>'))
+  assert.ok(!html.includes('<span>当前 Bot / 项目 · 已启用</span>'))
   assert.ok(!html.includes('global-badge'))
-  assert.ok(!html.includes('>已安装到服务器所有项目、所有 Agent<'))
+  assert.ok(!html.includes('>已安装到服务器所有 Bot 和项目、所有 Agent<'))
   // The global globe is never drawn in the accent colour
   assert.match(PANEL_STYLES, /\.cat-globe-btn--global\s*\{[^}]*color:\s*var\(--orca-foreground\)/)
   assert.ok(html.includes('~/.claude/skills 里已有同名 skill，未覆盖'))
@@ -899,7 +901,7 @@ test('category globe toggle confirms ON/OFF, calls skills.setGlobalCategory, and
   const confirmOnHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(
     confirmOnHtml.includes(
-      '「00 通用辅助」里的 2 个 skill 会安装到服务器上所有项目、所有 Agent，并从各项目里的单独设置中移除。'
+      '「00 通用辅助」里的 2 个 skill 会安装到服务器上所有 Bot 和项目、所有 Agent，并从各处的单独设置中移除。'
     )
   )
   assert.ok(confirmOnHtml.includes('确认设为全局'))
@@ -921,7 +923,7 @@ test('category globe toggle confirms ON/OFF, calls skills.setGlobalCategory, and
   const confirmOffHtml = renderPanelHtml(controller.getState(), TEST_ASSETS)
   assert.ok(
     confirmOffHtml.includes(
-      '取消全局后，这些 skill 会从所有项目中移除，需要时再在项目里单独开启。'
+      '取消全局后，这些 skill 会从所有 Bot 和项目中移除，需要时再单独开启。'
     )
   )
   assert.ok(confirmOffHtml.includes('确认取消全局'))
@@ -1174,16 +1176,16 @@ test('empty library and known error codes render Chinese messages and expandable
   const emptyHtml = renderPanelHtml(emptyCtrl.getState(), TEST_ASSETS)
   // The library's real folder, not the default one: it can be moved.
   assert.ok(emptyHtml.includes(`${LIB}/skills/`))
-  assert.ok(emptyHtml.includes('从 GitHub 安装'))
+  assert.ok(emptyHtml.includes('搜索 skills.sh 或从 GitHub 安装'))
   emptyCtrl.dispose()
 
   const cases = [
-    { code: 'no_focused_workspace', message: 'No workspace.', expected: /请先在 Orca 中打开或选中一个 Workspace/ },
+    { code: 'no_focused_workspace', message: 'No workspace.', expected: /请先在 Orca 中打开一个 Bot 或项目/ },
     { code: 'server_cli_not_installed', message: 'missing', expected: /docs\/INSTALL\.md/ },
     { code: 'environment_ambiguous', message: 'Several (srv-a, srv-b).', expected: /srv-a, srv-b.*Server environment/ },
     { code: 'environment_not_found', message: 'None', expected: /Server environment/ },
     { code: 'orca_cli_not_found', message: 'Not found', expected: /Orca CLI path/ },
-    { code: 'SKILL_IS_GLOBAL', message: 'Global', expected: /全局分类里的 Skill 已自动安装到所有项目/ },
+    { code: 'SKILL_IS_GLOBAL', message: 'Global', expected: /全局分类里的 Skill 已自动安装到所有 Bot、项目和 Agent/ },
     { code: 'timeout', message: 'Timed out', output: 'last terminal line', expected: /timeout/, expectDetails: true },
     { code: 'REMOVE_BLOCKED', message: 'Conflict', output: 'conflict at /srv/a', expected: /REMOVE_BLOCKED/, expectDetails: true }
   ]
@@ -1744,7 +1746,7 @@ test('delete flow runs dry-run preview, cancels or confirms, and refreshes', asy
   assert.deepEqual(removeCalls, [{ name: 'alpha', dryRun: true, workspaceId: remoteTarget.workspaceId }])
   assert.ok(
     renderPanelHtml(controller.getState(), TEST_ASSETS).includes(
-      '删除 alpha？它会从 2 个 Workspace 中移除（proj-a、proj-b）'
+      '删除 alpha？它会从 2 个 Bot / 项目中移除（proj-a、proj-b）'
     )
   )
 
@@ -2164,7 +2166,7 @@ test('install from GitHub: check a link, pick skills, confirm an overwrite, then
   await flushMicrotasks()
 
   let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
-  assert.ok(html.includes('data-action="open-install" title="从 GitHub 安装"'))
+  assert.ok(html.includes('data-action="open-install" title="搜索 skills.sh 或从 GitHub 安装"'))
   assert.ok(!html.includes('class="install-box"'))
 
   controller.openInstall()
@@ -3039,7 +3041,7 @@ test('English: the whole panel renders without Chinese UI text', async () => {
     const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
     const text = html.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<svg[\s\S]*?<\/svg>/g, '')
     assert.ok(!CJK.test(text), `Chinese left: ${text.match(/.{0,40}[\u4e00-\u9fff]+.{0,40}/)?.[0]}`)
-    assert.ok(html.includes('This workspace · on'))
+    assert.ok(html.includes('This Bot / project · on'))
     assert.ok(html.includes('Server my-server'))
   })
 })
@@ -3889,7 +3891,7 @@ test('turning off a skill whose copy was edited asks first, and sends the chosen
   assertCleanHtml(html)
   assert.match(html, /data-role="modified-choice"/)
   assert.ok(html.includes('移到回收站并停用'))
-  assert.ok(html.includes('保留为项目私有'))
+  assert.ok(html.includes('原地保留（插件不再管理）'))
   assert.equal(panel.getState().error, null, 'the card asks; no error box')
   assert.equal(panel.getState().list?.skills[0]?.agents?.length, 4, 'still shown as on: nothing was removed')
   assert.equal(sent.length, 1)
@@ -4049,7 +4051,7 @@ test('edited-copy texts and new errors exist in English too', () => {
       TEST_ASSETS
     )
     assert.ok(html.includes('Move to recycle bin and turn off'))
-    assert.ok(html.includes('Keep as the project’s own'))
+    assert.ok(html.includes('Keep here (unmanaged)'))
     assert.ok(html.includes('New conversations always pick up changes; open ones usually need to be reopened.'))
     // Fixture texts are Chinese; the panel's own words must not be
     for (const code of ['MIRROR_MODIFIED', 'LOCK_TIMEOUT', 'TRASH_NO_SKILL_MD', 'REF_NOT_FOUND']) {
@@ -4197,7 +4199,9 @@ test('a local project is never told about a server, and paths name the real libr
     for (const lang of ['zh', 'en'] as const) {
       setLang(lang)
       const server = lang === 'zh' ? /服务器/ : /\bserver/i
-      for (const html of htmls()) {
+      for (const full of htmls()) {
+        // The update command's script is called install-server.sh on every Linux machine.
+        const html = full.replace(/<div class="command-box">[\s\S]*?<\/div>/g, '')
         const found = server.exec(html)
         assert.equal(found, null, found ? html.slice(Math.max(0, found.index - 60), found.index + 60) : '')
       }
@@ -4377,14 +4381,14 @@ test('a folder shared with another target is not reported as a leftover link', (
   const left = summarizeSkillStatus(['antigravity'], sharedLinks('linked'), targets)
   assert.ok(left && left.tone === 'warning', JSON.stringify(left))
   assert.equal((left.text.match(/残留链接/g) ?? []).length, 1, left.text)
-  assert.ok(left.text.includes('Claude'), left.text)
-  assert.ok(!left.text.includes('Codex'), left.text)
+  // Named after everyone who reads that folder, once.
+  assert.ok(left.text.includes('Claude/Codex/Antigravity 仍有残留链接'), left.text)
   // Other states are reported once as well, not once per name of the same folder.
   const broken = summarizeSkillStatus(['claude'], sharedLinks('broken'), targets)
   assert.ok(broken && broken.text.includes('链接已失效'), JSON.stringify(broken))
-  assert.ok(!broken.text.includes('Codex'), broken.text)
+  assert.equal(broken.text.split('Claude/Codex/Antigravity').length, 2, broken.text)
   const edited = summarizeSkillStatus(['claude'], sharedLinks('conflict', { userModified: true }), targets)
-  assert.ok(edited && !edited.text.includes('Codex'), JSON.stringify(edited))
+  assert.equal(edited!.text.split('Claude/Codex/Antigravity').length, 2, JSON.stringify(edited))
   // Folders that are not shared behave as before: a link of an agent that is off is a leftover.
   const plain = sharedLinks('linked')
   delete plain['.agents/skills'].aliasOf
@@ -4427,16 +4431,448 @@ test('the delete question says when the skill is on globally', () => {
   try {
     for (const skill of [byCategory, byLink] as Partial<ListResult['skills'][number]>[]) {
       setLang('zh')
-      assert.ok(html(skill, false).includes('删除 alpha？它正在全局启用，删除后所有项目都不能再用'))
-      assert.ok(!html(skill, false).includes('当前没有 Workspace 启用它'))
-      assert.ok(html(skill, true).includes('它正在全局启用，还在 1 个 Workspace 中单独启用（proj-a）'))
+      assert.ok(html(skill, false).includes('删除 alpha？它正在全局启用，删除后所有 Bot 和项目都不能再用'))
+      assert.ok(!html(skill, false).includes('当前没有 Bot 或项目启用它'))
+      assert.ok(html(skill, true).includes('它正在全局启用，还在 1 个 Bot / 项目中单独启用（proj-a）'))
       setLang('en')
-      assert.ok(html(skill, false).includes('It is on globally, so every project loses it.'))
-      assert.ok(html(skill, true).includes('It is on globally and also in 1 workspace (proj-a).'))
+      assert.ok(html(skill, false).includes('It is on globally, so every Bot and project loses it.'))
+      assert.ok(html(skill, true).includes('It is on globally and also in 1 Bot or project (proj-a).'))
     }
     setLang('zh')
-    assert.ok(html({ global: false }, false).includes('当前没有 Workspace 启用它'))
+    assert.ok(html({ global: false }, false).includes('当前没有 Bot 或项目启用它'))
   } finally {
     setLang('zh')
   }
+})
+
+// ---- 1.3.4 fixes ----
+
+const projectB: TargetInfo = { ...remoteTarget, workspaceId: 'r::/srv/b', name: 'project-b', path: '/srv/b' }
+
+/** Orca's bot folders: `.agents/skills` is the same physical folder as `.claude/skills`. */
+function botLinks(name: string, extra: Partial<LinkInfo> = {}, agentDir: Partial<LinkInfo> = {}): Record<string, LinkInfo> {
+  const at = (dir: string) => `/bot/${dir}/${name}`
+  return {
+    '.claude/skills': { status: 'linked', mode: 'symlink', path: at('.claude/skills'), ...extra },
+    '.agents/skills': { status: 'linked', mode: 'mirror', path: at('.agents/skills'), aliasOf: '.claude/skills', ...extra },
+    '.agent/skills': { status: 'missing', mode: 'mirror', path: at('.agent/skills'), ...agentDir },
+    '.codebuddy/skills': { status: 'missing', mode: 'symlink', path: at('.codebuddy/skills') }
+  }
+}
+
+const BOT_TARGETS = [
+  { id: 'claude', dir: '.claude/skills', agents: ['Claude'] },
+  { id: 'agents', dir: '.agents/skills', agents: ['Codex', 'Antigravity'] },
+  { id: 'agent', dir: '.agent/skills', agents: ['Antigravity'] },
+  { id: 'codebuddy', dir: '.codebuddy/skills', agents: ['CodeBuddy'] }
+]
+
+test('1.3.4 #2: a bot with Codex off and Antigravity on reports no missing Antigravity folder', () => {
+  assert.equal(summarizeSkillStatus(['claude', 'antigravity'], botLinks('x'), BOT_TARGETS), null)
+  // An ordinary project still needs its own .agent/skills copy.
+  const plain = botLinks('x')
+  delete plain['.agents/skills'].aliasOf
+  plain['.agents/skills'].status = 'missing'
+  assert.ok(summarizeSkillStatus(['claude', 'antigravity'], plain, BOT_TARGETS)?.text.includes('Antigravity 缺少链接'))
+})
+
+test('1.3.4 #3: a write failure leaves the switch off, with the reason on the card', async () => {
+  const list = makeListResultFixture('/srv/w', LIB, [makeSkillFixture('/srv/w', LIB, 'beta', { agents: [] })])
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: list }),
+      'skills.setAgents': () => ({
+        ok: false,
+        target: remoteTarget,
+        error: { code: 'IO_ERROR', message: 'EACCES: permission denied' },
+        result: {
+          ok: false, command: 'enable', workspace: '/srv/w', library: LIB,
+          record: { path: '/srv/w/.orca-skills.json', exists: false, version: 2, enabled: {} },
+          results: [{ name: 'beta', ok: false, enabled: false, agents: [], links: makeProjectLinks('/srv/w', 'beta', []) }],
+          errors: [{ code: 'IO_ERROR', name: 'beta', message: 'EACCES: permission denied' }]
+        }
+      })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  await controller.toggleSkillAgent('beta', 'claude')
+  const state = controller.getState()
+  assert.deepEqual(state.list?.skills[0].agents, [])
+  assert.equal(state.list?.skills[0].enabled, false)
+  assert.ok(renderPanelHtml(state, TEST_ASSETS).includes('EACCES'))
+  controller.dispose()
+})
+
+test('1.3.4 #4: a switch between list and discover loads the new target once', async () => {
+  let focused = remoteTarget
+  let switchAfterList = true
+  const listed: string[] = []
+  const bridge = createMockBridge({
+    requests: {
+      'skills.target': () => ({ ok: true, target: focused }),
+      'skills.list': () => {
+        const at = focused
+        listed.push(at.workspaceId)
+        const result = { ...makeListResultFixture(at.path, LIB, [makeSkillFixture(at.path, LIB, at.name.replace(/\s/g, '-'), { agents: [] })]), canDiscover: true }
+        if (switchAfterList) {
+          switchAfterList = false
+          focused = projectB
+        }
+        return { ok: true, target: at, result }
+      },
+      'skills.discover': (input) =>
+        (input as { workspaceId?: string }).workspaceId === focused.workspaceId
+          ? { ok: true, target: focused, result: { skills: [] } }
+          : { ok: false, target: focused, error: { code: 'WORKSPACE_CHANGED', message: 'changed' } }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  const state = controller.getState()
+  assert.equal(state.target?.workspaceId, projectB.workspaceId)
+  assert.equal(state.list?.skills[0].name, 'project-b')
+  assert.equal(state.error, null)
+  assert.deepEqual(listed, [remoteTarget.workspaceId, projectB.workspaceId])
+  controller.dispose()
+})
+
+test('1.3.4 #4: a successful discover keeps the resync and list errors', async () => {
+  const skills = [makeSkillFixture('/srv/w', LIB, 'alpha', { agents: [] })]
+  const list = { ...makeListResultFixture('/srv/w', LIB, skills), canDiscover: true }
+  let stale = true
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: { ...list, staleMirrors: stale ? ['alpha'] : [] } }),
+      'skills.resync': () => {
+        stale = false
+        return { ok: false, target: remoteTarget, error: { code: 'IO_ERROR', message: 'disk full' } }
+      },
+      'skills.discover': () => ({ ok: true, target: remoteTarget, result: { skills: [] } })
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  assert.equal(controller.getState().error?.code, 'IO_ERROR')
+  controller.dispose()
+
+  const failing = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: false, target: remoteTarget, result: list, error: { code: 'BAD_RECORD', message: 'bad record' } }),
+      'skills.discover': () => ({ ok: true, target: remoteTarget, result: { skills: [] } })
+    }
+  }))
+  failing.start()
+  for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  assert.equal(failing.getState().error?.code, 'BAD_RECORD')
+  failing.dispose()
+})
+
+for (const how of ['a refused change', 'a focus switch'] as const) {
+  test(`1.3.4 #5: ${how} drops every box that belongs to the old target`, async () => {
+    let focused = remoteTarget
+    const edited = makeProjectLinks('/srv/w', 'alpha', ['claude'], { '.claude/skills': { status: 'conflict', userModified: true } })
+    const bridge = createMockBridge({
+      requests: {
+        'skills.target': () => ({ ok: true, target: focused }),
+        'skills.list': () => ({
+          ok: true,
+          target: focused,
+          result: makeListResultFixture(focused.path, LIB, [makeSkillFixture(focused.path, LIB, 'alpha', { agents: ['claude'], links: edited })])
+        }),
+        'skills.setAgents': () => ({ ok: false, target: focused, error: { code: 'WORKSPACE_CHANGED', message: 'changed' } })
+      }
+    })
+    const controller = new PanelController(bridge)
+    controller.start()
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+    controller.openInstall()
+    controller.askAboutModified('alpha', 'agents')
+    controller.openTagEditor('alpha')
+    controller.askAboutModified('alpha', 'agents')
+    assert.ok(controller.getState().pendingModified)
+    assert.ok(controller.getState().install)
+    focused = projectB
+    if (how === 'a refused change') await controller.settleModified('trash')
+    else await controller.checkWorkspace({ force: true })
+    await flushMicrotasks()
+    const state = controller.getState()
+    assert.equal(state.target?.workspaceId, projectB.workspaceId)
+    assert.equal(state.pendingModified, null)
+    assert.equal(state.editingTags, null)
+    assert.equal(state.install, null)
+    assert.equal(state.localOpen, false)
+    controller.dispose()
+  })
+}
+
+test('1.3.4 #5: a category rename cut off by a switch says it was partly done', async () => {
+  let focused = remoteTarget
+  let writes = 0
+  const bridge = createMockBridge({
+    requests: {
+      'skills.list': () => ({
+        ok: true,
+        target: focused,
+        result: makeListResultFixture(focused.path, LIB, [
+          makeSkillFixture(focused.path, LIB, 'alpha', { tags: ['Tools'], agents: [] }),
+          makeSkillFixture(focused.path, LIB, 'beta', { tags: ['Tools'], agents: [] })
+        ])
+      }),
+      'skills.setTags': () => {
+        writes += 1
+        if (writes === 1) return { ok: true, target: remoteTarget }
+        focused = projectB
+        return { ok: false, target: projectB, error: { code: 'WORKSPACE_CHANGED', message: 'changed' } }
+      }
+    }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  await flushMicrotasks()
+  controller.startCategoryRename('Tools')
+  controller.updateCategoryRenameInput('Kit')
+  await controller.saveCategoryRename()
+  const state = controller.getState()
+  assert.equal(state.target?.workspaceId, projectB.workspaceId)
+  assert.equal(state.renamingCategory, null)
+  const html = renderPanelHtml(state, TEST_ASSETS)
+  assert.ok(html.includes('只改了一部分'))
+  assert.ok(!html.includes('没有执行'))
+  controller.dispose()
+})
+
+test('1.3.4 #6: resolving an imported global skill offers the library version and keeping it global', async () => {
+  const solo = makeSkillFixture('/srv/w', LIB, 'solo', {
+    agents: [],
+    globalTargets: [{ id: 'codex', agents: ['Codex'], explicit: true }],
+    globalLinks: { '~/.agents/skills': { status: 'conflict', userModified: true, path: '/home/u/.agents/skills/solo' } }
+  })
+  const controller = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeListResultFixture('/srv/w', LIB, [solo]) })
+    }
+  }), { collapsedSections: { global: false, enabled: false, disabled: false } })
+  controller.start()
+  await flushMicrotasks()
+  controller.askAboutModified('solo', 'global')
+  let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+  assert.ok(html.includes('移到回收站，换回库里的版本'))
+  assert.ok(html.includes('保留在全局目录（插件不再管理）'))
+  assert.ok(!html.includes('移到回收站并停用'))
+  await inEnglish(() => {
+    html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+    assert.ok(html.includes('Move to recycle bin, use the library version'))
+    assert.ok(html.includes('Keep in global folder (unmanaged)'))
+  })
+  controller.dispose()
+})
+
+test('1.3.4 #7: a shared folder is named after every agent that reads it', () => {
+  const edited = botLinks('x', { status: 'conflict', userModified: true })
+  assert.ok(summarizeSkillStatus(['codex', 'antigravity'], edited, BOT_TARGETS)?.text.includes('Claude/Codex/Antigravity'))
+  const note = formatToggleConflict(
+    { name: 'x', ok: false, enabled: false, links: botLinks('x', { status: 'conflict' }) }, BOT_TARGETS, []
+  )
+  assert.ok(note?.includes('Claude/Codex/Antigravity'))
+  const issue = formatDoctorIssue(
+    { type: 'conflict', name: 'x', target: '.claude/skills', message: 'm', fixable: false },
+    BOT_TARGETS,
+    botLinks('x', { status: 'conflict' })
+  )
+  assert.ok(issue.includes('[Claude/Codex/Antigravity]'))
+})
+
+test('1.3.4: a name conflict shows the folder that is in the way and how to clear it', async () => {
+  const links = botLinks('x', { status: 'conflict' })
+  const status = summarizeSkillStatus(['claude'], links, BOT_TARGETS)!
+  assert.ok(status.text.includes('/bot/.claude/skills/x'))
+  assert.ok(status.text.includes('移走或改名'))
+  const note = formatToggleConflict({ name: 'x', ok: false, enabled: false, links }, BOT_TARGETS, [])!
+  assert.ok(note.includes('/bot/.claude/skills/x'))
+  assert.ok(note.includes('移走或改名'))
+  await inEnglish(() => {
+    const text = summarizeSkillStatus(['claude'], links, BOT_TARGETS)!.text
+    assert.ok(text.includes('/bot/.claude/skills/x'))
+    assert.ok(text.includes('Move or rename'))
+  })
+})
+
+for (const action of ['switch agents', 'disable missing', 'global category'] as const) {
+  test(`1.3.4 #9: ${action} timing out shows what the server really did`, async () => {
+    let done = false
+    const bridge = createMockBridge({
+      requests: {
+        'skills.list': () => ({
+          ok: true,
+          target: remoteTarget,
+          result: makeListResultFixture(
+            '/srv/w', LIB,
+            [makeSkillFixture('/srv/w', LIB, 'beta', { tags: ['Tools'], agents: done ? ['claude'] : [] })],
+            {
+              globalCategories: done && action === 'global category' ? ['Tools'] : [],
+              missingFromLibrary: done ? [] : [{ name: 'gone', enabled: true, links: {} }]
+            }
+          )
+        }),
+        'skills.setAgents': () => ((done = true), { ok: false, target: remoteTarget, error: { code: 'timeout', message: 'timed out' } }),
+        'skills.disable': () => ((done = true), { ok: false, target: remoteTarget, error: { code: 'timeout', message: 'timed out' } }),
+        'skills.setGlobalCategory': () => ((done = true), { ok: false, target: remoteTarget, error: { code: 'timeout', message: 'timed out' } })
+      }
+    })
+    const controller = new PanelController(bridge)
+    controller.start()
+    await flushMicrotasks()
+    if (action === 'switch agents') await controller.toggleSkillAgent('beta', 'claude')
+    else if (action === 'disable missing') await controller.disableMissing('gone')
+    else await controller.confirmGlobalCategory('Tools', true)
+    const state = controller.getState()
+    assert.deepEqual(state.list?.skills[0].agents, ['claude'])
+    assert.equal(state.list?.missingFromLibrary.length, 0)
+    assert.equal(state.error?.code, 'timeout')
+    assert.equal(state.pendingAction, null)
+    controller.dispose()
+  })
+}
+
+test('1.3.4 #11: closing the local-skill banner is remembered per target', async () => {
+  let focused = remoteTarget
+  const row = {
+    name: 'pdf', revision: '1', differs: false, ignored: false,
+    sources: [{ path: '/srv/w/.claude/skills/pdf', scope: 'workspace', agents: ['Claude'], folder: '.claude/skills', description: 'PDF' }]
+  }
+  const bridge = createMockBridge({
+    requests: {
+      'skills.target': () => ({ ok: true, target: focused }),
+      'skills.list': () => ({ ok: true, target: focused, result: { ...makeList(), canDiscover: true } }),
+      'skills.discover': () => ({ ok: true, target: focused, result: { skills: [row] } })
+    }
+  })
+  const controller = new PanelController(bridge)
+  const banner = () => renderPanelHtml(controller.getState(), TEST_ASSETS).includes('class="local-banner')
+  const go = async (to: TargetInfo) => {
+    focused = to
+    await controller.checkWorkspace({ force: true })
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  }
+  controller.start()
+  for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  assert.ok(banner())
+  controller.localView('local-dismiss', '', 0)
+  assert.ok(!banner())
+  await go(projectB)
+  assert.ok(banner(), 'closing it in one target must not close it in another')
+  await go(remoteTarget)
+  assert.ok(!banner(), 'it stays closed where it was closed')
+  controller.dispose()
+})
+
+const UPDATE_COMMAND = 'cd ~/skill-loadout && git pull && bash scripts/install-server.sh'
+
+for (const [label, cliVersion, shown] of [
+  ['an older tool', '1.3.2', true],
+  ['a tool that reports no version', undefined, true],
+  ['the same version', '1.3.4', false],
+  ['a newer tool', '1.4.0', false]
+] as const) {
+  test(`1.3.4: update notice for ${label}`, async () => {
+    const controller = new PanelController(createMockBridge({
+      requests: {
+        'plugin.info': () => ({ selfUpdate: false, version: '1.3.4' }),
+        'skills.list': () => ({ ok: true, target: remoteTarget, result: { ...makeList(), cliVersion } })
+      }
+    }))
+    controller.start()
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+    let html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+    assert.equal(html.includes('class="cli-notice'), shown)
+    if (shown) {
+      assert.ok(html.includes(UPDATE_COMMAND.replace(/&/g, '&amp;')))
+      assert.ok(html.includes('服务器 my-server'))
+      assert.ok(html.includes('data-action="copy-command"'))
+      await inEnglish(() => {
+        assert.ok(renderPanelHtml(controller.getState(), TEST_ASSETS).includes('server my-server'))
+      })
+      controller.dismissCliNotice()
+      html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+      assert.ok(!html.includes('class="cli-notice'))
+      await controller.refreshList()
+      assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('class="cli-notice'))
+    }
+    controller.dispose()
+  })
+}
+
+test('1.3.4: a cached list from before the update raises no notice before the fresh one arrives', async () => {
+  const bridge = createMockBridge({
+    requests: {
+      'plugin.info': () => ({ selfUpdate: false, version: '1.3.4' }),
+      'skills.target': () => ({ ok: true, target: remoteTarget }),
+      'skills.list': () => new Promise(() => {})
+    },
+    storage: { [LIST_CACHE_STORAGE_KEY]: { entries: [[remoteTarget.workspaceId, makeList()]] } }
+  })
+  const controller = new PanelController(bridge)
+  controller.start()
+  for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  assert.ok(controller.getState().list)
+  assert.ok(!renderPanelHtml(controller.getState(), TEST_ASSETS).includes('class="cli-notice'))
+  controller.dispose()
+})
+
+test('1.3.4: an unsupported command shows the update command', async () => {
+  for (const code of ['UNKNOWN_COMMAND', 'UNKNOWN_FLAG']) {
+    const controller = new PanelController(createMockBridge({
+      requests: {
+        'skills.list': () => ({ ok: false, target: remoteTarget, error: { code, message: 'unknown' } })
+      }
+    }))
+    controller.start()
+    await flushMicrotasks()
+    const html = renderPanelHtml(controller.getState(), TEST_ASSETS)
+    assert.ok(html.includes(UPDATE_COMMAND.replace(/&/g, '&amp;')))
+    assert.ok(html.includes('服务器 my-server'))
+    controller.dispose()
+  }
+})
+
+test('1.3.4: panel wording fits bots and projects', async () => {
+  const controller = new PanelController(createMockBridge({
+    requests: {
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList() })
+    }
+  }))
+  controller.start()
+  await flushMicrotasks()
+  const html = () => renderPanelHtml(controller.getState(), TEST_ASSETS)
+  const visible = () => html().replace(/data-[a-z-]+="[^"]*"/g, '')
+  assert.ok(!visible().includes('Workspace'))
+  assert.ok(visible().includes('当前 Bot / 项目'))
+  assert.ok(html().includes('skills.sh'))
+  await inEnglish(() => {
+    assert.ok(!/[Ww]orkspace/.test(visible()))
+    assert.ok(visible().includes('This Bot / project'))
+    assert.ok(html().includes('Search skills.sh or install from GitHub'))
+    for (const code of ['WORKSPACE_CHANGED', 'no_focused_workspace', 'workspace_path_unknown', 'MIRROR_MODIFIED', 'SKILL_IS_GLOBAL']) {
+      const shown = formatSkillError({ code, message: '' }, 'remote')
+      assert.ok(!/workspace/i.test(shown.title + shown.message), code)
+    }
+  })
+  for (const code of ['WORKSPACE_CHANGED', 'no_focused_workspace', 'workspace_path_unknown', 'MIRROR_MODIFIED']) {
+    const shown = formatSkillError({ code, message: '' }, 'remote')
+    assert.ok(!/Workspace|项目私有/.test(shown.title + shown.message), code)
+  }
+  await inEnglish(() => {
+    const row = {
+      name: 'pdf', revision: '1', differs: true, ignored: false,
+      sources: [{ path: '/srv/w/.claude/skills/pdf', scope: 'workspace' as const, agents: ['Claude'], folder: '.claude/skills', description: 'PDF' }]
+    }
+    const local = renderPanelHtml({ ...controller.getState(), localOpen: true, localSkills: [row] }, TEST_ASSETS)
+    assert.ok(local.includes('go to the recycle bin'))
+    assert.ok(!/to the trash/.test(local))
+  })
+  controller.dispose()
 })

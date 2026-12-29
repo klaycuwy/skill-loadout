@@ -119,6 +119,8 @@ export type LocalResult = OrcaSkillResult & { results: { name: string; ok: boole
 export type Discovery = OrcaSkillResult & { skills: LocalSkill[] }
 
 export type ListResult = OrcaSkillResult & {
+  /** Version of the `orca-skill` that answered; tools older than 1.3.4 do not send it. */
+  cliVersion?: string
   canDiscover?: boolean
   /** Skills with at least one stale mirror across registered workspaces or global targets. */
   staleMirrors?: string[]

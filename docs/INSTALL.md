@@ -99,7 +99,7 @@ cp -r /path/to/my-skill ~/.orca-skill-library/skills/
 
 2. 打开面板：Orca 右侧边栏的面板列表里选 **Skill Loadout**。
 
-3. 更新：由 Orca 自动完成（默认开启"自动更新插件"），面板底部只显示当前版本号，不再显示"检查更新"按钮。Orca 只更新插件本身；远程服务器和 Linux 本机上的 `orca-skill` 要在那台机器上自己更新：`cd ~/skill-loadout && git pull && bash scripts/install-server.sh`。
+3. 更新：由 Orca 自动完成（默认开启"自动更新插件"），面板底部只显示当前版本号，不再显示"检查更新"按钮。Orca 只更新插件本身；远程服务器和 Linux 本机上的 `orca-skill` 要在那台机器上自己更新：`cd ~/skill-loadout && git pull && bash scripts/install-server.sh`。面板发现那台机器上的工具比插件旧（或旧到不报版本号）时，会在顶部提示这条命令，可以直接复制。
 
 插件已经自带 CLI，**Windows 本机工作区装好即可用**；**远程服务器工作区和 Linux 本机工作区**还需要先按第一节在对应机器上安装 `orca-skill`。
 

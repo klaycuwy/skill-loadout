@@ -209,6 +209,12 @@ describe('1.3.4 fixes', () => {
     assert.equal(run(['list']).cliVersion, version);
   });
 
+  it('the update command the panel shows is the one in docs/INSTALL.md', () => {
+    const read = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
+    const command = /CLI_UPDATE_COMMAND = '([^']+)'/.exec(read('plugin/src/ui/messages.ts'))[1];
+    assert.ok(read('docs/INSTALL.md').includes(command), command);
+  });
+
   it('every written version number is the manifest version', () => {
     const read = (file) => fs.readFileSync(path.join(REPO, file), 'utf8');
     const { version } = JSON.parse(read('plugin/orca-plugin.json'));
