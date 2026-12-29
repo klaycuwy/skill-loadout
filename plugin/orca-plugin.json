@@ -3,7 +3,7 @@
   "id": "skill-loadout",
   "name": "Skill Loadout",
   "version": "1.3.3",
-  "description": "Turn shared skills on or off per workspace for Claude Code, Codex, Antigravity and CodeBuddy at once, on remote servers and local Windows workspaces.",
+  "description": "Works in Orca Bot chats and project chats. Turn shared skills on or off for each Bot or project, for Claude Code, Codex, Antigravity and CodeBuddy at once.",
   "license": "MIT",
   "author": {
     "name": "klaycuwy",
@@ -65,23 +65,28 @@
   ],
   "cover": {
     "path": "assets/store/cover.png",
-    "alt": "Skill Loadout 面板：一套 skill 库，Claude Code、Codex、Antigravity、CodeBuddy 同时生效"
+    "alt": "Skill Loadout panel: one skill library for Claude Code, Codex, Antigravity and CodeBuddy"
   },
   "screenshots": [
     {
+      "path": "assets/store/screenshot-bot.png",
+      "alt": "The Skill Loadout panel opened in a Bot and in a project, with different skills switched on in each",
+      "caption": "Bot chats and project chats, each with its own switches"
+    },
+    {
       "path": "assets/store/screenshot-toggle.png",
-      "alt": "深色和浅色主题下的 Skill Loadout 面板，按 Workspace 开关 skill",
-      "caption": "按 Workspace 开关 skill，四个智能体一起生效"
+      "alt": "The Skill Loadout panel in dark and light themes, switching skills per workspace",
+      "caption": "Switch a skill per workspace for all four agents"
     },
     {
       "path": "assets/store/screenshot-install.png",
-      "alt": "粘贴 GitHub 链接后列出仓库里的 skill，勾选后安装",
-      "caption": "贴一个 GitHub 链接就能装 skill"
+      "alt": "Skill search results, and the skills of a pasted GitHub link ready to tick and install",
+      "caption": "Search skills.sh or paste a GitHub link to install"
     },
     {
       "path": "assets/store/screenshot-global.png",
-      "alt": "把一个分类设为全局前的确认提示",
-      "caption": "按分类管理，整类设为全局"
+      "alt": "The confirmation shown before a category is made global",
+      "caption": "Organise by category, and make a whole category global"
     }
   ]
 }

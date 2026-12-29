@@ -4,7 +4,7 @@
 //   node plugin/scripts/preview.mjs            # dark previews (normal, install, confirm …)
 //   node plugin/scripts/preview.mjs --theme light   # adds preview-light.png
 //   node plugin/scripts/preview.mjs --lang en (and --lang en --theme light)   # English previews
-//   node plugin/scripts/store-images.mjs       # writes plugin/assets/store/*.png and docs/images/en/*.png
+//   node plugin/scripts/store-images.mjs       # writes plugin/assets/store/*.png and docs/images/zh-CN/*.png
 //
 // Catalog limits (docs/reference/plugin-manifest.md in stablyai/orca): cover ≥800×500 and ≤1 MB,
 // each screenshot ≥1280×800 and ≤1.5 MB, icon square ≥128×128 and ≤256 KB. The script checks the
@@ -26,6 +26,7 @@ const CHROME_BIN = process.env.CHROME_BIN || '/usr/bin/google-chrome'
 
 const url = (file) => pathToFileURL(file).href
 // The English images use the English panel previews (preview.mjs --lang en writes them to .preview/en).
+// They are what the Orca catalog shows: the manifest has one description and no language variants.
 let previewLang = 'zh-CN'
 const preview = (name) => {
   const dir = previewLang === 'en' ? path.join(PREVIEW_DIR, 'en') : PREVIEW_DIR
@@ -94,22 +95,31 @@ const featurePageHtml = ({ title, points, panels, textWidth, panelWidth }) =>
         <ul class="points">${points.map((p) => `<li>${p}</li>`).join('')}</ul>
       </div>
       <div class="panels">${panels
-        .map((p) => `<div class="frame fade${p.light ? ' light' : ''}" style="height:${p.height}px"><img src="${p.src}" alt=""></div>`)
+        .map((p) => {
+          const frame = `<div class="frame fade${p.light ? ' light' : ''}" style="height:${p.height}px"><img src="${p.src}" alt=""></div>`
+          return p.label ? `<div class="labelled"><p class="label">${p.label}</p>${frame}</div>` : frame
+        })
         .join('')}</div>
     </div>`,
     `.wrap { display: grid; grid-template-columns: ${textWidth}px 1fr; gap: 48px; height: 100%; padding: 64px 72px; align-items: center; }
      .text { display: grid; gap: 30px; align-content: center; }
      .brand { display: flex; align-items: center; gap: 14px; font-size: 22px; font-weight: 600; color: #c4b5fd; }
      .panels { display: flex; gap: 32px; justify-content: center; align-items: center; }
-     .panels .frame { width: ${panelWidth}px; }`
+     .panels .frame { width: ${panelWidth}px; }
+     .labelled { display: grid; gap: 14px; justify-items: center; }
+     .label { font-size: 22px; font-weight: 600; color: #c4b5fd; }`
   )
 
-// All wording of the images, per language. zh-CN is what the Orca catalog shows (plugin/assets/store);
-// en is written to docs/images/en for the English README. The English images use the English panel
-// previews (plugin/.preview/en), so text and panel speak the same language.
+// All wording of the images, per language. en is what the Orca catalog and the English README show
+// (plugin/assets/store); zh-CN is written to docs/images/zh-CN for the Chinese README. The English images
+// use the English panel previews (plugin/.preview/en), so text and panel speak the same language.
 const TEXT = {
   'zh-CN': {
     lead: '一套 skill 库，四个智能体同时生效。<br>按 Workspace 开关，互不影响。',
+    botTitle: '支持 Bot 对话<br>与项目对话',
+    botPoints: ['在 Bot 里开关这个 Bot 的 skill', '在项目里开关这个项目的', '各有一套开关，互不影响', '共用同一套 skill 库'],
+    botLabel: 'Bot',
+    projectLabel: '项目',
     toggleTitle: '按 Workspace<br>开关 skill',
     togglePoints: ['四个智能体一起生效', '只影响当前 Workspace', '也可以只给某几个智能体启用', '远程服务器和 Windows 本机都支持', '深色、浅色主题都适配'],
     installTitle: '搜索 skills.sh，<br>或贴 GitHub 链接',
@@ -119,6 +129,10 @@ const TEXT = {
   },
   en: {
     lead: 'One skill library, four agents.<br>Switch skills per workspace.',
+    botTitle: 'Bot chats and<br>project chats',
+    botPoints: ['In a Bot, set that Bot\'s skills', 'In a project, set the project\'s', 'Separate switches for each', 'One shared library for all'],
+    botLabel: 'In a Bot',
+    projectLabel: 'In a project',
     toggleTitle: 'Toggle skills<br>per workspace',
     togglePoints: ['All four agents at once', 'Only this workspace changes', 'Or enable it for just some agents', 'Remote servers and local Windows', 'Dark and light themes'],
     installTitle: 'Search skills.sh,<br>or paste a GitHub link',
@@ -148,6 +162,21 @@ const imagesFor = (T) => [
       `.wrap { display: grid; grid-template-columns: 1fr 460px; gap: 80px; height: 100%; padding: 70px 110px; align-items: center; }
        .text { display: grid; gap: 30px; justify-items: start; }`
     )
+  },
+  {
+    name: 'screenshot-bot',
+    scale: 1.5,
+    width: 1280,
+    height: 800,
+    limitKb: 1536,
+    html: featurePage({
+      title: T.botTitle,
+      points: T.botPoints,
+      panels: [
+        { src: preview('preview-bot'), height: 515, label: T.botLabel },
+        { src: preview('preview-bot-project'), height: 515, label: T.projectLabel }
+      ]
+    })
   },
   {
     name: 'screenshot-toggle',
@@ -204,19 +233,19 @@ const imagesFor = (T) => [
   }
 ]
 
-// zh-CN feeds the catalog; en only feeds the English README, which needs no icon.
-const EN_OUT_DIR = path.join(PLUGIN_DIR, '..', 'docs', 'images', 'en')
+// en feeds the catalog (and the English README); zh-CN only feeds the Chinese README, which needs no icon.
+const ZH_OUT_DIR = path.join(PLUGIN_DIR, '..', 'docs', 'images', 'zh-CN')
 const JOBS = [
-  ...imagesFor(TEXT['zh-CN']).map((image) => ({ ...image, outDir: OUT_DIR, key: image.name })),
-  // imagesFor reads previewLang while building the pages, so switch it before the English set.
-  ...((previewLang = 'en'), imagesFor(TEXT.en))
+  // imagesFor reads previewLang while building the pages, so switch it before each set.
+  ...((previewLang = 'en'), imagesFor(TEXT.en)).map((image) => ({ ...image, outDir: OUT_DIR, key: `${image.name}.en` })),
+  ...((previewLang = 'zh-CN'), imagesFor(TEXT['zh-CN']))
     .filter((image) => image.name !== 'icon')
-    .map((image) => ({ ...image, outDir: EN_OUT_DIR, key: `${image.name}.en` }))
+    .map((image) => ({ ...image, outDir: ZH_OUT_DIR, key: image.name }))
 ]
 
 fs.mkdirSync(WORK_DIR, { recursive: true })
 fs.mkdirSync(OUT_DIR, { recursive: true })
-fs.mkdirSync(EN_OUT_DIR, { recursive: true })
+fs.mkdirSync(ZH_OUT_DIR, { recursive: true })
 
 let failed = false
 for (const image of JOBS) {

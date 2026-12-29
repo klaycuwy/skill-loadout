@@ -1,16 +1,16 @@
 # Skill Loadout
 
-在 Orca 侧边栏里按 Workspace 开关 skill：**Claude Code、Codex、Antigravity、CodeBuddy 共用一套 skill 库**，
+在 Orca 侧边栏里按 Bot、按项目开关 skill（Bot 对话和项目对话都支持）：**Claude Code、Codex、Antigravity、CodeBuddy 共用一套 skill 库**，
 叠层按钮为当前 Workspace 所在机器上检测到的智能体启用 skill。⋯ 菜单里的「显示所有智能体」可切换并记住偏好。单独启用的智能体始终在对应卡片上显示。未检测到智能体或使用旧版 CLI 时显示全部四个。界面语言跟随 Orca：Orca 为中文时显示中文，否则显示英文。
 
-Turn shared skills on or off per workspace for Claude Code, Codex, Antigravity and CodeBuddy at once.
+Works in Orca Bot chats and project chats. Turn shared skills on or off for each Bot or project, for Claude Code, Codex, Antigravity and CodeBuddy at once.
 The panel follows Orca's language: Chinese when Orca is set to Chinese, English otherwise.
 
 ## 功能
 
 - 点「查看」选择要导入的本地 skill，导入后保留原智能体和作用范围，原件进回收站
 - 从 ＋ 进入「导入本地 skill」可取消忽略，地球旁的断链按钮可撤销该 skill 导入的全局链接
-- 按 Workspace 开关 skill，也可以只给指定的智能体启用
+- 每个 Bot、每个项目（worktree）各有一套开关，也可以只给指定的智能体启用。在 Bot 里 Claude Code、Codex、Antigravity 共用同一个 skill 文件夹，三者分不开
 - 查找框按名称、显示名、说明过滤库里的 skill
 - 按分类管理 skill，整类设为"全局"后对所有项目生效
 - 面板右上角 ＋ 搜索 skills.sh 目录或从公开 GitHub 仓库检测并安装 skill（输入搜索词时会将关键词发送到 `skills.sh`）
@@ -140,6 +140,9 @@ orca plugin test . --json   # includes a check that cli/orca-skill.mjs matches .
 node ../scripts/bundle-cli.mjs   # after editing ../cli/src/
 node scripts/ui-check.mjs    # real Chrome: input methods, keyboard focus, no overflow at 250/320/480 px
 node scripts/e2e-windows.mjs # local Windows execution path, in temporary folders (runs on Linux too)
-node scripts/preview.mjs && node scripts/store-images.mjs   # regenerate assets/store/* (catalog cover, screenshots, icon)
+# store images: render the panel previews in both languages and themes, then build the pictures
+node scripts/preview.mjs && node scripts/preview.mjs --theme light
+node scripts/preview.mjs --lang en && node scripts/preview.mjs --lang en --theme light
+node scripts/store-images.mjs   # assets/store/* (English: catalog and README.md), ../docs/images/zh-CN/* (README.zh-CN.md)
 node scripts/e2e-local.mjs   # on the server: drives the real `orca` CLI against temp folders
 ```

@@ -4,7 +4,7 @@
 
 # Skill Loadout
 
-**One skill library for Claude Code, Codex, Antigravity and CodeBuddy, switched on and off per workspace in Orca.**
+**One skill library for Claude Code, Codex, Antigravity and CodeBuddy, switched on and off for each Orca Bot or project.**
 
 English · [简体中文](README.zh-CN.md)
 
@@ -16,7 +16,7 @@ English · [简体中文](README.zh-CN.md)
 
 > **Early release:** four agents only (Claude Code, Codex, Antigravity, CodeBuddy), macOS not tested yet. See [Status and known limitations](#status-and-known-limitations).
 
-<img src="docs/images/en/cover.png" alt="Skill Loadout panel: one skill library, four agents" width="860">
+<img src="plugin/assets/store/cover.png" alt="Skill Loadout panel: one skill library, four agents" width="860">
 
 </div>
 
@@ -40,6 +40,22 @@ from a panel in the Orca sidebar. Switching a skill on or off in one workspace n
 own machine's global setup. (The switches are separate; the files are not always. See
 [Who sees an edit to a skill file](#who-sees-an-edit-to-a-skill-file).)
 
+## Bot chats and project chats
+
+Skill Loadout works in both: the chats you have with an Orca Bot and the ones you have in a project.
+
+- **Each Bot and each project has its own switches.** Changing one does not change another. (The switches are
+  separate; the files are not always. See [Who sees an edit to a skill file](#who-sees-an-edit-to-a-skill-file).)
+- **The panel follows where you are.** Open it in a Bot and you switch that Bot's skills; switch to a project and
+  you switch that project's.
+- **Agents a Bot sends to work use the skills of the workspace they work in**, not the Bot's own. A new worktree
+  is a workspace of its own, so switch skills on there too (global categories apply everywhere).
+- **New conversations always pick up a switch; open ones usually need to be reopened.**
+- **Inside a Bot, Claude Code, Codex and Antigravity share one skill folder.** A skill that is on for one of them
+  is visible to all three, so they cannot be set apart there. CodeBuddy has its own switch.
+
+<img src="plugin/assets/store/screenshot-bot.png" alt="The panel opened in a Bot and in a project, with different skills on in each" width="860">
+
 ## Features
 
 - **Import local skills.** Click **View** to review skills found in agent folders. Choose which to import and which version to keep. Agents keep their existing access through managed links or mirrors. Originals go to the trash. Skills that ship with Orca are listed but not imported, because Orca updates them itself.
@@ -60,7 +76,7 @@ own machine's global setup. (The switches are separate; the files are not always
 - Dark and light themes; English or Chinese, following Orca
 
 </td>
-<td width="50%"><img src="docs/images/en/screenshot-toggle.png" alt="Toggle skills per workspace"></td>
+<td width="50%"><img src="plugin/assets/store/screenshot-toggle.png" alt="Toggle skills per workspace"></td>
 </tr>
 <tr>
 <td width="50%" valign="top">
@@ -75,7 +91,7 @@ own machine's global setup. (The switches are separate; the files are not always
 > **Third-party / Privacy:** When you type a non-URL search query in the **＋** box, the plugin worker sends the query text directly to `https://skills.sh/api/search` to list matching skills. Pasting a GitHub link does not query skills.sh.
 
 </td>
-<td width="50%"><img src="docs/images/en/screenshot-install.png" alt="Install skills from a GitHub link"></td>
+<td width="50%"><img src="plugin/assets/store/screenshot-install.png" alt="Install skills from a GitHub link"></td>
 </tr>
 <tr>
 <td width="50%" valign="top">
@@ -88,7 +104,7 @@ own machine's global setup. (The switches are separate; the files are not always
 - The **health check** in the **⋯** menu finds problems and fixes what it can
 
 </td>
-<td width="50%"><img src="docs/images/en/screenshot-global.png" alt="Categories and global skills"></td>
+<td width="50%"><img src="plugin/assets/store/screenshot-global.png" alt="Categories and global skills"></td>
 </tr>
 </table>
 
@@ -116,7 +132,7 @@ Also included: a **recycle bin** (deleted or replaced skills can be restored wit
 | `.codebuddy/skills` | CodeBuddy | symlink |
 
 On a local Windows workspace every folder uses mirror mode, so no admin rights or Developer Mode are needed.
-Some workspaces (for example Orca's bots) make `.claude/skills` and `.agents/skills` links to one and the same folder.
+Some workspaces (for example Orca's Bots) make `.claude/skills` and `.agents/skills` links to one and the same folder.
 Antigravity does not recognise a skill that is itself a symlink, so in such a shared folder every skill is a mirror
 copy instead of a symlink, and Skill Loadout manages that folder once. Skills turned on by 1.3.0 there show up as
 needing repair; the panel replaces them with copies the next time it opens (or turn them on again, `resync` or `doctor --fix`). Links you made by hand

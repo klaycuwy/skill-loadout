@@ -123,6 +123,50 @@ function buildFixtureList() {
   )
 }
 
+/**
+ * The store picture about Bots: the same library seen from a Bot and from a project, each with its own
+ * switches. Demo names only; both are local so the two panels differ in nothing but the workspace.
+ */
+const BOT_TARGET = {
+  workspaceId: 'folder:demo-bot',
+  name: T('调研 Bot', 'Research Bot'),
+  path: '/home/alice/.orca/bots/research',
+  location: 'local',
+  environment: null,
+  environmentName: null
+}
+const PROJECT_TARGET = {
+  workspaceId: 'r::/home/alice/projects/website',
+  name: 'website',
+  path: '/home/alice/projects/website',
+  location: 'local',
+  environment: null,
+  environmentName: null
+}
+
+function buildSwitchesFixture(target, on) {
+  const all = [
+    ['web-research', T('网页调研', 'Web research'), T('查资料、对比来源，给出带出处的结论。', 'Researches a question and answers with sources.'), CAT.web],
+    ['daily-digest', T('每日简报', 'Daily digest'), T('把当天的消息和进展汇成一页。', 'Rounds up the day\'s news and progress on one page.'), CAT.docs],
+    ['meeting-notes', T('周报与纪要整理', 'Meeting notes'), T('从零散记录中快速提炼要点、结论与待办清单。', 'Turns scattered notes into key points, decisions and to-dos.'), CAT.docs],
+    ['code-review', T('代码审查助手', 'Code reviewer'), T('在提交前自动检查代码质量、边界条件与潜在安全问题。', 'Checks code quality, edge cases and security issues before you commit.'), CAT.dev],
+    ['api-docs', T('API 文档生成', 'API docs'), T('根据路由和类型定义生成简洁的接口文档。', 'Writes concise API docs from routes and types.'), CAT.dev],
+    ['ui-polish', T('界面视觉打磨', 'UI polish'), T('优化组件间距、配色对比度与窄侧边栏布局平衡。', 'Tunes spacing, color contrast and narrow sidebar layouts.'), CAT.web]
+  ]
+  return makeListResultFixture(
+    target.path,
+    LIB,
+    all.map(([name, displayName, description, tag]) =>
+      makeSkillFixture(target.path, LIB, name, {
+        displayName,
+        description,
+        tags: [tag],
+        agents: on.includes(name) ? ['claude', 'antigravity', 'codebuddy', 'codex'] : []
+      })
+    )
+  )
+}
+
 /** For the scenarios about copies the user edited: one still in use, one left behind by an off skill. */
 function withEditedCopies(list) {
   const edited = { '.agents/skills': { status: 'conflict', userModified: true, detail: 'mirror modified by user' } }
@@ -139,6 +183,24 @@ function withEditedCopies(list) {
 }
 
 const SCENARIOS = [
+  {
+    name: 'preview-bot',
+    theme: 'dark',
+    height: 1200,
+    behind: 0,
+    target: BOT_TARGET,
+    list: buildSwitchesFixture(BOT_TARGET, ['web-research', 'daily-digest', 'meeting-notes']),
+    afterLoadScript: ''
+  },
+  {
+    name: 'preview-bot-project',
+    theme: 'dark',
+    height: 1200,
+    behind: 0,
+    target: PROJECT_TARGET,
+    list: buildSwitchesFixture(PROJECT_TARGET, ['code-review', 'api-docs', 'ui-polish']),
+    afterLoadScript: ''
+  },
   {
     name: 'preview-normal',
     theme: 'dark',
@@ -301,7 +363,7 @@ const SCENARIOS = [
 ]
 
 function buildScenarioHtml(scenario) {
-  const listFixture = scenario.edited ? withEditedCopies(buildFixtureList()) : buildFixtureList()
+  const listFixture = scenario.list ?? (scenario.edited ? withEditedCopies(buildFixtureList()) : buildFixtureList())
   const checkUpdateFixture = {
     root: '/repo',
     branch: 'main',
@@ -312,7 +374,7 @@ function buildScenarioHtml(scenario) {
     dirty: false
   }
   const mockPayload = JSON.stringify({
-    target: TARGET,
+    target: scenario.target ?? TARGET,
     list: listFixture,
     checkUpdate: checkUpdateFixture
   })

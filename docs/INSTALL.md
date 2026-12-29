@@ -202,7 +202,7 @@ Skill Loadout 已支持 **Windows 本机工作区**（左侧带 `Local Windows` 
 
 ## 四、使用
 
-1. 在 Orca 里打开工作区。**当前聚焦的工作区就是开关与库级操作的作用范围**（本机工作区显示「本机」，远程工作区显示「服务器 my-server」）。
+1. 在 Orca 里打开项目或 Bot（下文统称工作区）。**当前聚焦的工作区就是开关与库级操作的作用范围**（本机工作区显示「本机」，远程工作区显示「服务器 my-server」）：在 Bot 里开关的是这个 Bot 的 skill，切到项目开关的是这个项目的。新建的 worktree 是单独的工作区，要另外开启。
 2. 打开右侧的 **Skill Loadout** 面板，确认顶部显示的是这个工作区。面板打开时会自动读取列表，之后可以点 **刷新**。
 3. 面板以「**全局 · 所有项目**」「**本 Workspace · 已启用**」「**本 Workspace · 未启用**」分区展示 skill（「全部」里不重复列出全局分类中的 skill（点进该分类或搜索即可看到），单独设为全局的、需要处理的仍会显示），顶部有查找框（按名称、显示名、说明过滤库里的 skill）和分类筛选区（「全部」和带颜色的分类标签，再点一次已选中的分类会取消勾选、回到「全部」）：
    - 每张 skill 卡片右侧有 Agent logo 按钮（Claude、Antigravity、CodeBuddy、Codex）和一个「全部」按钮：点某个 logo 单独开/关该 Agent，点「全部」一次开/关所有 Agent。Codex 与 Antigravity 共用 `.agents/skills`，开启 Codex 会自动带上 Antigravity，取消 Antigravity 也会同时取消 Codex。已启用的 skill 会排在「已启用」分区。

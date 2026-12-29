@@ -4,7 +4,7 @@
 
 # Skill Loadout（技能装配）
 
-**一套 skill 库，Claude Code、Codex、Antigravity、CodeBuddy 同时生效；在 Orca 里按工作区分别开关。**
+**一套 skill 库，Claude Code、Codex、Antigravity、CodeBuddy 同时生效；在 Orca 里按 Bot、按项目分别开关。**
 
 [English](README.md) · 简体中文
 
@@ -14,7 +14,7 @@
 ![node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![platforms](https://img.shields.io/badge/workspaces-Linux%20%7C%20Windows-555)
 
-<img src="plugin/assets/store/cover.png" alt="Skill Loadout 面板：一套 skill 库，四个智能体同时生效" width="860">
+<img src="docs/images/zh-CN/cover.png" alt="Skill Loadout 面板：一套 skill 库，四个智能体同时生效" width="860">
 
 </div>
 
@@ -37,6 +37,20 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 在一个工作区里打开或关闭某个 skill，不会改变其他工作区的开关，也不会改动你电脑上的全局配置。
 （开关是分开的，文件内容不一定：见[改 skill 文件会影响谁](#改-skill-文件会影响谁)。）
 
+## 支持 Bot 对话与项目对话
+
+在 Orca 里和 Bot 对话、在项目里对话，都能用。
+
+- **每个 Bot、每个项目各有一套开关**，互不影响。（开关是分开的，文件内容不一定：见[改 skill 文件会影响谁](#改-skill-文件会影响谁)。）
+- **面板跟着你走**：在 Bot 里打开面板，开关的就是这个 Bot 的 skill；切到项目，开关的就是这个项目的。
+- **Bot 派出去干活的智能体，用的是它干活所在工作区的 skill**，不是 Bot 自己那套。新建的 worktree 是一个单独的工作区，
+  需要在那里另外打开（全局分类到处生效）。
+- **开关之后，新开的对话一定生效，已打开的通常要重开。**
+- **在 Bot 里，Claude Code、Codex、Antigravity 共用同一个 skill 文件夹**：某个 skill 只要开给其中一个，三个都能看到，
+  在 Bot 里分不开；CodeBuddy 是单独开关的。
+
+<img src="docs/images/zh-CN/screenshot-bot.png" alt="在 Bot 里和在项目里打开面板，各自开着不同的 skill" width="860">
+
 ## 功能一览
 
 - **导入本地 skill**。点「查看」检查智能体目录里发现的 skill，自选要导入的项和保留的版本。原件进回收站，原位置改用链接或镜像，智能体照常可用。Orca 自带的 skill 只列出不导入，由 Orca 自己更新。
@@ -57,7 +71,7 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 - 深色、浅色主题都适配；界面中英文跟随 Orca 的语言
 
 </td>
-<td width="50%"><img src="plugin/assets/store/screenshot-toggle.png" alt="按工作区开关 skill"></td>
+<td width="50%"><img src="docs/images/zh-CN/screenshot-toggle.png" alt="按工作区开关 skill"></td>
 </tr>
 <tr>
 <td width="50%" valign="top">
@@ -72,7 +86,7 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 > **第三方服务与隐私说明：** 在 **＋** 输入框里输入非链接关键词时，插件 worker 会将输入的搜索词直接发送到 `https://skills.sh/api/search` 查询结果；直接粘贴 GitHub 链接不会请求 skills.sh。
 
 </td>
-<td width="50%"><img src="plugin/assets/store/screenshot-install.png" alt="贴 GitHub 链接安装 skill"></td>
+<td width="50%"><img src="docs/images/zh-CN/screenshot-install.png" alt="贴 GitHub 链接安装 skill"></td>
 </tr>
 <tr>
 <td width="50%" valign="top">
@@ -85,7 +99,7 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
 - **⋯** 菜单里的**体检**检查问题，能自动修的一键修复
 
 </td>
-<td width="50%"><img src="plugin/assets/store/screenshot-global.png" alt="分类管理与全局 skill"></td>
+<td width="50%"><img src="docs/images/zh-CN/screenshot-global.png" alt="分类管理与全局 skill"></td>
 </tr>
 </table>
 
