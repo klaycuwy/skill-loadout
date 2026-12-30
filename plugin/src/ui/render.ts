@@ -51,6 +51,8 @@ import {
   SEARCH_GITHUB_ONLY_TIP,
   truncateDescription,
   formatAgentTooltip,
+  isEditedSecondCopy,
+  sharedAgentGroup,
   formatAllAgentsTooltip,
   formatDoctorIssue,
   formatGlobalEnableConfirm,
@@ -756,9 +758,10 @@ function renderAgentButton(
   on: boolean,
   disabled: boolean,
   isPendingThisLogo: boolean,
-  logoUrl: string
+  logoUrl: string,
+  together: readonly string[]
 ): string {
-  const tip = formatAgentTooltip(agent.label, on)
+  const tip = formatAgentTooltip(agent.label, on, together)
   const fullBleed = agent.id === 'claude'
   const logoClass =
     agent.id === 'codex' || agent.id === 'antigravity'
@@ -821,18 +824,23 @@ function renderSkillCard(
   let row1Right = ''
   if (!isGlobal) {
     // Keep existing links removable even when detection misses their agent.
-    const agentButtons = agents
-      .filter(({ id }) => choices.includes(id) || activeAgents.includes(id))
-      .map((agent) =>
-        renderAgentButton(
+    const shown = agents.filter(({ id }) => choices.includes(id) || activeAgents.includes(id))
+    // One click in a shared folder switches several: all of them wait, and the tooltip names them.
+    const pendingGroup = pendingAgent && pendingAgent !== 'all' ? sharedAgentGroup(pendingAgent, skill.links) : []
+    const agentButtons = shown
+      .map((agent) => {
+        const on = activeAgents.includes(agent.id)
+        const group = sharedAgentGroup(agent.id, skill.links)
+        return renderAgentButton(
           skill.name,
           agent,
-          activeAgents.includes(agent.id),
+          on,
           isBusy,
-          pendingAgent === agent.id,
-          assets[agent.id]
+          pendingGroup.includes(agent.id),
+          assets[agent.id],
+          shown.filter((a) => a.id !== agent.id && group.includes(a.id) && activeAgents.includes(a.id) === on).map((a) => a.label)
         )
-      )
+      })
       .join('')
     const allTip = formatAllAgentsTooltip(allAgentsOn)
     const allPending = pendingAgent === 'all'
@@ -933,9 +941,12 @@ function renderSkillCard(
   const modifiedHtml = pendingModified
     ? renderModifiedChoice(
         skill.name,
-        // Covered globally by a category or by its own imported links: settling it puts the library
-        // version back, it does not turn anything off.
-        pendingModified.scope === 'global' && (isGlobal || Boolean(skill.globalTargets?.length)) ? 'relink' : 'turn-off',
+        // Covered globally by a category or by its own imported links, or a second copy beside a
+        // shared folder: settling it leaves the library version in use, it does not turn anything off.
+        (pendingModified.scope === 'global' && (isGlobal || Boolean(skill.globalTargets?.length))) ||
+          (pendingModified.scope === 'agents' && isEditedSecondCopy(pendingModified.agents, skill.links))
+          ? 'relink'
+          : 'turn-off',
         isBusy,
         pendingModified.scope === 'global' || pendingModified.scope === 'globalOff'
       )

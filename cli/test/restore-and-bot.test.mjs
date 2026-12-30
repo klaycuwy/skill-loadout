@@ -281,3 +281,35 @@ describe("discover marks a Bot's own skills", () => {
     assert.equal(content('skills', 'note'), MD('note'));
   });
 });
+
+// What the panel sends when one click in a Bot switches the shared agents on together.
+describe('turning the shared agents on over an Antigravity-only copy in a Bot', () => {
+  const GROUP = 'claude,codex,antigravity';
+  const second = () => fs.existsSync(skillMd('.agent/skills'));
+
+  beforeEach(() => {
+    botLayout();
+    run(['enable', 'alpha', '--agents', 'antigravity']);
+    assert.ok(second() && !fs.existsSync(skillMd('skills')), 'only Antigravity reads it');
+  });
+
+  it('installs into the shared folder and removes the unedited second copy', () => {
+    assert.equal(run(['enable', 'alpha', '--agents', GROUP]).ok, true);
+    assert.equal(content('skills'), MD('alpha'));
+    assert.ok(!second());
+  });
+
+  it('leaves an edited second copy for the user to decide, then moves it to the trash', () => {
+    edit('.agent/skills');
+    const res = run(['enable', 'alpha', '--agents', GROUP]);
+    assert.deepEqual(res.errors.map((e) => e.code), ['MIRROR_MODIFIED']);
+    assert.deepEqual(res.results[0].agents, ['claude', 'antigravity', 'codex']);
+    assert.equal(content('.agent/skills'), MD('alpha', 'edited'));
+    assert.equal(content('skills'), MD('alpha'));
+
+    assert.equal(run(['enable', 'alpha', '--agents', GROUP, '--modified', 'trash']).ok, true);
+    assert.ok(!second());
+    assert.equal(trash().length, 1);
+    assert.equal(content('skills'), MD('alpha'));
+  });
+});

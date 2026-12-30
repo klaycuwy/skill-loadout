@@ -29,6 +29,8 @@ import {
 import {
   collectTagCounts,
   computeNextAgents,
+  modifiedChoiceTexts,
+  sharedAgentGroup,
   formatAgentTooltip,
   formatAllAgentsTooltip,
   formatDoctorIssue,
@@ -5480,4 +5482,262 @@ test("a source that cannot be imported does not raise the banner for a Bot's own
   await panel.controller.updateLocal('ignore-local')
   assert.deepEqual(panel.sent, [])
   panel.controller.dispose()
+})
+
+// ---- 1.3.5: agents reading one shared folder are switched together ----
+
+const THREE: AgentId[] = ['claude', 'antigravity', 'codex']
+
+/** What `list` reports for these agents. `bot`: `.agents/skills` is the folder `.claude/skills` is. */
+function diskLinks(agents: readonly AgentId[], bot: boolean, editedCopy = false): Record<string, LinkInfo> {
+  const links = makeProjectLinks('/srv/w', 'alpha', agents)
+  if (bot) {
+    const shared = agents.includes('claude') || agents.includes('codex')
+    links['.claude/skills']!.status = shared ? 'linked' : 'missing'
+    links['.agents/skills'] = { ...links['.claude/skills']!, mode: 'mirror', path: '/srv/w/.agents/skills/alpha', aliasOf: '.claude/skills' }
+    links['.agent/skills']!.status = !shared && agents.includes('antigravity') ? 'linked' : 'missing'
+  }
+  if (editedCopy) Object.assign(links['.agent/skills']!, EDITED_COPY)
+  return links
+}
+
+/** A panel on one skill over a fake CLI that keeps the record. `answer` overrides one setAgents. */
+async function switchPanel(
+  recorded: AgentId[],
+  options: { bot?: boolean; installed?: AgentId[]; answer?: (agents: AgentId[]) => unknown; editedCopy?: boolean } = {}
+) {
+  const bot = options.bot ?? true
+  let record = recorded
+  const sent: AgentId[][] = []
+  const list = () => makeListResultFixture('/srv/w', LIB, [
+    makeSkillFixture('/srv/w', LIB, 'alpha', { agents: record, links: diskLinks(record, bot, options.editedCopy) })
+  ], { installedAgents: options.installed ?? ['claude', 'antigravity', 'codebuddy', 'codex'] })
+  const controller = new PanelController(createMockBridge({
+    requests: {
+      'skills.target': () => ({ ok: true, target: remoteTarget }),
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: list() }),
+      'skills.setAgents': (input) => {
+        const { agents } = input as { agents: AgentId[] }
+        sent.push(agents)
+        const special = options.answer?.(agents)
+        if (special !== undefined) return special
+        record = agents
+        const links = diskLinks(agents, bot, options.editedCopy)
+        return {
+          ok: true,
+          target: remoteTarget,
+          result: { ok: true, results: [{ name: 'alpha', ok: true, enabled: agents.length > 0, agents, links }], record: list().record, errors: [] }
+        }
+      }
+    }
+  }))
+  controller.start()
+  for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  const html = () => renderPanelHtml(controller.getState(), TEST_ASSETS)
+  const button = (agent: AgentId) => html().match(new RegExp(`<button[^>]*data-action="toggle-agent"[^>]*data-agent="${agent}"[^>]*>`))?.[0] ?? ''
+  const all = () => html().match(/<button[^>]*data-action="toggle-all-agents"[^>]*>/)![0]
+  return {
+    controller,
+    sent,
+    html,
+    button,
+    all,
+    /** The agents shown lit. */
+    lit: () => AGENT_IDS.filter((id) => button(id).includes('aria-pressed="true"')),
+    shown: () => AGENT_IDS.filter((id) => button(id) !== ''),
+    click: (agent: AgentId) => controller.toggleSkillAgent('alpha', agent)
+  }
+}
+
+test('shared folder: groups follow aliasOf, whichever folders are one', () => {
+  const ordinary = makeProjectLinks('/w', 'x', [])
+  for (const id of AGENT_IDS) assert.deepEqual(sharedAgentGroup(id, ordinary), [id])
+
+  const bot = diskLinks([], true)
+  for (const id of THREE) assert.deepEqual(sharedAgentGroup(id, bot), THREE)
+  assert.deepEqual(sharedAgentGroup('codebuddy', bot), ['codebuddy'])
+
+  // .codebuddy/skills is that folder too.
+  const four = { ...bot, '.codebuddy/skills': { ...bot['.codebuddy/skills']!, aliasOf: '.claude/skills' } }
+  for (const id of AGENT_IDS) assert.deepEqual(sharedAgentGroup(id, four), [...AGENT_IDS])
+
+  // Only some folders are one (Windows, or a hand-made link): just their readers.
+  const two = { ...ordinary, '.codebuddy/skills': { ...ordinary['.codebuddy/skills']!, aliasOf: '.claude/skills' } }
+  assert.deepEqual(sharedAgentGroup('claude', two), ['claude', 'codebuddy'])
+  assert.deepEqual(sharedAgentGroup('codex', two), ['codex'])
+  assert.deepEqual(sharedAgentGroup('antigravity', two), ['antigravity'])
+})
+
+test('shared folder: any of the three switches all of them, CodeBuddy stays on its own', async () => {
+  for (const clicked of THREE) {
+    const panel = await switchPanel([])
+    await panel.click(clicked)
+    assert.deepEqual(panel.sent, [THREE], `on by ${clicked}`)
+    assert.deepEqual(panel.lit(), THREE)
+    await panel.click(clicked)
+    assert.deepEqual(panel.sent[1], [], `off by ${clicked}`)
+    assert.deepEqual(panel.lit(), [])
+    panel.controller.dispose()
+  }
+  const panel = await switchPanel(['codebuddy'])
+  await panel.click('claude')
+  assert.deepEqual(panel.lit(), [...AGENT_IDS])
+  await panel.click('codex')
+  assert.deepEqual(panel.sent[1], ['codebuddy'])
+  await panel.click('claude')
+  await panel.click('codebuddy')
+  assert.deepEqual(panel.sent[3], THREE)
+  assert.deepEqual(panel.lit(), THREE)
+  panel.controller.dispose()
+})
+
+test('shared folder: an old claude-only or codex-only record shows all three, without rewriting it', async () => {
+  for (const recorded of [['claude'], ['antigravity', 'codex']] as AgentId[][]) {
+    const panel = await switchPanel(recorded)
+    assert.deepEqual(panel.lit(), THREE, recorded.join())
+    assert.deepEqual(panel.sent, [])
+    await panel.click('antigravity')
+    assert.deepEqual(panel.sent, [[]])
+    panel.controller.dispose()
+  }
+})
+
+test('shared folder: an Antigravity-only record lights only Antigravity and half-lights "all"', async () => {
+  const panel = await switchPanel(['antigravity'])
+  assert.deepEqual(panel.lit(), ['antigravity'])
+  assert.ok(panel.all().includes('aria-pressed="mixed"'))
+  await panel.click('antigravity')
+  assert.deepEqual(panel.sent, [[]])
+  panel.controller.dispose()
+
+  for (const clicked of ['claude', 'codex'] as AgentId[]) {
+    const other = await switchPanel(['antigravity'])
+    await other.click(clicked)
+    assert.deepEqual(other.sent, [THREE])
+    assert.deepEqual(other.lit(), THREE)
+    other.controller.dispose()
+  }
+})
+
+test('shared folder: an undetected agent gets no button, and switching off takes hidden ones along', async () => {
+  const noCodex = await switchPanel([], { installed: ['claude', 'antigravity'] })
+  await noCodex.click('claude')
+  assert.deepEqual(noCodex.sent, [['claude', 'antigravity']])
+  assert.deepEqual(noCodex.shown(), ['claude', 'antigravity'])
+  assert.ok(noCodex.all().includes('aria-pressed="true"'))
+  noCodex.controller.dispose()
+
+  const claudeOnly = await switchPanel(['claude'], { installed: ['claude'] })
+  assert.deepEqual(claudeOnly.shown(), ['claude'])
+  assert.ok(claudeOnly.button('claude').includes('title="Claude：已安装，点击移除"'))
+  claudeOnly.controller.dispose()
+
+  // Recorded but undetected: the button stays so it can be switched off, and all of them go.
+  const hidden = await switchPanel(['antigravity', 'codex'], { installed: ['claude'] })
+  assert.deepEqual(hidden.shown(), ['claude', 'codex'])
+  await hidden.click('claude')
+  assert.deepEqual(hidden.sent, [[]])
+  assert.deepEqual(hidden.shown(), ['claude'])
+  hidden.controller.dispose()
+})
+
+test('shared folder: the "all" button follows the groups', async () => {
+  const panel = await switchPanel([])
+  assert.ok(panel.all().includes('aria-pressed="false"'))
+  await panel.click('claude')
+  assert.ok(panel.all().includes('aria-pressed="mixed"'))
+  await panel.controller.toggleAllSkillAgents('alpha')
+  assert.ok(panel.all().includes('aria-pressed="true"'))
+  await panel.controller.toggleAllSkillAgents('alpha')
+  assert.deepEqual(panel.sent.at(-1), [])
+  panel.controller.dispose()
+})
+
+test('shared folder: the three wait together, and a failure puts them back', async () => {
+  let fail = (_value: unknown) => {}
+  const panel = await switchPanel(['antigravity'], { answer: () => new Promise((resolve) => { fail = resolve }) })
+  const running = panel.click('claude')
+  await flushMicrotasks()
+  for (const id of THREE) assert.ok(panel.button(id).includes('agent-btn--pending'), id)
+  assert.ok(!panel.button('codebuddy').includes('agent-btn--pending'))
+  assert.deepEqual(panel.lit(), THREE)
+  fail({ ok: false, target: remoteTarget, error: { code: 'IO_ERROR', message: 'EACCES' } })
+  await running
+  assert.deepEqual(panel.lit(), ['antigravity'])
+  assert.ok(!panel.html().includes('agent-btn--pending'))
+  panel.controller.dispose()
+})
+
+test('shared folder: tooltips say the three go together, and the two-agent hint is not shown', async () => {
+  const panel = await switchPanel([])
+  assert.match(panel.button('claude'), /title="Claude：点击和 Antigravity、Codex 一起安装" aria-label="Claude：点击和 Antigravity、Codex 一起安装"/)
+  assert.ok(panel.button('codebuddy').includes('title="CodeBuddy：点击安装"'))
+  await panel.click('codex')
+  assert.ok(panel.button('codex').includes('title="Codex：已安装，点击和 Claude、Antigravity 一起移除"'))
+  assert.ok(!panel.html().includes('coupled-hint'))
+  await inEnglish(() => {
+    assert.ok(panel.button('claude').includes('aria-label="Claude: on, click to remove with Antigravity, Codex"'))
+  })
+  panel.controller.dispose()
+
+  // Only Antigravity on: each tooltip names the ones that would change with it.
+  const lone = await switchPanel(['antigravity'])
+  assert.ok(lone.button('antigravity').includes('title="Antigravity：已安装，点击移除"'))
+  assert.ok(lone.button('claude').includes('title="Claude：点击和 Codex 一起安装"'))
+  await inEnglish(() => {
+    assert.ok(lone.button('claude').includes('title="Claude: click to install with Codex"'))
+  })
+  lone.controller.dispose()
+})
+
+test('shared folder: an ordinary project behaves as before', async () => {
+  const panel = await switchPanel([], { bot: false })
+  await panel.click('claude')
+  assert.deepEqual(panel.lit(), ['claude'])
+  await panel.click('antigravity')
+  assert.deepEqual(panel.sent[1], ['claude', 'antigravity'])
+  assert.ok(!panel.html().includes('coupled-hint'))
+  await panel.click('antigravity')
+  await panel.click('codex')
+  assert.deepEqual(panel.sent[3], THREE)
+  assert.ok(panel.html().includes('Codex 和 Antigravity 共用一个目录'))
+  assert.ok(panel.button('codex').includes('title="Codex：已安装，点击移除"'))
+  await panel.click('codex')
+  assert.deepEqual(panel.sent[4], ['claude', 'antigravity'])
+  await panel.click('codex')
+  await panel.click('antigravity')
+  assert.deepEqual(panel.sent[6], ['claude'])
+  panel.controller.dispose()
+})
+
+test('shared folder: an edited second copy is asked about on the card, as keeping the skill on', async () => {
+  const refuse = (agents: AgentId[]) => {
+    const links = diskLinks(agents, true, true)
+    const error = { code: 'MIRROR_MODIFIED', message: 'edited', name: 'alpha' }
+    return { ok: false, target: remoteTarget, error, result: { ok: false, results: [{ name: 'alpha', ok: false, enabled: true, agents, links }], record: { enabled: {} }, errors: [error] } }
+  }
+  const panel = await switchPanel(['antigravity'], { editedCopy: true, answer: refuse })
+  await panel.click('claude')
+  assert.ok(panel.html().includes('移到回收站，换回库里的版本'))
+  assert.ok(!panel.html().includes('移到回收站并停用'))
+  await panel.controller.settleModified('trash')
+  assert.deepEqual(panel.sent, [THREE, THREE])
+  panel.controller.dispose()
+
+  // Switching the group off with that copy still asks to turn off.
+  const off = await switchPanel(['antigravity'], { editedCopy: true, answer: () => refuse(['antigravity']) })
+  await off.click('antigravity')
+  assert.ok(off.html().includes('移到回收站并停用'))
+  off.controller.dispose()
+})
+
+test('edited copies: the recycle bin note says what restoring does', async () => {
+  for (const kind of ['turn-off', 'relink'] as const) {
+    assert.ok(modifiedChoiceTexts(kind).explain.startsWith('从回收站还原改过的副本，会用它替换库里的版本。保留的话'))
+  }
+  assert.ok(modifiedChoiceTexts('delete').explain.startsWith('从回收站还原改过的副本，它会作为这个 skill 放回库里。保留的话'))
+  await inEnglish(() => {
+    assert.ok(modifiedChoiceTexts('turn-off').explain.startsWith('Restoring an edited copy from the recycle bin replaces the library version with it. If you keep it'))
+    assert.ok(modifiedChoiceTexts('delete').explain.startsWith('Restoring an edited copy from the recycle bin puts it back into the library as this skill. If you keep it'))
+  })
 })

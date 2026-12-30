@@ -258,7 +258,14 @@ export function formatRestoredToast(name: string): string {
   return L(`${q(name)}已恢复全局，在“全局”分组里`, `${q(name)} is global again. It is in the Global group.`)
 }
 
-export function formatAgentTooltip(label: string, on: boolean): string {
+/** `together` names the other agents this click switches as well (one shared folder). */
+export function formatAgentTooltip(label: string, on: boolean, together: readonly string[] = []): string {
+  if (together.length) {
+    const others = joinNames(together)
+    return on
+      ? L(`${label}：已安装，点击和 ${others} 一起移除`, `${label}: on, click to remove with ${others}`)
+      : L(`${label}：点击和 ${others} 一起安装`, `${label}: click to install with ${others}`)
+  }
   return on ? L(`${label}：已安装，点击移除`, `${label}: on, click to remove`) : L(`${label}：点击安装`, `${label}: click to install`)
 }
 
@@ -341,19 +348,67 @@ export function expectedDirsForAgents(agents: readonly AgentId[]): Set<string> {
   return dirs
 }
 
+/** The folder `dir` really is (`aliasOf`, e.g. in an Orca Bot), and whether others are that folder too. */
+function sharedFolders(links: Record<string, LinkInfo>) {
+  const folder = (dir: string): string => links[dir]?.aliasOf ?? dir
+  const shared = new Set(Object.values(links).flatMap((info) => info.aliasOf ?? []))
+  return { folder, shared }
+}
+
+/** The agents reading any of these folders, as far as the folder is a shared one. */
+function sharedReaders(dirs: Iterable<string>, links: Record<string, LinkInfo>): AgentId[] {
+  const { folder, shared } = sharedFolders(links)
+  const wanted = new Set([...dirs].map(folder).filter((f) => shared.has(f)))
+  return DEFAULT_AGENTS.filter((agent) => agent.dirs.some((dir) => wanted.has(folder(dir)))).map((agent) => agent.id)
+}
+
+/** The agents switched together with `agent`; just itself where it shares no folder. */
+export function sharedAgentGroup(agent: AgentId, links: Record<string, LinkInfo>): AgentId[] {
+  const group = sharedReaders(DEFAULT_AGENTS.find((a) => a.id === agent)!.dirs, links)
+  return group.length ? group : [agent]
+}
+
+/**
+ * The agents that see the skill: the recorded ones, and whoever reads a shared folder one of them
+ * has it in. An Antigravity-only skill sits in `.agent/skills`, which nobody else reads.
+ */
+export function agentsSeeing(recorded: readonly AgentId[], links: Record<string, LinkInfo>): AgentId[] {
+  const seeing = new Set([...recorded, ...sharedReaders(expectedDirsForAgents(recorded), links)])
+  return AGENT_IDS.filter((id) => seeing.has(id))
+}
+
+/**
+ * The only edited copy is a second one in `.agent/skills`, while `agents` give Antigravity the skill
+ * through a shared folder: moving it away turns nothing off.
+ */
+export function isEditedSecondCopy(agents: readonly AgentId[], links: Record<string, LinkInfo>): boolean {
+  const { folder } = sharedFolders(links)
+  const edited = Object.keys(links).filter((dir) => links[dir]!.userModified && !links[dir]!.aliasOf)
+  return agents.includes('antigravity') && edited.join() === '.agent/skills' &&
+    sharedAgentGroup('antigravity', links).length > 1 &&
+    [...expectedDirsForAgents(agents)].some((dir) => folder(dir) === folder('.agents/skills'))
+}
+
 /**
  * Computes the next canonical agent set when toggling `toggled`.
- * Rule: turning Codex ON also turns Antigravity ON; turning Antigravity OFF while Codex is ON
- * also turns Codex OFF (both read `.agents/skills`).
+ * Agents in `together` (one shared folder) go on or off as one. Otherwise: turning Codex ON also
+ * turns Antigravity ON; turning Antigravity OFF while Codex is ON also turns Codex OFF (both read
+ * `.agents/skills`).
  */
 export function computeNextAgents(
   current: readonly AgentId[],
   toggled: AgentId,
-  antigravitySelectable = true
+  antigravitySelectable = true,
+  together: readonly AgentId[] = []
 ): { next: AgentId[]; coupled: boolean } {
   const set = new Set<AgentId>(current)
   let coupled = false
-  if (set.has(toggled)) {
+  if (together.length > 1) {
+    const off = set.has(toggled)
+    for (const id of together) off ? set.delete(id) : set.add(id)
+    // The CLI would turn Antigravity back on for Codex.
+    if (off && together.includes('antigravity')) set.delete('codex')
+  } else if (set.has(toggled)) {
     set.delete(toggled)
     if (toggled === 'antigravity' && set.has('codex')) {
       set.delete('codex')
@@ -1159,10 +1214,14 @@ export function modifiedChoiceTexts(kind: 'turn-off' | 'relink' | 'delete', glob
   return {
     trash,
     keep,
-    explain: L(
-      '回收站里的副本以后可以还原。保留的话，文件夹原样留下，智能体仍会读到它，但插件不再管理。',
-      'Copies in the recycle bin can be restored later. If you keep it, the folder stays and agents still read it, but Skill Loadout no longer manages it.'
-    )
+    // After a delete the library has no version left to replace.
+    explain: (kind === 'delete'
+      ? L('从回收站还原改过的副本，它会作为这个 skill 放回库里。', 'Restoring an edited copy from the recycle bin puts it back into the library as this skill. ')
+      : L('从回收站还原改过的副本，会用它替换库里的版本。', 'Restoring an edited copy from the recycle bin replaces the library version with it. ')) +
+      L(
+        '保留的话，文件夹原样留下，智能体仍会读到它，但插件不再管理。',
+        'If you keep it, the folder stays and agents still read it, but Skill Loadout no longer manages it.'
+      )
   }
 }
 

@@ -47,7 +47,7 @@ Skill Loadout 只维护**一份共享 skill 库**，在 Orca 侧边栏面板里*
   需要在那里另外打开（全局分类到处生效）。
 - **开关之后，新开的对话一定生效，已打开的通常要重开。**
 - **在 Bot 里，Claude Code、Codex、Antigravity 共用同一个 skill 文件夹**：某个 skill 只要开给其中一个，三个都能看到，
-  在 Bot 里分不开；CodeBuddy 是单独开关的。
+  所以点任意一个，三个一起开关；CodeBuddy 是单独开关的。
 - **Bot 自己写的 skill 不会弹导入提示**：放在 Bot 自己 `skills/` 目录里的 skill，Bot 改多少次都不弹横幅。仍可从
   **＋ → 导入本地 skill** 手动导入；导入后由插件管理，Bot 再改它会变成“改过的副本”。
 

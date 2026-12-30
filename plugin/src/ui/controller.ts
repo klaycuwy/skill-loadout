@@ -35,6 +35,7 @@ import {
   COPY_RESTORED_NOTICE,
   GLOBAL_RESTORED_NOTICE,
   computeNextAgents,
+  sharedAgentGroup,
   formatInstallDone,
   formatSearchCandidateProblem,
   formatSearchSkillNotFound,
@@ -1220,7 +1221,10 @@ export class PanelController {
     if (!skill || skill.global) return
     const choices = selectableAgents(this.state)
     const current = activeCardAgents(skill, choices)
-    const { next, coupled } = computeNextAgents(current, agent, choices.includes('antigravity'))
+    const group = sharedAgentGroup(agent, skill.links)
+    // Switching on adds only agents the card offers; switching off takes hidden ones along.
+    const together = current.includes(agent) ? group : group.filter((id) => id === agent || choices.includes(id))
+    const { next, coupled } = computeNextAgents(current, agent, choices.includes('antigravity'), together)
     await this.setSkillAgents(skillName, next, coupled, agent)
   }
 

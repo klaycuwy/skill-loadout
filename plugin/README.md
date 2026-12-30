@@ -10,7 +10,7 @@ The panel follows Orca's language: Chinese when Orca is set to Chinese, English 
 
 - 点「查看」选择要导入的本地 skill，导入后保留原智能体和作用范围，原件进回收站
 - 从 ＋ 进入「导入本地 skill」可取消忽略，地球旁的断链按钮可撤销该 skill 导入的全局链接
-- 每个 Bot、每个项目（worktree）各有一套开关，也可以只给指定的智能体启用。在 Bot 里 Claude Code、Codex、Antigravity 共用同一个 skill 文件夹，三者分不开
+- 每个 Bot、每个项目（worktree）各有一套开关，也可以只给指定的智能体启用。在 Bot 里 Claude Code、Codex、Antigravity 共用同一个 skill 文件夹，点任意一个，三个一起开关
 - 查找框按名称、显示名、说明过滤库里的 skill
 - 按分类管理 skill，整类设为"全局"后对所有项目生效；其中某一个可以单独关掉（卡片上的电源按钮），分类里其他的不变，随时能恢复全局
 - 面板右上角 ＋ 搜索 skills.sh 目录或从公开 GitHub 仓库检测并安装 skill（输入搜索词时会将关键词发送到 `skills.sh`）

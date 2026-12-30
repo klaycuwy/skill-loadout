@@ -52,7 +52,7 @@ Skill Loadout works in both: the chats you have with an Orca Bot and the ones yo
   is a workspace of its own, so switch skills on there too (global categories apply everywhere).
 - **New conversations always pick up a switch; open ones usually need to be reopened.**
 - **Inside a Bot, Claude Code, Codex and Antigravity share one skill folder.** A skill that is on for one of them
-  is visible to all three, so they cannot be set apart there. CodeBuddy has its own switch.
+  is visible to all three, so clicking any one of them switches all three together. CodeBuddy has its own switch.
 - **Skills a Bot writes itself do not prompt you to import them.** A skill stored in the Bot's own `skills/` folder
   raises no banner, however often the Bot changes it. You can still import it from **＋ → Import local skills**;
   Skill Loadout then manages it, and a later edit by the Bot makes it an edited copy.

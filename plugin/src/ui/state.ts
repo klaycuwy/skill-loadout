@@ -21,6 +21,7 @@ import {
   type UpdateCommit
 } from '../protocol'
 import {
+  agentsSeeing,
   collectTagCounts,
   DEFAULT_AGENTS,
   formatToggleConflict,
@@ -802,7 +803,9 @@ export function selectableAgents(state: PanelState): AgentId[] {
 // The CLI reports Antigravity for every Codex link. When Antigravity is
 // hidden, that shared link must neither expose a button nor survive Codex off.
 export function activeCardAgents(skill: SkillItem, choices: readonly AgentId[]): AgentId[] {
-  const active = getSkillActiveAgents(skill)
+  const recorded = getSkillActiveAgents(skill)
+  // A shared folder gives no button to an agent the card does not offer.
+  const active = agentsSeeing(recorded, skill.links).filter((id) => recorded.includes(id) || choices.includes(id))
   return active.includes('codex') && !choices.includes('antigravity')
     ? active.filter((id) => id !== 'antigravity')
     : active
