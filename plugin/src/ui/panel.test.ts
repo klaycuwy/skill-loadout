@@ -4995,8 +4995,18 @@ test('global off: restoring sends on and keeps the skill listed, with a notice',
   // In 全部 it moves to the 全局 section (folded by default) instead of vanishing.
   assert.deepEqual(getSkillSections(panel.controller.getState()).global.map((s) => s.name), ['beta'])
   panel.controller.selectCategory(CATEGORY)
-  assert.ok(panel.card('beta').includes('已恢复全局'))
+  assert.ok(panel.card('beta').includes('class="skill-notice skill-notice--neutral">已恢复全局'))
   assert.ok(panel.card('beta').includes('data-action="global-off"'))
+  panel.controller.dispose()
+})
+
+test('global restore: with a folder still in the way the notice keeps the warning colour', async () => {
+  const globalLinks = { '~/.agents/skills': { path: '/home/u/.agents/skills/beta', mode: 'mirror' as const, status: 'conflict' as const } as LinkInfo }
+  const skills = [makeSkillFixture('/srv/w', LIB, 'beta', { tags: [CATEGORY], global: true, globalTargets: GLOBAL_COVERAGE, globalLinks })]
+  const panel = await offPanel({ list: { skills } })
+  panel.controller.selectCategory(CATEGORY)
+  await panel.controller.setSkillGlobal('beta', true)
+  assert.ok(panel.card('beta').includes('class="skill-notice">已恢复全局'))
   panel.controller.dispose()
 })
 
@@ -5309,13 +5319,13 @@ test('restore: one click sends enable with restore, shows the disk again and say
   assert.equal(state.pendingAction, null)
   assert.equal(state.pendingModified, null)
   assert.ok(!panel.card('alpha').includes(restoreButton))
-  assert.ok(panel.card('alpha').includes('已恢复成库里的版本。改过的那份在回收站，可以还原。'))
+  assert.ok(panel.card('alpha').includes('class="skill-notice skill-notice--neutral">已恢复成库里的版本。改过的那份在回收站；从回收站还原会用它替换库里的版本。'))
   assert.deepEqual(state.list?.skills[0]!.agents, ['claude', 'antigravity', 'codex'])
   panel.controller.dispose()
   await inEnglish(async () => {
     const english = await restorePanel()
     await english.controller.restoreLibraryCopy('alpha', 'agents')
-    assert.ok(english.card('alpha').includes('Library version restored. Your edited copy is in the recycle bin and can be restored.'))
+    assert.ok(english.card('alpha').includes('Library version restored. Your edited copy is in the recycle bin; restoring it from there replaces the library version with it.'))
     english.controller.dispose()
   })
 })
@@ -5329,7 +5339,8 @@ test('restore: a failure never says restored, and the card shows what is on disk
     assert.ok(panel.html().includes('cannot write'))
     assert.ok(!panel.html().includes('已恢复成库里的版本。'))
     assert.ok(card.includes(restoreButton), 'the list still reports the edited copy')
-    assert.equal(card.includes('改过的那份已移到回收站'), settled.length > 0)
+    assert.equal(card.includes('class="skill-notice">改过的那份已移到回收站；从回收站还原会用它替换库里的版本。'), settled.length > 0)
+    assert.ok(!card.includes('skill-notice--neutral'))
     assert.equal(panel.controller.getState().pendingAction, null)
     panel.controller.dispose()
   }
@@ -5460,4 +5471,13 @@ test("the banner is decided by the sources that are not the Bot's own", async ()
   const older = await botPanel([discovered('note', [{ ...ownSource, botOwn: undefined }])])
   assert.ok(older.html().includes('class="local-banner'))
   older.controller.dispose()
+})
+
+test("a source that cannot be imported does not raise the banner for a Bot's own skill", async () => {
+  // Turned off globally, with a global original left, and the Bot has its own copy of the same name.
+  const panel = await botPanel([discovered('pdf', [ownSource, offSource])])
+  assert.ok(!panel.html().includes('class="local-banner'))
+  await panel.controller.updateLocal('ignore-local')
+  assert.deepEqual(panel.sent, [])
+  panel.controller.dispose()
 })

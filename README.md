@@ -160,6 +160,9 @@ stops managing it, and agents still read it).
 To simply undo your edit while the skill stays on, click **Restore library version** on the card: the edited copy goes
 to the recycle bin, the library version takes its place, and the agent switches do not change.
 
+Restoring an edited copy from the recycle bin does **not put it back where it was**: it replaces the library version
+with it, so every Bot and project that uses the skill changes.
+
 Mirrors made by v1.2.1 and older are hard links, which are the same file as the library's. They are replaced with
 independent copies on the next refresh.
 
@@ -176,6 +179,7 @@ Skill Loadout 1.3 is in daily use, but it is still an early release. Please read
 - When a repository's root folder is itself a skill, it is listed next to the skills below it. Installing the root skill copies its whole folder (including the files of the skills below, without `.git`); to use one of those on its own, tick it as well.
 - A repository scan lists at most 200 skills. For a very large repository, paste the link of the skill's own folder.
 - **A copy you edited stops following the library** until you decide what to do with it. The panel shows which one it is.
+- **Two kinds of Bot folder are not recognised**, so skills the Bot writes itself still prompt for import: a Windows Bot whose agent is Antigravity (`.agents/skills` holds copies instead of a link), and a Bot whose `.claude/skills` was already a real folder, where Orca links each skill separately.
 - On Windows a file that is open in another program cannot be moved. Turning that skill off then stops with a message that names the file; close the program and try again.
 - **No update-from-source yet.** Skills installed from GitHub are not re-checked for newer versions; install again to update. (Edits you make to the library itself do reach every workspace.)
 - The panel does not watch the disk. It refreshes when opened, when the workspace changes, after each action and on ⟳.

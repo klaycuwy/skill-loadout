@@ -2051,6 +2051,7 @@ button:focus-visible, input:focus-visible {
   color: var(--ss-warning);
   line-height: 1.4;
 }
+.skill-notice--neutral { color: var(--orca-muted-foreground); }
 
 .coupled-hint {
   font-size: 11.5px;

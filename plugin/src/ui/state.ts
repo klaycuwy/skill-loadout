@@ -8,6 +8,7 @@ import {
   type InstallScanResult,
   type LinkInfo,
   type LocalSkill,
+  type LocalSource,
   type ListResult,
   type PluginInfo,
   type RemoveResult,
@@ -410,9 +411,14 @@ export function isFiltering(state: PanelState): boolean {
   return state.filterText.trim() !== ''
 }
 
-/** Skills the import banner asks about and "ignore all" covers: a Bot's own are neither. */
+/** A source worth asking about: it can be imported, is not ignored and is not the Bot's own. */
+export function isPromptedSource(source: LocalSource): boolean {
+  return !source.blocked && !source.ignored && !source.botOwn
+}
+
+/** Skills the import banner asks about and "ignore all" covers. */
 export function isPromptedLocalSkill(skill: LocalSkill): boolean {
-  return !skill.ignored && !skill.blocked && skill.sources.some((s) => !s.botOwn && !s.ignored)
+  return !skill.ignored && !skill.blocked && skill.sources.some(isPromptedSource)
 }
 
 /** Whether any of these folders holds a copy the user edited. */

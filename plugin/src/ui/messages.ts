@@ -248,8 +248,9 @@ export const GLOBAL_RESTORED_NOTICE = (): string => L('已恢复全局', 'Global
 export const RESTORE_COPY_LABEL = (): string => L('恢复成库里的版本', 'Restore library version')
 /** `complete` is false when some copy could not be restored: then only the recycle bin part is said. */
 export const COPY_RESTORED_NOTICE = (complete: boolean): string => complete
-  ? L('已恢复成库里的版本。改过的那份在回收站，可以还原。', 'Library version restored. Your edited copy is in the recycle bin and can be restored.')
-  : L('改过的那份已移到回收站，可以还原。', 'Your edited copy was moved to the recycle bin and can be restored.')
+  // Restoring from the recycle bin goes into the library, not back to where the copy was.
+  ? L('已恢复成库里的版本。改过的那份在回收站；从回收站还原会用它替换库里的版本。', 'Library version restored. Your edited copy is in the recycle bin; restoring it from there replaces the library version with it.')
+  : L('改过的那份已移到回收站；从回收站还原会用它替换库里的版本。', 'Your edited copy was moved to the recycle bin; restoring it from there replaces the library version with it.')
 export const BOT_OWN_SKILL_HINT = (only: boolean): string =>
   (only ? L('这个 Bot 自己的 skill。', 'This Bot\'s own skill. ') : L('其中一份是这个 Bot 自己的 skill。', 'One copy is this Bot\'s own skill. ')) +
   L('导入后由插件管理，Bot 再改它会变成“改过的副本”。', 'Once imported, Skill Loadout manages it: if the Bot edits it again, it becomes an edited copy.')

@@ -59,6 +59,7 @@ import {
   GLOBAL_RESTORE_LABEL,
   BOT_OWN_SKILL_HINT,
   RESTORE_COPY_LABEL,
+  COPY_RESTORED_NOTICE,
   GLOBAL_RESTORED_NOTICE,
   formatRestoredToast,
   formatGlobalToggleTooltip,
@@ -104,6 +105,7 @@ import {
   summarizeCategoryGlobalWorkspace,
   hasModifiedCopy,
   isPromptedLocalSkill,
+  isPromptedSource,
   isFiltering,
   matchesFilter,
   getTrashBadgeCount,
@@ -283,7 +285,7 @@ function renderLocalSkills(state: PanelState, assets: AgentAssets): string {
   const close = (action: string) => `<button class="icon-btn" data-action="${action}" aria-label="${L('关闭', 'Close')}"${busy}>${iconClose(13)}</button>`
   if (!state.localOpen) {
     if (!n || state.localDismissed || state.install || state.trash) return ''
-    const agents = new Set(available.flatMap((r) => r.sources.filter((s) => !s.ignored && !s.blocked && !s.botOwn).flatMap((s) => s.agents)))
+    const agents = new Set(available.flatMap((r) => r.sources.filter(isPromptedSource).flatMap((s) => s.agents)))
     return `<aside class="local-banner install-row">
       <div><strong>${L(`发现 ${n} 个不在库里的 skill`, n === 1 ? 'Found 1 skill that is not in the library' : `Found ${n} skills that are not in the library`)}</strong>
       <small>${escapeHtml([...agents].join(' · '))}</small></div>
@@ -988,7 +990,9 @@ function renderSkillCard(
     </section>`
   }
 
-  const noticeHtml = notice ? `<div class="skill-notice">${escapeHtml(notice)}</div>` : ''
+  // Success is not a warning. "Global again" stays one while something in the global folders is in the way.
+  const succeeded = notice === COPY_RESTORED_NOTICE(true) || (notice === GLOBAL_RESTORED_NOTICE() && !globalWarning)
+  const noticeHtml = notice ? `<div class="skill-notice${succeeded ? ' skill-notice--neutral' : ''}">${escapeHtml(notice)}</div>` : ''
   const coupledHtml = showCoupledHint
     ? `<div class="coupled-hint">${COUPLED_CODEX_ANTIGRAVITY_HINT()}</div>`
     : ''
