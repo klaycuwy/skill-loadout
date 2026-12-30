@@ -224,9 +224,10 @@ Lists every valid skill in `<lib>/skills/<name>/` (containing `SKILL.md`; direct
 
 #### Local discovery and import
 
-- `list.canDiscover` signals support. `discover --workspace <path> --json` returns `skills[]` grouped by directory name across global and workspace targets. Each row contains `name`, `revision`, `description`, `sources[]` (scope, target, folder, path, agents, description, modified and optional hash/ignored), `differs`, `ignored`, `libraryStatus` (missing/same/different), optional `libraryHash` and `blocked` (category/marker/invalid/orca/global-off). Hidden folders, dangling links, library contents and owned mirrors are skipped. External links sharing a real path form one source with the union of agents and per-folder `placements`. Import replaces those links, retaining an external referent outside the scanned folders. Orca's own skills are blocked by installation manifest name, with a built-in fallback on standalone hosts.
+- `list.canDiscover` signals support. `discover --workspace <path> --json` returns `skills[]` grouped by directory name across global and workspace targets. Each row contains `name`, `revision`, `description`, `sources[]` (scope, target, folder, path, agents, description, modified and optional hash/ignored), `differs`, `ignored`, `libraryStatus` (missing/same/different), optional `libraryHash` and `blocked` (category/marker/invalid/orca/global-off). A source may carry `botOwn: true` (since 1.3.5, see below). Hidden folders, dangling links, library contents and owned mirrors are skipped. External links sharing a real path form one source with the union of agents and per-folder `placements`. Import replaces those links, retaining an external referent outside the scanned folders. Orca's own skills are blocked by installation manifest name, with a built-in fallback on standalone hosts.
 - Pass one JSON argument per selection after `--`, for example `import-local --workspace <path> --json -- '{"name":"pdf","revision":"<from discover>","main":0}'`. Sources are newest first. The optional zero-based `main` selects the library version. The CLI rescans and verifies each selection. It stages the chosen tree, moves originals and any replaced library version to trash, enables the original agents, and rolls back on error. Per-name `results[]` contain `name`, `ok` and successful `trashed` paths. An identical copy covered by a global category is redundant. A different copy is blocked until the library version changes. For a skill that is turned off globally (`globalOff`, since 1.3.4), a source that a global folder reaches, directly or through a link, carries `blocked: "global-off"`: it is never moved, `main` cannot name it, and a row with no other source is `blocked: "global-off"`. Its other sources import as usual.
-- `ignore-local` uses the same selection with optional `"undo":true`. Host metadata `ignoredLocal` maps source paths to SHA-256 content hashes. Ignored copies stay in place.
+- **A Bot's own skills** (since 1.3.5): the workspace is an Orca Bot when its `bot.json` has a string `id` and `agent` (Orca writes that file), `<bot>/skills` is a real folder, and both `.claude/skills` and `.agents/skills` link to it. All of this is required, so a project that only links the two folders together is not one. A source stored directly in `<bot>/skills` and reached by no global folder carries `botOwn: true`. The panel raises no import banner for such sources and leaves them out of "ignore all"; they are still listed under **＋ → Import local skills**, marked, unticked, and can be imported. A row with other sources too is prompted about according to those. A symlink in `<bot>/skills` that leads elsewhere is not the Bot's own. An older CLI sends no mark, and every source prompts as before. (A Windows Bot whose agent is Antigravity gets copies in `.agents/skills` instead of a link, so it is not recognised.)
+- `ignore-local` uses the same selection with optional `"undo":true`. Host metadata `ignoredLocal` maps source paths to SHA-256 content hashes. Ignored copies stay in place. When a row has other sources, `botOwn` ones are not ignored with them (since 1.3.5).
 - `meta.json` stores exact imported target IDs in `skills[name].globalTargets`. The list returns effective `globalTargets[]` with `id`, `agents` and `explicit`. The `global` boolean still denotes category coverage. `clear-global --json -- '{"name":"pdf","target":"all"}'` removes explicit coverage only (or pass one target ID). Global sync and doctor reconcile the union. Explicit targets alone never disable workspace controls.
 - The panel calls `skills.discover` and `skills.local` (action, choices, workspaceId) on the workspace host.
 
@@ -238,9 +239,15 @@ A mirror whose content was changed by hand (`status: "conflict"`, `userModified:
 
 Valid with `enable`, `disable`, `remove`, `doctor --fix`, `global resolve` and `global skill <name> off`; anything else is a `USAGE_ERROR`. It only affects edited copies; foreign entries stay untouched as always.
 
-#### `enable <name...> [--agents <a,b,...>] [--modified trash|keep]`
+A third value, **`--modified restore`** (since 1.3.5; `list` advertises it with `canRestore: true`), is `trash` with the library version put back in the same place. It is valid only with `enable` without `--agents` and with `global resolve`, and only touches copies that are in use:
+
+- `enable <name...> --modified restore` restores the edited copies in the folders of the agents the record has on. No agent is switched, the record is not rewritten, and an edited copy left in a folder whose agent is off stays where it is. (An edited second copy in `.agent/skills` of a shared-folder workspace, made before 1.3.4, is only moved to the recycle bin.) For a skill that is off, nothing happens.
+- `global resolve <name> --modified restore` restores the edited copies in the folders the skill is global in, and runs no sync.
+- The new copy is built completely before the edited one is moved, so a failure leaves the edited copy in place. `settled` lists what reached the recycle bin, also when `ok` is `false`.
+
+#### `enable <name...> [--agents <a,b,...>] [--modified trash|keep|restore]`
 ```sh
-orca-skill enable <name...> [--agents claude,antigravity,codebuddy,codex] [--modified trash|keep] [--workspace <path>] [--json | --frame <nonce>]
+orca-skill enable <name...> [--agents claude,antigravity,codebuddy,codex] [--modified trash|keep|restore] [--workspace <path>] [--json | --frame <nonce>]
 ```
 Sets the **exact** agent set for each `<name>` (default: all four agents for backwards compatibility). Validates `--agents` (must be a non-empty comma-separated list of valid agent IDs; use `disable` to remove all agents) and normalizes it (adding `antigravity` whenever `codex` is included).
 - If `<name>` belongs to a global category (`meta.globalCategories`), reports per-skill error `SKILL_IS_GLOBAL` (exit code `2`) without modifying links/record for that skill; other skills in the same invocation still proceed.
@@ -264,7 +271,7 @@ Sets the agent set to `[]`: removes **only** symlinks whose target resolves to `
 orca-skill global [--json | --frame <nonce>]
 orca-skill global set <category> on|off [--json | --frame <nonce>]
 orca-skill global sync [--json | --frame <nonce>]
-orca-skill global resolve <name> --modified trash|keep [--json | --frame <nonce>]
+orca-skill global resolve <name> --modified trash|keep|restore [--json | --frame <nonce>]
 orca-skill global skill <name> off|on [--modified trash|keep] [--json | --frame <nonce>]
 ```
 - `global` — inspects global categories and global link status for every global skill across `~/.claude/skills`, `~/.codebuddy/skills`, and `~/.agents/skills`, plus any foreign same-name `conflicts`.
@@ -645,6 +652,7 @@ The panel uses all supported agents when this field is absent or empty or when S
   "staleMirrors": [],
   "canDiscover": true,
   "canGlobalOff": true,
+  "canRestore": true,
   "trashCount": 0,
   "errors": []
 }

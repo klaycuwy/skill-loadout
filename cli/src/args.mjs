@@ -124,7 +124,7 @@ export function parseArgs(argv) {
     if (arg === '--modified' || arg.startsWith('--modified=')) {
       const choice = readValue('--modified');
       if (choice !== null && !MODIFIED_CHOICES.includes(choice)) {
-        opts.parseErrors.push(makeError('USAGE_ERROR', `Invalid --modified value "${choice}": expected trash or keep`));
+        opts.parseErrors.push(makeError('USAGE_ERROR', `Invalid --modified value "${choice}": expected trash, keep or restore`));
       }
       opts.modified = choice;
       continue;

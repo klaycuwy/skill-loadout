@@ -5236,3 +5236,228 @@ test('1.3.4 rework: the empty-library button says what the hint above it says', 
   const html = renderPanelHtml({ ...createInitialState(), list, target: remoteTarget }, TEST_ASSETS)
   assert.match(html, /class="dialog-btn dialog-btn--primary empty-state-btn"[^>]*>(<svg.*?<\/svg>)?搜索 skills\.sh 或从 GitHub 安装<\/button>/)
 })
+
+// ---- 1.3.5: one-click restore of an edited copy; a Bot's own skills do not prompt ----
+
+const EDITED_COPY: Partial<LinkInfo> = { status: 'conflict', userModified: true, detail: 'mirror modified by user' }
+const restoreButton = 'data-action="restore-copy"'
+
+/** alpha: copy in use edited. beta: off, edited copy left. gamma: both. */
+function restoreList(path = '/srv/w', extra: Partial<ListResult> = {}, fixed: string[] = []): ListResult {
+  const card = (name: string, agents: AgentId[], edited: string[]) =>
+    makeSkillFixture(path, LIB, name, {
+      agents,
+      links: makeProjectLinks(path, name, agents, Object.fromEntries(edited.map((dir) => [dir, fixed.includes(name) && dir === '.agents/skills' ? {} : EDITED_COPY])))
+    })
+  return makeListResultFixture(path, LIB, [
+    card('alpha', ['claude', 'antigravity', 'codex'], ['.agents/skills']),
+    card('beta', [], ['.agents/skills']),
+    card('gamma', ['claude', 'antigravity', 'codex'], ['.agents/skills', '.agent/skills'])
+  ], { canRestore: true, ...extra })
+}
+
+async function restorePanel(options: { list?: Partial<ListResult>; answer?: () => unknown } = {}) {
+  const fixed: string[] = []
+  const calls: [string, unknown][] = []
+  let focused = remoteTarget
+  const answer = (method: string, input: unknown) => {
+    calls.push([method, input])
+    const special = options.answer?.()
+    if (special !== undefined) return special
+    const name = (input as { name?: string; names?: string[] }).names?.[0] ?? (input as { name: string }).name
+    fixed.push(name)
+    return { ok: true, target: focused, result: { ok: true, settled: [{ action: 'trashed', path: '/x' }], results: [{ name }], errors: [] } }
+  }
+  const controller = new PanelController(createMockBridge({
+    requests: {
+      'skills.target': () => ({ ok: true, target: focused }),
+      'skills.list': () => ({ ok: true, target: focused, result: restoreList(focused.path, options.list, fixed) }),
+      'skills.enable': (input) => answer('skills.enable', input),
+      'skills.resolveGlobal': (input) => answer('skills.resolveGlobal', input)
+    }
+  }))
+  controller.start()
+  for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  const html = () => renderPanelHtml(controller.getState(), TEST_ASSETS)
+  const card = (name: string) => html().split('<div class="skill-group">').find((part) => part.includes(`class="skill-card`) && part.includes(`data-skill="${name}"`)) ?? ''
+  return { controller, calls, card, html, focus: (target: TargetInfo) => { focused = target } }
+}
+
+test('restore: a copy in use gets the button, a left one keeps Resolve, and both can be on one card', async () => {
+  const panel = await restorePanel()
+  assert.ok(panel.card('alpha').includes(restoreButton) && panel.card('alpha').includes('>恢复成库里的版本</button>'))
+  assert.ok(!panel.card('alpha').includes('data-action="ask-modified"'))
+  assert.ok(!panel.card('beta').includes(restoreButton) && panel.card('beta').includes('data-action="ask-modified"'))
+  assert.ok(panel.card('gamma').includes(restoreButton) && panel.card('gamma').includes('data-action="ask-modified"'))
+  await inEnglish(() => {
+    assert.ok(panel.card('alpha').includes('>Restore library version</button>'))
+  })
+  panel.controller.dispose()
+
+  const older = await restorePanel({ list: { canRestore: undefined } })
+  assert.ok(!older.html().includes(restoreButton))
+  await older.controller.restoreLibraryCopy('alpha', 'agents')
+  assert.equal(older.calls.length, 0)
+  older.controller.dispose()
+})
+
+test('restore: one click sends enable with restore, shows the disk again and says where the edited copy went', async () => {
+  const panel = await restorePanel()
+  await panel.controller.restoreLibraryCopy('alpha', 'agents')
+  assert.deepEqual(panel.calls, [['skills.enable', { names: ['alpha'], modified: 'restore', workspaceId: remoteTarget.workspaceId }]])
+  const state = panel.controller.getState()
+  assert.equal(state.pendingAction, null)
+  assert.equal(state.pendingModified, null)
+  assert.ok(!panel.card('alpha').includes(restoreButton))
+  assert.ok(panel.card('alpha').includes('已恢复成库里的版本。改过的那份在回收站，可以还原。'))
+  assert.deepEqual(state.list?.skills[0]!.agents, ['claude', 'antigravity', 'codex'])
+  panel.controller.dispose()
+  await inEnglish(async () => {
+    const english = await restorePanel()
+    await english.controller.restoreLibraryCopy('alpha', 'agents')
+    assert.ok(english.card('alpha').includes('Library version restored. Your edited copy is in the recycle bin and can be restored.'))
+    english.controller.dispose()
+  })
+})
+
+test('restore: a failure never says restored, and the card shows what is on disk', async () => {
+  const error = { code: 'IO_ERROR', message: 'EACCES: cannot write' }
+  for (const settled of [[], [{ action: 'trashed', path: '/x' }]]) {
+    const panel = await restorePanel({ answer: () => ({ ok: false, target: remoteTarget, result: { ok: false, settled, results: [{ name: 'alpha' }], errors: [error] }, error }) })
+    await panel.controller.restoreLibraryCopy('alpha', 'agents')
+    const card = panel.card('alpha')
+    assert.ok(panel.html().includes('cannot write'))
+    assert.ok(!panel.html().includes('已恢复成库里的版本。'))
+    assert.ok(card.includes(restoreButton), 'the list still reports the edited copy')
+    assert.equal(card.includes('改过的那份已移到回收站'), settled.length > 0)
+    assert.equal(panel.controller.getState().pendingAction, null)
+    panel.controller.dispose()
+  }
+  const lost = await restorePanel({ answer: () => Promise.reject(new Error('timed out')) })
+  await lost.controller.restoreLibraryCopy('alpha', 'agents')
+  assert.ok(lost.html().includes('timed out') && !lost.html().includes('已恢复成库里的版本'))
+  assert.deepEqual(lost.controller.getState().skillNotices, {})
+  lost.controller.dispose()
+})
+
+test('restore: buttons are disabled and a second click ignored while it runs', async () => {
+  let release = (_value: unknown) => {}
+  const panel = await restorePanel({ answer: () => new Promise((resolve) => { release = resolve }) })
+  const running = panel.controller.restoreLibraryCopy('alpha', 'agents')
+  await flushMicrotasks()
+  assert.ok(isPanelBusy(panel.controller.getState()))
+  assert.match(panel.card('alpha'), /data-action="restore-copy"[^>]* disabled/)
+  assert.match(panel.card('gamma'), /data-action="restore-copy"[^>]* disabled/)
+  await panel.controller.restoreLibraryCopy('gamma', 'agents')
+  assert.equal(panel.calls.length, 1)
+  release({ ok: true, target: remoteTarget, result: { ok: true, settled: [], results: [{ name: 'alpha' }], errors: [] } })
+  await running
+  assert.equal(isPanelBusy(panel.controller.getState()), false)
+  assert.deepEqual(panel.controller.getState().skillNotices, {}, 'nothing was moved, so nothing is claimed')
+  panel.controller.dispose()
+})
+
+test('restore: an answer arriving after the Bot or project changed leaves nothing on the new one', async () => {
+  for (const target of [projectB, remoteTarget]) {
+    let release = (_value: unknown) => {}
+    const panel = await restorePanel({ answer: () => new Promise((resolve) => { release = resolve }) })
+    const running = panel.controller.restoreLibraryCopy('alpha', 'agents')
+    await flushMicrotasks()
+    panel.focus(projectB)
+    release({ ok: true, target, result: { ok: true, settled: [{ action: 'trashed', path: '/x' }], results: [{ name: 'alpha' }], errors: [] } })
+    await running
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+    const state = panel.controller.getState()
+    assert.equal(state.target?.workspaceId, projectB.workspaceId)
+    assert.equal(state.pendingAction, null)
+    assert.equal(state.error, null)
+    assert.deepEqual(state.skillNotices, {})
+    panel.controller.dispose()
+  }
+})
+
+test('restore: an edited global copy gets the button next to Resolve, only where the library version comes back', async () => {
+  const globalLinks = { '~/.agents/skills': { path: '/home/u/.agents/skills/x', mode: 'mirror' as const, ...EDITED_COPY } as LinkInfo }
+  const skills = [
+    makeSkillFixture('/srv/w', LIB, 'covered', { agents: [], tags: ['通用'], global: true, globalTargets: GLOBAL_COVERAGE, globalLinks }),
+    makeSkillFixture('/srv/w', LIB, 'loose', { agents: [], globalTargets: [], globalLinks })
+  ]
+  const panel = await restorePanel({ list: { skills, globalCategories: ['通用'] } })
+  panel.controller.toggleSection('global')
+  const covered = panel.card('covered')
+  assert.match(covered, /data-action="restore-copy" data-scope="global"/)
+  assert.match(covered, /data-action="ask-modified" data-scope="global"/)
+  panel.controller.askAboutModified('covered', 'global')
+  assert.ok(panel.card('covered').includes('保留在全局目录（插件不再管理）'))
+  assert.ok(!panel.card('covered').includes(restoreButton), 'the open question offers the same')
+  panel.controller.cancelModified()
+  assert.ok(panel.card('loose').includes('data-action="ask-modified"') && !panel.card('loose').includes(restoreButton))
+  await panel.controller.restoreLibraryCopy('covered', 'global')
+  assert.deepEqual(panel.calls, [['skills.resolveGlobal', { name: 'covered', modified: 'restore', workspaceId: remoteTarget.workspaceId }]])
+  assert.ok(panel.card('covered').includes('已恢复成库里的版本'))
+  panel.controller.dispose()
+})
+
+const ownSource = { scope: 'workspace' as const, folder: '.claude/skills', path: '/bot/skills/note', description: 'Bot note', agents: ['Claude', 'Codex'], botOwn: true }
+const otherSource = { scope: 'global' as const, folder: '~/.codex/skills', path: '/home/u/.codex/skills/both', description: 'Global', agents: ['Antigravity'] }
+const discovered = (name: string, sources: object[]) => ({ name, revision: name, sources, differs: false, ignored: false })
+
+async function botPanel(rows: object[]) {
+  const sent: unknown[] = []
+  const controller = new PanelController(createMockBridge({
+    requests: {
+      'skills.target': () => ({ ok: true, target: remoteTarget }),
+      'skills.list': () => ({ ok: true, target: remoteTarget, result: makeList({ canDiscover: true }) }),
+      'skills.discover': () => ({ ok: true, target: remoteTarget, result: { skills: rows } }),
+      'skills.local': (input) => {
+        sent.push(input)
+        return { ok: true, target: remoteTarget, result: { results: [] } }
+      }
+    }
+  }))
+  controller.start()
+  for (let i = 0; i < 4; i += 1) await flushMicrotasks()
+  return { controller, sent, html: () => renderPanelHtml(controller.getState(), TEST_ASSETS) }
+}
+
+test("a Bot's own skills raise no banner but are offered under ＋, marked and unticked", async () => {
+  const panel = await botPanel([discovered('note', [ownSource])])
+  assert.ok(!panel.html().includes('class="local-banner'))
+  panel.controller.openInstall()
+  assert.ok(panel.html().includes('data-action="local-open"'))
+  panel.controller.localView('local-open', '', 0)
+  const view = panel.html()
+  assert.ok(view.includes('这个 Bot 自己的 skill。导入后由插件管理，Bot 再改它会变成“改过的副本”。'))
+  assert.match(view, /data-action="local-pick" data-skill="note" aria-label="note">/)
+  assert.ok(!view.includes('data-action="local-ignore" data-skill="note"'))
+  assert.match(view, /data-action="local-ignore" disabled/)
+  await panel.controller.updateLocal('ignore-local')
+  assert.deepEqual(panel.sent, [])
+  await inEnglish(() => {
+    assert.ok(panel.html().includes('This Bot\'s own skill. Once imported, Skill Loadout manages it: if the Bot edits it again, it becomes an edited copy.'))
+  })
+  panel.controller.localView('local-pick', 'note', 0)
+  await panel.controller.updateLocal('import-local')
+  assert.equal(panel.sent.length, 1)
+  panel.controller.dispose()
+})
+
+test("the banner is decided by the sources that are not the Bot's own", async () => {
+  const panel = await botPanel([discovered('note', [ownSource]), discovered('both', [ownSource, otherSource])])
+  const banner = panel.html().split('<aside class="local-banner')[1]!.split('</aside>')[0]!
+  assert.ok(banner.includes('发现 1 个不在库里的 skill') && banner.includes('<small>Antigravity</small>'), banner)
+  await panel.controller.updateLocal('ignore-local')
+  assert.deepEqual((panel.sent[0] as { choices: { name: string }[] }).choices.map((c) => c.name), ['both'])
+  panel.controller.localView('local-open', '', 0)
+  assert.ok(panel.html().includes('其中一份是这个 Bot 自己的 skill。'))
+  assert.ok(panel.html().includes('data-action="local-ignore" data-skill="both"'))
+  panel.controller.dispose()
+
+  const ignored = await botPanel([discovered('both', [ownSource, { ...otherSource, ignored: true }])])
+  assert.ok(!ignored.html().includes('class="local-banner'))
+  ignored.controller.dispose()
+  // An older CLI sends no mark: every such skill prompts, as before.
+  const older = await botPanel([discovered('note', [{ ...ownSource, botOwn: undefined }])])
+  assert.ok(older.html().includes('class="local-banner'))
+  older.controller.dispose()
+})

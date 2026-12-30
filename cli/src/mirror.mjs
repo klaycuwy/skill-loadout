@@ -317,7 +317,7 @@ export function readMirrorMarker(mirrorDir) {
  * Build a fresh mirror in a hidden temp sibling dir inside targetDirAbs, then
  * atomically swap it into `<targetDirAbs>/<skillName>` and safely remove any old entry.
  */
-export function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
+export function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir, { beforeSwap } = {}) {
   fs.mkdirSync(targetDirAbs, { recursive: true });
   const destPath = path.join(targetDirAbs, skillName);
   const tmpNew = retiredMirrorPath(destPath, 'tmp');
@@ -413,6 +413,9 @@ export function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
       path.join(tmpNew, MIRROR_MARKER_FILENAME),
       JSON.stringify(marker, null, 2) + '\n'
     );
+
+    // The new copy is complete: only now may the caller move the old one out of the way.
+    beforeSwap?.();
 
     // Swap into place
     let hadExisting = false;

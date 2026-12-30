@@ -18,7 +18,7 @@ import {
 import { cloneEnabledMap, normalizeEnabledMap, readRecord, writeRecord } from '../record.mjs';
 import { registerWorkspace } from '../registry.mjs';
 import { buildAndInstallMirror } from '../mirror.mjs';
-import { mirrorModifiedError, settleModifiedMirror } from '../modified.mjs';
+import { mirrorModifiedError, restoreModifiedMirror, settleModifiedMirror } from '../modified.mjs';
 import {
   agentHasSkill,
   agentsStillLinked,
@@ -88,6 +88,8 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
       },
     };
   }
+
+  if (modified === 'restore') return restoreEdited({ workspace, library, names, rec });
 
   const metaRes = readLibraryMeta(library);
   if (!metaRes.ok) {
@@ -399,6 +401,73 @@ export function cmdEnable({ workspace, library, names, agents: requestedAgentsIn
       targets: TARGETS,
       results,
       record: savedRecord,
+      gitExclude,
+      errors,
+    },
+  };
+}
+
+/**
+ * `enable --modified restore`: put the library version back over the edited copies of skills that are
+ * on here. The record, unedited folders and edited copies left where an agent is off stay as they are.
+ */
+function restoreEdited({ workspace, library, names, rec }) {
+  const enabledMap = cloneEnabledMap(rec.record.enabled);
+  const errors = [];
+  const results = [];
+  const settled = [];
+
+  for (const name of new Set(names)) {
+    if (!isValidSkillName(name) || !hasValidSkillInLibrary(library, name)) {
+      errors.push(makeError('SKILL_NOT_FOUND', `Skill "${name}" not found in library`, { name }));
+      results.push({ name, ok: false, enabled: false, agents: [], links: {} });
+      continue;
+    }
+    const agents = enabledMap[name] || [];
+    const before = errors.length;
+    const used = dirsForAgentsIn(workspace, agents);
+    // A second copy in a shared folder setup (redundantDirsFor) is only moved away: the folder its
+    // agent reads already has the skill.
+    for (const dir of [...used, ...redundantDirsFor(workspace, agents)]) {
+      const info = inspectLink(workspace, library, dir, name);
+      if (info.alias || !info.userModified) continue;
+      const from = { workspace, target: dir };
+      try {
+        if (used.has(dir)) settled.push(restoreModifiedMirror(library, name, info.path, from));
+        else if (inspectLink(workspace, library, '.agents/skills', name).status === 'linked') {
+          settled.push(settleModifiedMirror(library, name, info.path, 'trash', from));
+        }
+      } catch (err) {
+        if (err.settled) settled.push(err.settled);
+        errors.push(ioError(`Failed to restore ${info.path}`, err, { name, path: info.path }));
+      }
+    }
+    const links = {};
+    for (const target of TARGETS) {
+      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name));
+    }
+    results.push({ name, ok: errors.length === before, enabled: agents.length > 0, agents: [...agents], links });
+  }
+
+  let gitExclude = { updated: false, path: null, entries: [] };
+  try {
+    gitExclude = updateGitExclude(workspace, library);
+  } catch (err) {
+    errors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude: ${err.message}`));
+  }
+
+  const exitCode = chooseExitCode(errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'enable',
+      workspace,
+      library,
+      targets: TARGETS,
+      results,
+      settled,
+      record: oldRecord(rec),
       gitExclude,
       errors,
     },

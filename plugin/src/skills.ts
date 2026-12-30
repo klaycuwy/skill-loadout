@@ -4,7 +4,7 @@
 import { gunzipSync } from 'node:zlib'
 import { SkillSyncError } from './errors'
 import { outputTail, runInWorkspace, type RemoteTarget, type RunOptions } from './remote'
-import { AGENT_IDS, type AgentId, type ModifiedChoice, type OrcaSkillResult } from './protocol'
+import { AGENT_IDS, type AgentId, type ModifiedChoice, type OrcaSkillResult, type RestoreChoice } from './protocol'
 import { createNonce, hasControlCharacters, posixSingleQuote } from './shell'
 
 export const DEFAULT_SERVER_CLI = '~/.orca-skill-library/bin/orca-skill'
@@ -27,7 +27,7 @@ export type SkillCommand =
   | { subcommand: 'discover' }
   | { subcommand: import('./protocol').LocalAction; choices: string[] }
   | { subcommand: 'list' }
-  | { subcommand: 'enable'; names: readonly string[]; agents?: readonly AgentId[]; modified?: ModifiedChoice }
+  | { subcommand: 'enable'; names: readonly string[]; agents?: readonly AgentId[]; modified?: RestoreChoice }
   | { subcommand: 'disable'; names: readonly string[]; modified?: ModifiedChoice }
   | { subcommand: 'doctor'; fix?: boolean; modified?: ModifiedChoice }
   | { subcommand: 'resync'; stale?: boolean; names?: readonly string[] }
@@ -38,7 +38,7 @@ export type SkillCommand =
   | { subcommand: 'trash'; action: 'delete'; id: string }
   | { subcommand: 'trash'; action: 'empty' }
   | { subcommand: 'global'; action: 'set'; category: string; global: boolean }
-  | { subcommand: 'global'; action: 'resolve'; name: string; modified: ModifiedChoice }
+  | { subcommand: 'global'; action: 'resolve'; name: string; modified: RestoreChoice }
   | { subcommand: 'global'; action: 'skill'; name: string; off: boolean; modified?: ModifiedChoice }
   | { subcommand: 'install'; url: string }
   | { subcommand: 'install'; from: string; names: readonly string[]; replace?: boolean }

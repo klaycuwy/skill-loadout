@@ -2030,6 +2030,11 @@ button:focus-visible, input:focus-visible {
 .status-line--off { flex-wrap: wrap; }
 .status-line--off .status-action { margin-left: 3px; }
 
+/* Buttons with long labels go below the text in a narrow panel instead of squeezing it. */
+.status-line--restore { flex-wrap: wrap; }
+.status-line--restore > span { flex: 1 1 140px; }
+.status-line--restore .status-action + .status-action { margin-left: 0; }
+
 .status-line--warning .icon,
 .status-line--danger .icon {
   margin-top: 2px;

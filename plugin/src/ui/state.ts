@@ -7,6 +7,7 @@ import {
   type InstallCandidate,
   type InstallScanResult,
   type LinkInfo,
+  type LocalSkill,
   type ListResult,
   type PluginInfo,
   type RemoveResult,
@@ -55,7 +56,7 @@ export type PendingAction =
   | { kind: 'skillAgent'; skill: string; agent: AgentId | 'all' }
   | { kind: 'local'; skill?: string }
   | { kind: 'globalCategory'; category: string }
-  | { kind: 'resolveModified'; skill: string }
+  | { kind: 'resolveModified'; skill: string; restore?: 'agents' | 'global' }
   | { kind: 'skillGlobal'; skill: string }
   | { kind: 'disableMissing'; skill: string }
   | { kind: 'saveTags'; skill: string }
@@ -168,7 +169,7 @@ export type PanelState = {
   filterText: string
   /** The ⋯ menu in the header (recycle bin, health check, show all agents). */
   moreMenuOpen: boolean
-  localSkills: import('../protocol').LocalSkill[]
+  localSkills: LocalSkill[]
   localOpen: boolean
   localDismissed: boolean
   /** Tool version of the list just fetched for this target; null until one arrives (never from the cache). */
@@ -407,6 +408,11 @@ export function matchesFilter(filterText: string, texts: readonly (string | unde
 
 export function isFiltering(state: PanelState): boolean {
   return state.filterText.trim() !== ''
+}
+
+/** Skills the import banner asks about and "ignore all" covers: a Bot's own are neither. */
+export function isPromptedLocalSkill(skill: LocalSkill): boolean {
+  return !skill.ignored && !skill.blocked && skill.sources.some((s) => !s.botOwn && !s.ignored)
 }
 
 /** Whether any of these folders holds a copy the user edited. */

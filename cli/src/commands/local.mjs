@@ -99,9 +99,30 @@ function orcaBundledNames() {
   ]);
 }
 
+// An Orca Bot: Orca writes its bot.json and links .claude/skills and .agents/skills to <bot>/skills.
+// All of it is required, so a project that merely links those two folders together is not one.
+// Returns the real <bot>/skills folder, or null.
+function botSkillsDir(workspace) {
+  try {
+    const bot = JSON.parse(fs.readFileSync(path.join(workspace, 'bot.json'), 'utf8'));
+    if (typeof bot?.id !== 'string' || typeof bot.agent !== 'string') return null;
+    const folder = path.join(workspace, 'skills');
+    if (!fs.lstatSync(folder).isDirectory()) return null;
+    const own = fs.realpathSync(folder);
+    const linked = ['.claude/skills', '.agents/skills'].every((dir) => {
+      const real = realpathOrNull(path.join(workspace, dir));
+      return real !== null && pathsEqual(real, own);
+    });
+    return linked ? own : null;
+  } catch {
+    return null;
+  }
+}
+
 function discoverLocal({ home, workspace, library }, meta) {
   const groups = new Map();
   const bundled = orcaBundledNames();
+  const botSkills = botSkillsDir(workspace);
   // entry path -> { scope, source } of what was found there (source null: not offered).
   const seen = new Map();
   const libraryReal = canonicalPath(library);
@@ -213,6 +234,12 @@ function discoverLocal({ home, workspace, library }, meta) {
         }
       }
       sources.sort((a, b) => b.modified - a.modified);
+      // The Bot's own: stored in <bot>/skills and not reached from a global folder. The panel does
+      // not prompt about these.
+      for (const source of sources) {
+        if (botSkills && pathsEqual(path.dirname(source.path), botSkills) &&
+            source.placements.every((p) => p.scope === 'workspace')) source.botOwn = true;
+      }
       // Turned off globally: importing would move a global original with nothing put back in its
       // place. A copy a global folder reaches, directly or through a link, stays where it is.
       if (isSkillGlobalOff(meta, name)) {
@@ -445,7 +472,10 @@ export function cmdLocal(ctx, command, args) {
         if (!row || row.revision !== choice.revision) throw new Error('Local skills changed. Refresh and retry.');
         if (command === 'ignore-local') {
           meta.ignoredLocal ||= {};
-          for (const s of row.sources) {
+          // A Bot's own copy is not ignored along with others of its name: it is never prompted
+          // about, and stays available to import.
+          const others = row.sources.filter((s) => !s.botOwn);
+          for (const s of choice.undo || !others.length ? row.sources : others) {
             if (choice.undo) delete meta.ignoredLocal[s.path];
             else meta.ignoredLocal[s.path] = s.hash || localTree(s.path).hash;
           }

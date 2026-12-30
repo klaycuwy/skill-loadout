@@ -57,6 +57,8 @@ import {
   GLOBAL_OFF_STATUS,
   GLOBAL_OFF_TOOLTIP,
   GLOBAL_RESTORE_LABEL,
+  BOT_OWN_SKILL_HINT,
+  RESTORE_COPY_LABEL,
   GLOBAL_RESTORED_NOTICE,
   formatRestoredToast,
   formatGlobalToggleTooltip,
@@ -101,6 +103,7 @@ import {
   getSkillSections,
   summarizeCategoryGlobalWorkspace,
   hasModifiedCopy,
+  isPromptedLocalSkill,
   isFiltering,
   matchesFilter,
   getTrashBadgeCount,
@@ -274,13 +277,13 @@ function renderDoctorBanner(
 function renderLocalSkills(state: PanelState, assets: AgentAssets): string {
   const agentsByLabel = getResolvedAgents(state.list)
   const rows = state.localSkills
-  const available = rows.filter((r) => !r.ignored && !r.blocked)
+  const available = rows.filter(isPromptedLocalSkill)
   const n = available.length
   const busy = isPanelBusy(state) ? ' disabled' : ''
   const close = (action: string) => `<button class="icon-btn" data-action="${action}" aria-label="${L('关闭', 'Close')}"${busy}>${iconClose(13)}</button>`
   if (!state.localOpen) {
     if (!n || state.localDismissed || state.install || state.trash) return ''
-    const agents = new Set(available.flatMap((r) => r.sources.filter((s) => !s.ignored && !s.blocked).flatMap((s) => s.agents)))
+    const agents = new Set(available.flatMap((r) => r.sources.filter((s) => !s.ignored && !s.blocked && !s.botOwn).flatMap((s) => s.agents)))
     return `<aside class="local-banner install-row">
       <div><strong>${L(`发现 ${n} 个不在库里的 skill`, n === 1 ? 'Found 1 skill that is not in the library' : `Found ${n} skills that are not in the library`)}</strong>
       <small>${escapeHtml([...agents].join(' · '))}</small></div>
@@ -321,13 +324,17 @@ function renderLocalSkills(state: PanelState, assets: AgentAssets): string {
         if (r.category) warnings.push(L('全局分类已覆盖，同版冗余副本会进入回收站。', 'Already covered globally. Redundant copies go to the recycle bin.'))
         else if (r.libraryHash && source.hash !== r.libraryHash) warnings.push(L('库里已有同名 skill，内容不同。导入会把库里旧版放进回收站。', 'Different library version. Import moves the old version to the recycle bin.'))
       }
+      const own = r.sources.filter((s) => s.botOwn).length
+      if (own && !r.blocked) warnings.unshift(BOT_OWN_SKILL_HINT(own === r.sources.length))
       const ignored = r.sources.some((s) => s.ignored)
+      // Nothing to ignore on the Bot's own skill: it never prompts. One ignored earlier can be taken back.
+      const ignorable = ignored || own < r.sources.length
       const tip = ignored ? L('取消忽略', 'Unignore') : L('忽略', 'Ignore')
       return `<div class="local-item${r.blocked || r.ignored ? ' local-muted' : ''}">
         <input type="checkbox" data-action="local-pick" data-skill="${name}" aria-label="${name}"${state.localPicked.includes(r.name) ? ' checked' : ''}${disabled}>
         <div><strong>${name}</strong><small>${escapeHtml(source.description)}</small>${chips}
         ${warnings.map((w) => `<small class="local-warning">${w}</small>`).join('')}</div>
-        <button class="icon-btn" title="${tip}" aria-label="${tip}" data-action="${ignored ? 'local-undo' : 'local-ignore'}" data-skill="${name}"${busy}>${ignored ? iconRotateCcw(13) : iconMinus(13)}</button>
+        ${ignorable ? `<button class="icon-btn" title="${tip}" aria-label="${tip}" data-action="${ignored ? 'local-undo' : 'local-ignore'}" data-skill="${name}"${busy}>${ignored ? iconRotateCcw(13) : iconMinus(13)}</button>` : ''}
       </div>`
     }).join('')
   }).join('')
@@ -892,15 +899,24 @@ function renderSkillCard(
       : ''
 
   const pendingModified = state.pendingModified?.name === skill.name ? state.pendingModified : null
+  const restoring = state.pendingAction?.kind === 'resolveModified' && state.pendingAction.skill === skill.name
+    ? state.pendingAction.restore
+    : undefined
   const statusHtml = statuses
     .map(({ scope, status }) => {
       if (!status) return ''
+      // A global copy only where the skill is global there, so that the library version comes back.
+      const canRestore = state.list?.canRestore && pendingModified?.scope !== scope &&
+        (scope === 'global' ? status.resolvable && (isGlobal || Boolean(skill.globalTargets?.length)) : status.restorable)
+      const restore = canRestore
+        ? `<button type="button" class="status-action" data-action="restore-copy" data-scope="${scope}" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${restoring === scope ? iconSpinner(11) : RESTORE_COPY_LABEL()}</button>`
+        : ''
       const icon = status.tone === 'warning' || status.tone === 'danger' ? iconAlertTriangle(12) : ''
       const resolve =
         status.resolvable && pendingModified?.scope !== scope
           ? `<button type="button" class="status-action" data-action="ask-modified" data-scope="${scope}" data-skill="${escapeHtml(skill.name)}"${isBusy ? ' disabled' : ''}>${L('处理', 'Resolve')}</button>`
           : ''
-      return `<div class="skill-status"><span class="status-line status-line--${status.tone}">${icon}<span>${escapeHtml(status.text)}</span>${resolve}</span></div>`
+      return `<div class="skill-status"><span class="status-line status-line--${status.tone}${restore ? ' status-line--restore' : ''}">${icon}<span>${escapeHtml(status.text)}</span>${restore}${resolve}</span></div>`
     })
     .join('')
 
@@ -1258,6 +1274,7 @@ const FOCUS_FALLBACK: Record<string, readonly string[]> = {
   'summary-input': ['edit-tags'],
   'cancel-delete': ['start-delete'],
   'settle-modified': ['ask-modified', 'global-off', 'toggle-all-agents'],
+  'restore-copy': ['ask-modified', 'toggle-all-agents', 'global-off'],
   'cancel-modified': ['ask-modified', 'global-off', 'toggle-all-agents', 'disable-missing'],
   'clear-filter': ['filter-input']
 }
@@ -1516,6 +1533,11 @@ export function mountPanelView(
       case 'ask-modified': {
         const skill = btn.dataset.skill
         if (skill) controller.askAboutModified(skill, btn.dataset.scope === 'global' ? 'global' : 'agents')
+        break
+      }
+      case 'restore-copy': {
+        const skill = btn.dataset.skill
+        if (skill) void controller.restoreLibraryCopy(skill, btn.dataset.scope === 'global' ? 'global' : 'agents')
         break
       }
       case 'settle-modified': {

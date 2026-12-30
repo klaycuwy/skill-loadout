@@ -2145,7 +2145,7 @@ function readMirrorMarker(mirrorDir) {
  * Build a fresh mirror in a hidden temp sibling dir inside targetDirAbs, then
  * atomically swap it into `<targetDirAbs>/<skillName>` and safely remove any old entry.
  */
-function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
+function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir, { beforeSwap } = {}) {
   fs.mkdirSync(targetDirAbs, { recursive: true });
   const destPath = path.join(targetDirAbs, skillName);
   const tmpNew = retiredMirrorPath(destPath, 'tmp');
@@ -2242,6 +2242,9 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
       JSON.stringify(marker, null, 2) + '\n'
     );
 
+    // The new copy is complete: only now may the caller move the old one out of the way.
+    beforeSwap?.();
+
     // Swap into place
     let hadExisting = false;
     try {
@@ -2290,13 +2293,14 @@ function buildAndInstallMirror(targetDirAbs, skillName, libSkillDir) {
 // Mirrors the user has edited
 //
 // Nothing ever discards such a mirror on its own. Commands that would have to delete it stop with
-// MIRROR_MODIFIED (or REMOVE_BLOCKED) until the user picks one of two outcomes:
+// MIRROR_MODIFIED (or REMOVE_BLOCKED) until the user picks one of two outcomes (a third, `restore`,
+// is `trash` with the library version put back in the same place; see restoreModifiedMirror):
 //   trash: the edited folder moves to <lib>/.trash/ and can be restored from there;
 //   keep:  the folder stays where it is and becomes the project's own (only our marker is
 //          removed), so it is never managed, resynced or in the way of `remove` again.
 // ---------------------------------------------------------------------------
 
-const MODIFIED_CHOICES = Object.freeze(['trash', 'keep']);
+const MODIFIED_CHOICES = Object.freeze(['trash', 'keep', 'restore']);
 const MODIFIED_TRASH_REASON = 'modified-mirror';
 
 function mirrorModifiedError(name, mirrorPath) {
@@ -2363,6 +2367,26 @@ function settleModifiedMirror(library, name, mirrorPath, choice, { workspace = n
     // harmless leftover: library scans skip a marker at the top level
   }
   return { action: 'trashed', path: mirrorPath, trashId: alloc.id };
+}
+
+/**
+ * Put the library version back where an edited copy is; the edited copy goes to the recycle bin. The
+ * new copy is built first, so a failure leaves the edited one in place. Should the very last rename
+ * fail, `err.settled` says that the edited copy is in the recycle bin already.
+ */
+function restoreModifiedMirror(library, name, mirrorPath, from) {
+  let settled = null;
+  try {
+    buildAndInstallMirror(path.dirname(mirrorPath), name, canonicalPath(getExpectedSkillDir(library, name)), {
+      beforeSwap: () => {
+        settled = settleModifiedMirror(library, name, mirrorPath, 'trash', from);
+      },
+    });
+  } catch (err) {
+    if (settled) err.settled = settled;
+    throw err;
+  }
+  return settled;
 }
 
 /** Trash entries normally need a SKILL.md; an edited copy is kept even when the user deleted it. */
@@ -3968,9 +3992,30 @@ function orcaBundledNames() {
   ]);
 }
 
+// An Orca Bot: Orca writes its bot.json and links .claude/skills and .agents/skills to <bot>/skills.
+// All of it is required, so a project that merely links those two folders together is not one.
+// Returns the real <bot>/skills folder, or null.
+function botSkillsDir(workspace) {
+  try {
+    const bot = JSON.parse(fs.readFileSync(path.join(workspace, 'bot.json'), 'utf8'));
+    if (typeof bot?.id !== 'string' || typeof bot.agent !== 'string') return null;
+    const folder = path.join(workspace, 'skills');
+    if (!fs.lstatSync(folder).isDirectory()) return null;
+    const own = fs.realpathSync(folder);
+    const linked = ['.claude/skills', '.agents/skills'].every((dir) => {
+      const real = realpathOrNull(path.join(workspace, dir));
+      return real !== null && pathsEqual(real, own);
+    });
+    return linked ? own : null;
+  } catch {
+    return null;
+  }
+}
+
 function discoverLocal({ home, workspace, library }, meta) {
   const groups = new Map();
   const bundled = orcaBundledNames();
+  const botSkills = botSkillsDir(workspace);
   // entry path -> { scope, source } of what was found there (source null: not offered).
   const seen = new Map();
   const libraryReal = canonicalPath(library);
@@ -4082,6 +4127,12 @@ function discoverLocal({ home, workspace, library }, meta) {
         }
       }
       sources.sort((a, b) => b.modified - a.modified);
+      // The Bot's own: stored in <bot>/skills and not reached from a global folder. The panel does
+      // not prompt about these.
+      for (const source of sources) {
+        if (botSkills && pathsEqual(path.dirname(source.path), botSkills) &&
+            source.placements.every((p) => p.scope === 'workspace')) source.botOwn = true;
+      }
       // Turned off globally: importing would move a global original with nothing put back in its
       // place. A copy a global folder reaches, directly or through a link, stays where it is.
       if (isSkillGlobalOff(meta, name)) {
@@ -4314,7 +4365,10 @@ function cmdLocal(ctx, command, args) {
         if (!row || row.revision !== choice.revision) throw new Error('Local skills changed. Refresh and retry.');
         if (command === 'ignore-local') {
           meta.ignoredLocal ||= {};
-          for (const s of row.sources) {
+          // A Bot's own copy is not ignored along with others of its name: it is never prompted
+          // about, and stays available to import.
+          const others = row.sources.filter((s) => !s.botOwn);
+          for (const s of choice.undo || !others.length ? row.sources : others) {
             if (choice.undo) delete meta.ignoredLocal[s.path];
             else meta.ignoredLocal[s.path] = s.hash || localTree(s.path).hash;
           }
@@ -4504,6 +4558,8 @@ function cmdList({ workspace, library, home }) {
       globalCategories,
       // Lets the panel show its turn-off button only for a CLI that knows `global skill`.
       canGlobalOff: true,
+      // Likewise for the one-click button: `--modified restore` (enable, global resolve).
+      canRestore: true,
       record: {
         path: rec.path,
         exists: rec.exists,
@@ -4614,6 +4670,8 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
       },
     };
   }
+
+  if (modified === 'restore') return restoreEdited({ workspace, library, names, rec });
 
   const metaRes = readLibraryMeta(library);
   if (!metaRes.ok) {
@@ -4925,6 +4983,73 @@ function cmdEnable({ workspace, library, names, agents: requestedAgentsInput, mo
       targets: TARGETS,
       results,
       record: savedRecord,
+      gitExclude,
+      errors,
+    },
+  };
+}
+
+/**
+ * `enable --modified restore`: put the library version back over the edited copies of skills that are
+ * on here. The record, unedited folders and edited copies left where an agent is off stay as they are.
+ */
+function restoreEdited({ workspace, library, names, rec }) {
+  const enabledMap = cloneEnabledMap(rec.record.enabled);
+  const errors = [];
+  const results = [];
+  const settled = [];
+
+  for (const name of new Set(names)) {
+    if (!isValidSkillName(name) || !hasValidSkillInLibrary(library, name)) {
+      errors.push(makeError('SKILL_NOT_FOUND', `Skill "${name}" not found in library`, { name }));
+      results.push({ name, ok: false, enabled: false, agents: [], links: {} });
+      continue;
+    }
+    const agents = enabledMap[name] || [];
+    const before = errors.length;
+    const used = dirsForAgentsIn(workspace, agents);
+    // A second copy in a shared folder setup (redundantDirsFor) is only moved away: the folder its
+    // agent reads already has the skill.
+    for (const dir of [...used, ...redundantDirsFor(workspace, agents)]) {
+      const info = inspectLink(workspace, library, dir, name);
+      if (info.alias || !info.userModified) continue;
+      const from = { workspace, target: dir };
+      try {
+        if (used.has(dir)) settled.push(restoreModifiedMirror(library, name, info.path, from));
+        else if (inspectLink(workspace, library, '.agents/skills', name).status === 'linked') {
+          settled.push(settleModifiedMirror(library, name, info.path, 'trash', from));
+        }
+      } catch (err) {
+        if (err.settled) settled.push(err.settled);
+        errors.push(ioError(`Failed to restore ${info.path}`, err, { name, path: info.path }));
+      }
+    }
+    const links = {};
+    for (const target of TARGETS) {
+      links[target.dir] = serializeLinkInfo(inspectLink(workspace, library, target, name));
+    }
+    results.push({ name, ok: errors.length === before, enabled: agents.length > 0, agents: [...agents], links });
+  }
+
+  let gitExclude = { updated: false, path: null, entries: [] };
+  try {
+    gitExclude = updateGitExclude(workspace, library);
+  } catch (err) {
+    errors.push(makeError('GIT_EXCLUDE_ERROR', `Failed to update git info/exclude: ${err.message}`));
+  }
+
+  const exitCode = chooseExitCode(errors);
+  return {
+    exitCode,
+    payload: {
+      ok: exitCode === EXIT_CODES.OK,
+      command: 'enable',
+      workspace,
+      library,
+      targets: TARGETS,
+      results,
+      settled,
+      record: oldRecord(rec),
       gitExclude,
       errors,
     },
@@ -6979,12 +7104,33 @@ function cmdGlobal({ workspace, library, home, args, modified }) {
           ok: false,
           ...base,
           settled: [],
-          errors: [makeError('USAGE_ERROR', 'Usage: global resolve <skill-name> --modified trash|keep')],
+          errors: [makeError('USAGE_ERROR', 'Usage: global resolve <skill-name> --modified trash|keep|restore')],
         },
       };
     }
     const settled = [];
     const errors = [];
+    // `restore` touches only the folders the skill is global in; nothing else is synced.
+    if (modified === 'restore') {
+      if (!readLibrarySkills(library).has(name)) {
+        errors.push(makeError('SKILL_NOT_FOUND', `Skill "${name}" is not in the library`, { name }));
+      }
+      for (const gTarget of errors.length ? [] : globalTargetsFor(metaRes.data, name)) {
+        const info = inspectGlobalLink(home, library, gTarget, name);
+        if (!info.userModified) continue;
+        try {
+          settled.push(restoreModifiedMirror(library, name, info.path, { target: gTarget.key }));
+        } catch (err) {
+          if (err.settled) settled.push(err.settled);
+          errors.push(ioError(`Failed to restore ${info.path}`, err, { name, path: info.path }));
+        }
+      }
+      const exitCode = chooseExitCode(errors);
+      return {
+        exitCode,
+        payload: { ok: exitCode === EXIT_CODES.OK, ...base, settled, linked: [], removed: [], errors },
+      };
+    }
     for (const gTarget of ALL_GLOBAL_TARGETS) {
       const info = inspectGlobalLink(home, library, gTarget, name);
       if (!info.userModified) continue;
@@ -8930,7 +9076,7 @@ function parseArgs(argv) {
     if (arg === '--modified' || arg.startsWith('--modified=')) {
       const choice = readValue('--modified');
       if (choice !== null && !MODIFIED_CHOICES.includes(choice)) {
-        opts.parseErrors.push(makeError('USAGE_ERROR', `Invalid --modified value "${choice}": expected trash or keep`));
+        opts.parseErrors.push(makeError('USAGE_ERROR', `Invalid --modified value "${choice}": expected trash, keep or restore`));
       }
       opts.modified = choice;
       continue;
@@ -9379,6 +9525,20 @@ export function runCli(argv) {
       workspace: fallbackWorkspace,
       library,
       errors: [makeError('USAGE_ERROR', '--modified is only valid with enable, disable, remove, doctor --fix, global resolve and global skill')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
+  const takesRestore =
+    (opts.command === 'enable' && opts.agents === undefined) ||
+    (opts.command === 'global' && opts.positionals[0] === 'resolve');
+  if (opts.modified === 'restore' && !takesRestore) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--modified restore is only valid with enable (without --agents) and global resolve')],
     };
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;

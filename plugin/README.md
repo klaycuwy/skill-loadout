@@ -81,7 +81,7 @@ The worker runs on your desktop client and picks one of two execution paths:
 
 The worker declares 23 panel requests (types in [`src/protocol.ts`](./src/protocol.ts)):
 
-`skills.target`, `skills.list`, `skills.enable {names, workspaceId?}`,
+`skills.target`, `skills.list`, `skills.enable {names, modified?, workspaceId?}`,
 `skills.disable {names, modified?, workspaceId?}`, `skills.setAgents {name, agents, modified?, workspaceId?}`,
 `skills.resolveGlobal {name, modified, workspaceId?}`,
 `skills.globalSkill {name, on, modified?, workspaceId?}`, `skills.discover`, `skills.local`, `skills.resync`,
@@ -92,6 +92,7 @@ The worker declares 23 panel requests (types in [`src/protocol.ts`](./src/protoc
 `skills.installScan {url, workspaceId?}`,
 `skills.install {token, names, replace?, workspaceId?}`, `skills.search {query}`, `plugin.info`, `plugin.checkUpdate`, `plugin.update`.
 
+- `skills.enable` and `skills.resolveGlobal` also take `modified: "restore"` (the card's **Restore library version**).
 - `modified` is `"trash"` or `"keep"`: the user's choice for copies they edited. Without it the CLI changes nothing and
   answers `MIRROR_MODIFIED` (or `REMOVE_BLOCKED` with a `modified` list), and the card asks.
 - `skills.search` runs directly in the plugin worker via `fetch` against `https://skills.sh/api/search` (overridable with `ORCA_SKILL_SKILLSSH_BASE` for tests) and never invokes the server CLI or a terminal. Third-party privacy note: typed non-URL queries in the **＋** box are sent to `skills.sh`.

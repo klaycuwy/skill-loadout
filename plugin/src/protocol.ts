@@ -36,6 +36,12 @@ export type CliError = { code: string; message: string; name?: string; path?: st
  */
 export type ModifiedChoice = 'trash' | 'keep'
 
+/** `restore`: move the edited copy to the recycle bin and put the library version back in its place. */
+export type RestoreChoice = ModifiedChoice | 'restore'
+
+/** What happened to an edited copy. */
+export type SettledCopy = { action: 'trashed' | 'kept'; path: string; trashId?: string }
+
 export type LinkInfo = {
   status: 'linked' | 'missing' | 'conflict' | 'broken'
   mode?: 'symlink' | 'mirror'
@@ -104,6 +110,8 @@ export type LocalSource = {
   ignored?: boolean
   /** A global folder reaches this copy and the skill is turned off globally: not to be imported. */
   blocked?: 'global-off'
+  /** Stored in the focused Bot's own `skills/` folder: offered for import, never prompted about. */
+  botOwn?: boolean
 }
 
 export type LocalSkill = {
@@ -127,6 +135,8 @@ export type ListResult = OrcaSkillResult & {
   cliVersion?: string
   /** The CLI knows `global skill <name> off|on`; absent from older ones. */
   canGlobalOff?: boolean
+  /** The CLI knows `--modified restore`; absent from older ones. */
+  canRestore?: boolean
   canDiscover?: boolean
   /** Skills with at least one stale mirror across registered workspaces or global targets. */
   staleMirrors?: string[]
@@ -155,6 +165,8 @@ export type ToggleResult = OrcaSkillResult & {
     links: Record<string, LinkInfo>
   }[]
   record: SkillRecord
+  /** Only answered by `--modified restore`. */
+  settled?: SettledCopy[]
 }
 
 export type GlobalConflict = { name: string; dir: string }
@@ -219,7 +231,7 @@ export type ModifiedCopy = {
 export type GlobalResolveResult = OrcaSkillResult & {
   command: 'global'
   action: 'resolve'
-  settled: { action: 'trashed' | 'kept'; path: string; trashId?: string }[]
+  settled: SettledCopy[]
 }
 
 export type GlobalSkillResult = OrcaSkillResult & {
@@ -227,7 +239,7 @@ export type GlobalSkillResult = OrcaSkillResult & {
   action: 'skill'
   /** What the library says when the command ended. */
   off: boolean
-  settled: { action: 'trashed' | 'kept'; path: string; trashId?: string }[]
+  settled: SettledCopy[]
 }
 
 export type RemoveResult = OrcaSkillResult & {
@@ -386,7 +398,7 @@ declare module 'orca' {
     }
     'skills.list': { input: undefined; output: SkillsResponse<ListResult> }
     /** `workspaceId`: the workspace the panel's list shows; a different focused one is refused. */
-    'skills.enable': { input: { names: string[]; workspaceId?: string }; output: SkillsResponse<ToggleResult> }
+    'skills.enable': { input: { names: string[]; modified?: RestoreChoice; workspaceId?: string }; output: SkillsResponse<ToggleResult> }
     'skills.disable': { input: { names: string[]; modified?: ModifiedChoice; workspaceId?: string }; output: SkillsResponse<ToggleResult> }
     'skills.setAgents': {
       input: { name: string; agents: AgentId[]; modified?: ModifiedChoice; workspaceId?: string }
@@ -399,7 +411,7 @@ declare module 'orca' {
     }
     /** Decides about edited copies in the global folders (~/.agents/skills …). */
     'skills.resolveGlobal': {
-      input: { name: string; modified: ModifiedChoice; workspaceId?: string }
+      input: { name: string; modified: RestoreChoice; workspaceId?: string }
       output: SkillsResponse<GlobalResolveResult>
     }
     /** Turns one skill of a global category off everywhere (`on: false`), or back on. */

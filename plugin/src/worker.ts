@@ -408,7 +408,10 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
           () => ({
             subcommand,
             names: validateSkillNames((input as { names?: unknown } | null)?.names),
-            modified: validateModifiedChoice((input as { modified?: unknown } | null)?.modified)
+            // Only `enable` can put the library version back.
+            modified: subcommand === 'enable' && (input as { modified?: unknown } | null)?.modified === 'restore'
+              ? 'restore' as const
+              : validateModifiedChoice((input as { modified?: unknown } | null)?.modified)
           }),
           signal,
           (input as { workspaceId?: unknown } | null)?.workspaceId
@@ -443,7 +446,7 @@ export function createActivate(deps: WorkerDeps = {}): (orca: OrcaWorkerApi) => 
     orca.panels.handle('skills.resolveGlobal', (input, { signal }) =>
       handle(() => {
         const raw = (input ?? {}) as { name?: unknown; modified?: unknown }
-        const modified = validateModifiedChoice(raw.modified)
+        const modified = raw.modified === 'restore' ? 'restore' : validateModifiedChoice(raw.modified)
         if (!modified) throw new SkillSyncError('invalid_input', 'modified must be "trash" or "keep".')
         return { subcommand: 'global', action: 'resolve', name: validateSkillName(raw.name), modified }
       }, signal, (input as { workspaceId?: unknown } | null)?.workspaceId) as Promise<SkillsResponse<GlobalResolveResult>>

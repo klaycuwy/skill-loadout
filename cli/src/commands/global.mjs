@@ -12,7 +12,7 @@ import {
 } from '../library.mjs';
 import { inspectGlobalLink, physicalEntryPath } from '../links.mjs';
 import { serializeLinkInfo, syncGlobalSkills } from '../global-sync.mjs';
-import { mirrorModifiedError, settleModifiedMirror } from '../modified.mjs';
+import { mirrorModifiedError, restoreModifiedMirror, settleModifiedMirror } from '../modified.mjs';
 import { chooseExitCode } from './list.mjs';
 
 // ---------------------------------------------------------------------------
@@ -141,12 +141,33 @@ export function cmdGlobal({ workspace, library, home, args, modified }) {
           ok: false,
           ...base,
           settled: [],
-          errors: [makeError('USAGE_ERROR', 'Usage: global resolve <skill-name> --modified trash|keep')],
+          errors: [makeError('USAGE_ERROR', 'Usage: global resolve <skill-name> --modified trash|keep|restore')],
         },
       };
     }
     const settled = [];
     const errors = [];
+    // `restore` touches only the folders the skill is global in; nothing else is synced.
+    if (modified === 'restore') {
+      if (!readLibrarySkills(library).has(name)) {
+        errors.push(makeError('SKILL_NOT_FOUND', `Skill "${name}" is not in the library`, { name }));
+      }
+      for (const gTarget of errors.length ? [] : globalTargetsFor(metaRes.data, name)) {
+        const info = inspectGlobalLink(home, library, gTarget, name);
+        if (!info.userModified) continue;
+        try {
+          settled.push(restoreModifiedMirror(library, name, info.path, { target: gTarget.key }));
+        } catch (err) {
+          if (err.settled) settled.push(err.settled);
+          errors.push(ioError(`Failed to restore ${info.path}`, err, { name, path: info.path }));
+        }
+      }
+      const exitCode = chooseExitCode(errors);
+      return {
+        exitCode,
+        payload: { ok: exitCode === EXIT_CODES.OK, ...base, settled, linked: [], removed: [], errors },
+      };
+    }
     for (const gTarget of ALL_GLOBAL_TARGETS) {
       const info = inspectGlobalLink(home, library, gTarget, name);
       if (!info.userModified) continue;

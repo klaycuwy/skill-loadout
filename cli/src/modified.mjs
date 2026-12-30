@@ -1,21 +1,35 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { MIRROR_MARKER_FILENAME, SKILL_FILENAME } from './constants.mjs';
-import { formatTimestamp, makeError, renameDirSync, rmDirBestEffort, unlinkSyncSafe } from './fs-utils.mjs';
-import { allocateTrashPath, readLibraryMeta, removeTrashMetaBestEffort, writeTrashMetaBestEffort } from './library.mjs';
-import { readMirrorMarker, removeMirrorDirectory } from './mirror.mjs';
+import {
+  canonicalPath,
+  formatTimestamp,
+  makeError,
+  renameDirSync,
+  rmDirBestEffort,
+  unlinkSyncSafe,
+} from './fs-utils.mjs';
+import {
+  allocateTrashPath,
+  getExpectedSkillDir,
+  readLibraryMeta,
+  removeTrashMetaBestEffort,
+  writeTrashMetaBestEffort,
+} from './library.mjs';
+import { buildAndInstallMirror, readMirrorMarker, removeMirrorDirectory } from './mirror.mjs';
 
 // ---------------------------------------------------------------------------
 // Mirrors the user has edited
 //
 // Nothing ever discards such a mirror on its own. Commands that would have to delete it stop with
-// MIRROR_MODIFIED (or REMOVE_BLOCKED) until the user picks one of two outcomes:
+// MIRROR_MODIFIED (or REMOVE_BLOCKED) until the user picks one of two outcomes (a third, `restore`,
+// is `trash` with the library version put back in the same place; see restoreModifiedMirror):
 //   trash: the edited folder moves to <lib>/.trash/ and can be restored from there;
 //   keep:  the folder stays where it is and becomes the project's own (only our marker is
 //          removed), so it is never managed, resynced or in the way of `remove` again.
 // ---------------------------------------------------------------------------
 
-export const MODIFIED_CHOICES = Object.freeze(['trash', 'keep']);
+export const MODIFIED_CHOICES = Object.freeze(['trash', 'keep', 'restore']);
 export const MODIFIED_TRASH_REASON = 'modified-mirror';
 
 export function mirrorModifiedError(name, mirrorPath) {
@@ -82,6 +96,26 @@ export function settleModifiedMirror(library, name, mirrorPath, choice, { worksp
     // harmless leftover: library scans skip a marker at the top level
   }
   return { action: 'trashed', path: mirrorPath, trashId: alloc.id };
+}
+
+/**
+ * Put the library version back where an edited copy is; the edited copy goes to the recycle bin. The
+ * new copy is built first, so a failure leaves the edited one in place. Should the very last rename
+ * fail, `err.settled` says that the edited copy is in the recycle bin already.
+ */
+export function restoreModifiedMirror(library, name, mirrorPath, from) {
+  let settled = null;
+  try {
+    buildAndInstallMirror(path.dirname(mirrorPath), name, canonicalPath(getExpectedSkillDir(library, name)), {
+      beforeSwap: () => {
+        settled = settleModifiedMirror(library, name, mirrorPath, 'trash', from);
+      },
+    });
+  } catch (err) {
+    if (settled) err.settled = settled;
+    throw err;
+  }
+  return settled;
 }
 
 /** Trash entries normally need a SKILL.md; an edited copy is kept even when the user deleted it. */

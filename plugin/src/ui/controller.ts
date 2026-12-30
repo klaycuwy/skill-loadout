@@ -32,6 +32,7 @@ import {
   type UpdateResult
 } from '../protocol'
 import {
+  COPY_RESTORED_NOTICE,
   GLOBAL_RESTORED_NOTICE,
   computeNextAgents,
   formatInstallDone,
@@ -63,6 +64,7 @@ import {
   isGithubLinkInput,
   isGithubRepoSource,
   isPanelBusy,
+  isPromptedLocalSkill,
   isValidCachedUpdateCheck,
   openCategoryRenameState,
   openTagEditorState,
@@ -1081,6 +1083,52 @@ export class PanelController {
     else await this.resolveGlobalCopies(pending.name, choice)
   }
 
+  /**
+   * One click: the edited copies in use go to the recycle bin and the library version takes their
+   * place; no switch changes. `global` is for the copies in the global folders.
+   */
+  async restoreLibraryCopy(name: string, scope: 'agents' | 'global'): Promise<void> {
+    if (isPanelBusy(this.state)) return
+    const { list } = this.state
+    if (!list?.canRestore || !list.skills.some((s) => s.name === name)) return
+    const workspaceId = this.listWorkspaceId
+    const notices = { ...this.state.skillNotices }
+    delete notices[name]
+    this.patchState({
+      pendingAction: { kind: 'resolveModified', skill: name, restore: scope },
+      pendingModified: null,
+      pendingDelete: null,
+      editingTags: null,
+      skillNotices: notices,
+      error: null
+    })
+    let response: SkillsResponse<ToggleResult | GlobalResolveResult>
+    try {
+      const options = { signal: this.signal, timeoutMs: 60_000 }
+      response = (await (scope === 'global'
+        ? this.bridge.plugin.request('skills.resolveGlobal', { name, modified: 'restore', ...this.workspaceGuard() }, options)
+        : this.bridge.plugin.request('skills.enable', { names: [name], modified: 'restore', ...this.workspaceGuard() }, options)
+      )) as SkillsResponse<ToggleResult | GlobalResolveResult>
+    } catch (err) {
+      response = failure<ToggleResult | GlobalResolveResult>(err)
+    }
+    if (this.signal.aborted || this.disposed) return
+    if (await this.recoverFromWorkspaceChange(response)) return
+    // Always show what is on disk now, also when it failed or no answer came back.
+    await this.fetchList()
+    if (this.signal.aborted || this.disposed) return
+    if (this.listWorkspaceId === workspaceId) {
+      this.patchState({
+        ...(response.result?.settled?.length
+          ? { skillNotices: { ...this.state.skillNotices, [name]: COPY_RESTORED_NOTICE(response.ok) } }
+          : {}),
+        ...(!response.ok && response.error ? { error: { ...response.error, skill: name } } : {})
+      })
+    }
+    this.patchState({ pendingAction: null })
+    this.drainQueuedRefresh()
+  }
+
   /** Turns one skill of a global category off everywhere, or back on. */
   async setSkillGlobal(name: string, on: boolean, modified?: ModifiedChoice): Promise<void> {
     if (isPanelBusy(this.state)) return
@@ -1587,7 +1635,7 @@ export class PanelController {
     const { localSkills, localPicked, localMain } = this.state
     const choices: LocalChoice[] = action === 'clear-global' && name ? [{ name, target: 'all' }] :
       localSkills.filter((r) => action === 'import-local' ? localPicked.includes(r.name) :
-        name ? r.name === name : !r.ignored && !r.blocked).map((r) => {
+        name ? r.name === name : isPromptedLocalSkill(r)).map((r) => {
           const main = localMain[r.name]
           return { name: r.name, revision: r.revision, ...(typeof main === 'number' ? { main } : {}), undo }
         })

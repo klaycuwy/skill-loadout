@@ -245,6 +245,14 @@ export const GLOBAL_OFF_TOOLTIP = (): string =>
 export const GLOBAL_OFF_STATUS = (): string => L('已从全局单独关闭', 'Turned off globally')
 export const GLOBAL_RESTORE_LABEL = (): string => L('恢复全局', 'Restore global')
 export const GLOBAL_RESTORED_NOTICE = (): string => L('已恢复全局', 'Global again')
+export const RESTORE_COPY_LABEL = (): string => L('恢复成库里的版本', 'Restore library version')
+/** `complete` is false when some copy could not be restored: then only the recycle bin part is said. */
+export const COPY_RESTORED_NOTICE = (complete: boolean): string => complete
+  ? L('已恢复成库里的版本。改过的那份在回收站，可以还原。', 'Library version restored. Your edited copy is in the recycle bin and can be restored.')
+  : L('改过的那份已移到回收站，可以还原。', 'Your edited copy was moved to the recycle bin and can be restored.')
+export const BOT_OWN_SKILL_HINT = (only: boolean): string =>
+  (only ? L('这个 Bot 自己的 skill。', 'This Bot\'s own skill. ') : L('其中一份是这个 Bot 自己的 skill。', 'One copy is this Bot\'s own skill. ')) +
+  L('导入后由插件管理，Bot 再改它会变成“改过的副本”。', 'Once imported, Skill Loadout manages it: if the Bot edits it again, it becomes an edited copy.')
 export function formatRestoredToast(name: string): string {
   return L(`${q(name)}已恢复全局，在“全局”分组里`, `${q(name)} is global again. It is in the Global group.`)
 }
@@ -366,6 +374,8 @@ export type StatusSummary = {
   text: string
   /** An edited copy is left in a folder that should be empty: the card offers the two choices. */
   resolvable?: boolean
+  /** An edited copy is in use: the card offers to put the library version back in one click. */
+  restorable?: boolean
 }
 
 export function summarizeSkillStatus(
@@ -446,7 +456,8 @@ export function summarizeSkillStatus(
         ? 'warning'
         : 'neutral',
     text: joinClauses(parts),
-    ...(editedLeft.length > 0 ? { resolvable: true } : {})
+    ...(editedLeft.length > 0 ? { resolvable: true } : {}),
+    ...(editedInUse.length > 0 ? { restorable: true } : {})
   }
 }
 

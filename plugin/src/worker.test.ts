@@ -1001,6 +1001,24 @@ test('the choice about edited copies reaches the CLI, and anything else is refus
   assert.equal(fake.commands.length, 6)
 })
 
+test('restoring an edited copy reaches the CLI, for enable and global resolve only', async () => {
+  const { fake, worker } = await start(answers(LIST))
+  await worker.request('skills.enable', { names: ['alpha'], modified: 'restore' })
+  await worker.request('skills.resolveGlobal', { name: 'alpha', modified: 'restore' })
+  assert.match(fake.commands[0]!, / enable --modified restore --workspace .* -- 'alpha'/)
+  assert.doesNotMatch(fake.commands[0]!, /--agents/)
+  assert.match(fake.commands[1]!, / global resolve --modified restore .* -- 'alpha'/)
+  for (const [method, input] of [
+    ['skills.disable', { names: ['alpha'], modified: 'restore' }],
+    ['skills.remove', { name: 'alpha', modified: 'restore' }],
+    ['skills.setAgents', { name: 'alpha', agents: ['claude'], modified: 'restore' }]
+  ] as const) {
+    const bad = await worker.request(method, input as never)
+    assert.equal(bad.error?.code, 'invalid_input', method)
+  }
+  assert.equal(fake.commands.length, 2)
+})
+
 test('turning one skill off globally reaches the CLI as global skill, and bad input is refused', async () => {
   const { fake, worker } = await start(answers(LIST))
   await worker.request('skills.globalSkill', { name: 'alpha', on: false })

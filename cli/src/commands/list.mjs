@@ -202,6 +202,8 @@ export function cmdList({ workspace, library, home }) {
       globalCategories,
       // Lets the panel show its turn-off button only for a CLI that knows `global skill`.
       canGlobalOff: true,
+      // Likewise for the one-click button: `--modified restore` (enable, global resolve).
+      canRestore: true,
       record: {
         path: rec.path,
         exists: rec.exists,

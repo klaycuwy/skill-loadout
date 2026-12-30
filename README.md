@@ -53,6 +53,9 @@ Skill Loadout works in both: the chats you have with an Orca Bot and the ones yo
 - **New conversations always pick up a switch; open ones usually need to be reopened.**
 - **Inside a Bot, Claude Code, Codex and Antigravity share one skill folder.** A skill that is on for one of them
   is visible to all three, so they cannot be set apart there. CodeBuddy has its own switch.
+- **Skills a Bot writes itself do not prompt you to import them.** A skill stored in the Bot's own `skills/` folder
+  raises no banner, however often the Bot changes it. You can still import it from **＋ → Import local skills**;
+  Skill Loadout then manages it, and a later edit by the Bot makes it an edited copy.
 
 <img src="plugin/assets/store/screenshot-bot.png" alt="The panel opened in a Bot and in a project, with different skills on in each" width="860">
 
@@ -153,6 +156,9 @@ Workspaces are **not fully isolated** from each other. It depends on the folder 
 When you turn off or delete a skill whose copy you edited, nothing is decided for you. You choose: **move it to the
 recycle bin and turn it off** (it can be restored), or **keep it as the project's own** (the folder stays, Skill Loadout
 stops managing it, and agents still read it).
+
+To simply undo your edit while the skill stays on, click **Restore library version** on the card: the edited copy goes
+to the recycle bin, the library version takes its place, and the agent switches do not change.
 
 Mirrors made by v1.2.1 and older are hard links, which are the same file as the library's. They are replaced with
 independent copies on the next refresh.

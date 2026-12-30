@@ -165,6 +165,20 @@ export function runCli(argv) {
     emitOutput(opts, payload, EXIT_CODES.USAGE);
     return EXIT_CODES.USAGE;
   }
+  const takesRestore =
+    (opts.command === 'enable' && opts.agents === undefined) ||
+    (opts.command === 'global' && opts.positionals[0] === 'resolve');
+  if (opts.modified === 'restore' && !takesRestore) {
+    const payload = {
+      ok: false,
+      command: opts.command,
+      workspace: fallbackWorkspace,
+      library,
+      errors: [makeError('USAGE_ERROR', '--modified restore is only valid with enable (without --agents) and global resolve')],
+    };
+    emitOutput(opts, payload, EXIT_CODES.USAGE);
+    return EXIT_CODES.USAGE;
+  }
   if (opts.command !== 'doctor' && opts.fix) {
     const payload = {
       ok: false,
