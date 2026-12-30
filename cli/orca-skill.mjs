@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 // The bundle gets the version of plugin/orca-plugin.json (scripts/bundle-cli.mjs): that file is the
 // only place a release changes it. This value is what running cli/src directly reports.
-export const CLI_VERSION = '1.3.4';
+export const CLI_VERSION = '1.3.5';
 export const RECORD_FILENAME = '.orca-skills.json';
 export const RECORD_VERSION = 2;
 export const SKILL_FILENAME = 'SKILL.md';
